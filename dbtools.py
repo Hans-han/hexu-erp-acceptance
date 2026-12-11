@@ -55,6 +55,9 @@ def restore(stream, new_path):
             restored.execute("PRAGMA journal_mode=DELETE")
             with restored:
                 restored.execute("DELETE FROM erp_sessions")
+            # Publish a clean standalone database with persistent WAL mode already enabled.
+            if restored.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise ValueError("无法为还原库启用 WAL")
         # Publish only after verification, without replacing any concurrent restore.
         os.link(snapshot, new_path)
         dfd = os.open(str(new_path.parent), os.O_RDONLY)

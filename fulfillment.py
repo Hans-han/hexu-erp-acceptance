@@ -153,7 +153,7 @@ def reverse_dispatch(db,data):
         if tuple(old)!=(ref,day,reason):
             raise ValueError("该行已有其他撤销记录")
         return {"duplicate":True}
-    order=trade.dictionary(db.execute("SELECT * FROM tr_lines WHERE id=?",(oid,)).fetchone(),"订单不存在")
+    order=trade.order_line(db, oid)
     if order["rank"]!=1 or not data.get("confirmed_unshipped") is True:
         raise ValueError("仅误标已发货且确认从未实际出库的单据可撤销")
     if db.execute("SELECT 1 FROM tr_payments WHERE order_id=? UNION ALL SELECT 1 FROM tr_refunds WHERE order_id=?",(oid,oid)).fetchone():

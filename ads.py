@@ -476,14 +476,18 @@ def rebates(db, cutoff):
         accounts = list(db.execute("""SELECT account_id,start_date FROM ad_accounts WHERE client=?
                     AND (?='*' OR product=?) AND start_date<=?""",(r["client"],r["product"],r["product"],upper.isoformat())))
         if r["account_ids"]:
-            accounts = [a for a in accounts if a[0] in r["account_ids"]]
-        expected, count, raw = 0, 0, 0
-        for acct in accounts:
-            begin = max(asday(acct["start_date"]), lower)
-            expected += (upper-begin).days+1
-            observed, amount = db.execute("""SELECT COUNT(*),COALESCE(SUM(CASE ? WHEN 'eligible' THEN eligible ELSE spend END),0)
-                    FROM ad_spend WHERE account_id=? AND date BETWEEN ? AND ?""",
-                     (r["basis"],acct["account_id"],begin.isoformat(),upper.isoformat())).fetchone()
+            scope = set(r["account_ids"])
+            accounts = [a for a in accounts if a[0] in scope]
+        expected = sum((upper - max(asday(a["start_date"]), lower)).days + 1 for a in accounts)
+        count = raw = 0
+        for offset in range(0, len(accounts), 500):
+            ids = [a["account_id"] for a in accounts[offset:offset+500]]
+            placeholders = ",".join(["?"] * len(ids))
+            observed, amount = db.execute(f"""
+                SELECT COUNT(*), COALESCE(SUM(CASE ? WHEN 'eligible' THEN s.eligible ELSE s.spend END),0)
+                FROM ad_accounts a JOIN ad_spend s ON s.account_id=a.account_id
+                WHERE a.account_id IN ({placeholders}) AND s.date BETWEEN MAX(a.start_date, ?) AND ?
+                """, (r["basis"], *ids, lower.isoformat(), upper.isoformat())).fetchone()
             count += observed
             raw += amount
         base = (raw*r["ratio_bps"]+5000)//10000
@@ -570,11 +574,14 @@ def repay(db,data,internal=False):
 
 
 def advances(db, cutoff):
+    payments = defaultdict(list)
+    for p in db.execute("""SELECT advance_ref,ref,date,amount FROM ad_repayments
+                           WHERE date<=? ORDER BY advance_ref,date,ref""", (cutoff.isoformat(),)):
+        payments[p["advance_ref"]].append({k: p[k] for k in ("ref","date","amount")})
     rows = []
     for a in db.execute("SELECT * FROM ad_advances WHERE date<=? ORDER BY due,ref",(cutoff.isoformat(),)):
         r = dict(a)
-        r["payments"]=[dict(p) for p in db.execute("""SELECT ref,date,amount FROM ad_repayments
-            WHERE advance_ref=? AND date<=? ORDER BY date,ref""",(r["ref"],cutoff.isoformat()))]
+        r["payments"]=payments[r["ref"]]
         r["paid"]=sum(p["amount"] for p in r["payments"])
         r["remaining"]=r["amount"]-r["paid"]
         r["overdue"]=max(0,(cutoff-asday(r["due"])).days) if r["remaining"] else 0

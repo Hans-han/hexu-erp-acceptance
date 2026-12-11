@@ -64,6 +64,24 @@ class ServerSuite(unittest.TestCase):
     def login(self):
         self.assertEqual(self.b.call("/api/login", {"username":"demo","password":"DemoERP-2026!"})[0], 200)
 
+    def test_login_verification_leaves_writer_free_and_rechecks_password(self):
+        original_matches = server.matches
+
+        def rotate_during_check(password, encoded):
+            valid = original_matches(password, encoded)
+            with contextlib.closing(server.connect()) as other, other:
+                other.execute("PRAGMA busy_timeout=0")
+                other.execute("UPDATE erp_users SET password_hash=? WHERE name='demo'",
+                              (server.hash_password("Replacement-Test-Only"),))
+            return valid
+
+        with patch.object(server, "matches", side_effect=rotate_during_check):
+            status, _ = self.b.call("/api/login", {"username":"demo", "password":"DemoERP-2026!"})
+        self.assertEqual(status, 401)
+        with contextlib.closing(server.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM erp_sessions").fetchone()[0], 0)
+        self.assertEqual(self.b.call("/api/login", {"username":"demo", "password":"Replacement-Test-Only"})[0], 200)
+
     def test_session_access_controls(self):
         self.assertEqual(self.b.call("/api/dashboard")[0],401)
         self.assertEqual(self.b.call("/healthz")[0],200)

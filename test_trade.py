@@ -26,6 +26,26 @@ class DistributionTest(unittest.TestCase):
     def get(self,path,**query):
         return trade.api(self.db,"GET",path,{},query)
 
+    def test_maximum_allocation_uses_bounded_ledger_queries(self):
+        allocations = []
+        for i in range(1000):
+            line = self.post("/orders", dict(self.order, source_id=str(i), order_no=str(i)))
+            allocations.append({"order_id":line["id"], "amount":1})
+        for entry in (allocations[0], allocations[-1]):
+            self.post("/refunds", dict(source_id="R"+str(entry["order_id"]), order_id=entry["order_id"],
+                                       occurred_on="2026-12-01", qty=1))
+        trace = []
+        self.db.set_trace_callback(trace.append)
+        try:
+            voucher = dict(ref="BULK", side="ar", paid_on="2026-12-02", allocations=allocations)
+            self.assertEqual(self.post("/payments", voucher)["amount"], 1000)
+        finally:
+            self.db.set_trace_callback(None)
+        reads = [q for q in trace if q.lstrip().upper().startswith(("SELECT", "WITH"))]
+        self.assertLessEqual(len(reads), 5)
+        self.assertTrue(self.post("/payments", voucher)["duplicate"])
+        self.assertEqual(self.get("/settlements", side="ar")["rows"][0]["paid"], 1000)
+
     def test_pilot_cross_month_refund_payments_and_idempotency(self):
         result=self.post("/orders",self.order)
         self.assertTrue(self.post("/orders",self.order)["duplicate"])

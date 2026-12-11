@@ -310,7 +310,8 @@ def main():
     regression={"run":int(count.group(1)) if count else None,"status":"PASS" if unit.returncode==0 else "FAIL","exit_code":unit.returncode}
     regression["cases"]=[{"name":m.group(1),"result":m.group(2)}
         for m in re.finditer(r"^(.+? \(.+?\)) \.\.\. (ok|FAIL|ERROR|skipped.*)$",log,re.M)]
-    if regression["run"] != 127 or len(regression["cases"]) != 127 or any(c["result"]!="ok" for c in regression["cases"]):
+    if (not regression["run"] or regression["run"] < 127 or len(regression["cases"]) != regression["run"]
+            or any(c["result"] != "ok" for c in regression["cases"])):
         regression["status"]="FAIL"
     password=secrets.token_urlsafe(26)
     token=secrets.token_urlsafe(38)

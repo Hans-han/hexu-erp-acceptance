@@ -33,6 +33,7 @@ class SnapshotTests(unittest.TestCase):
         restored = self.path / "recovered.sqlite3"
         dbtools.restore(io.BytesIO(buf.getvalue()), restored)
         with contextlib.closing(sqlite3.connect(restored)) as recovered:
+            self.assertEqual(recovered.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             self.assertEqual(recovered.execute("SELECT count(*) FROM erp_sessions").fetchone()[0], 0)
             self.assertIsNone(recovered.execute("SELECT value FROM erp_settings WHERE key='unfinished'").fetchone())
             self.assertEqual(recovered.execute("SELECT value FROM erp_settings WHERE key='demo_seeded'").fetchone()[0], "1")

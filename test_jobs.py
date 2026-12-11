@@ -27,6 +27,14 @@ class JobsTests(unittest.TestCase):
         ads.api(self.db,"POST","/accounts",{"account_id":"100","client":"A店","wallet_id":"W1","start_date":"2026-01-01"},{})
         self.db.commit()
 
+    def test_excel_columns_after_z(self):
+        headers = [str(i) for i in range(703)]
+        with zipfile.ZipFile(io.BytesIO(jobs.xlsx(headers, [headers]))) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        refs = [cell.attrib["r"] for cell in sheet.findall(".//{*}row")[1]]
+        self.assertEqual([refs[i] for i in (25, 26, 51, 52, 701, 702)],
+                         ["Z2", "AA2", "AZ2", "BA2", "ZZ2", "AAA2"])
+
     def tearDown(self):
         self.db.close()
 

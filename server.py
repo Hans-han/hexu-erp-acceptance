@@ -67,7 +67,6 @@ def dbpath():
 
 def connect():
     path = dbpath()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = sqlite3.connect(str(path), timeout=12)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
@@ -209,14 +208,24 @@ def login(db, environ, data):
     # Separate per-account and high-volume peer throttles. Do not trust X-Forwarded-For.
     scopes = [(fingerprint("name:" + name), 12),
               (fingerprint("peer:" + str(environ.get("REMOTE_ADDR", ""))), 160)]
-    db.execute("DELETE FROM erp_login_attempts WHERE since<=?", (now - 600,))
-    for bucket, maximum in scopes:
-        hit = db.execute("SELECT attempts FROM erp_login_attempts WHERE bucket=?", (bucket,)).fetchone()
-        if hit and hit[0] >= maximum:
-            raise ResponseError(429, "登录尝试过于频繁，请稍后再试")
-    user = db.execute("SELECT * FROM erp_users WHERE name=?", (name,)).fetchone()
+    def check_limit(timestamp):
+        for bucket, maximum in scopes:
+            hit = db.execute("SELECT attempts FROM erp_login_attempts WHERE bucket=? AND since>?",
+                             (bucket, timestamp - 600)).fetchone()
+            if hit and hit[0] >= maximum:
+                raise ResponseError(429, "登录尝试过于频繁，请稍后再试")
+
+    check_limit(now)
+    original = db.execute("SELECT id,password_hash FROM erp_users WHERE name=?", (name,)).fetchone()
     fake = f"{HASH_ROUNDS}:" + "00" * 16 + ":" + "00" * 32
-    if not matches(password, user["password_hash"] if user else fake) or not user:
+    verified = matches(password, original["password_hash"] if original else fake)
+    db.execute("BEGIN IMMEDIATE")
+    now = int(time.time())
+    db.execute("DELETE FROM erp_login_attempts WHERE since<=?", (now - 600,))
+    check_limit(now)
+    user = db.execute("SELECT * FROM erp_users WHERE name=?", (name,)).fetchone()
+    if not (verified and original and user and user["id"] == original["id"]
+            and user["password_hash"] == original["password_hash"]):
         for bucket, _ in scopes:
             db.execute("""INSERT INTO erp_login_attempts VALUES(?,1,?)
                 ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1""", (bucket, now))
@@ -287,10 +296,11 @@ def route(environ):
             if path != "/api/login" and not session(db, environ):
                 raise ResponseError(401, "请先登录")
             data = parse_json(environ)
-            db.execute("BEGIN IMMEDIATE")
+            if path != "/api/login":
+                db.execute("BEGIN IMMEDIATE")
         else:
             db.execute("BEGIN")
-        who = session(db, environ)
+        who = None if path == "/api/login" else session(db, environ)
         headers = []
         if path == "/api/session" and method == "GET":
             value = session_info(who)

@@ -354,18 +354,22 @@ def create_draft(db, data, product):
         else:
             snapshot['image_url'] = item['url']
     if snapshot['group_code']:
-        import trade
-        groups = trade.api(db, 'GET', '/groups', {}, {})['rows']
-        group = next((g for g in groups if g['code'] == snapshot['group_code']), None)
-        item = next((i for i in group['items'] if i['sku'] == sku), None) if group else None
-        if not item:
+        import promotions
+        group = db.execute("""SELECT g.name,g.starts_on,g.ends_on,g.mechanism,w.starts_at,w.ends_at,
+                    i.retail_cents FROM tr_groups g JOIN tr_windows w ON w.group_code=g.code
+                    JOIN tr_items i ON i.group_code=g.code WHERE g.code=? AND i.sku=?""",
+                           (snapshot['group_code'], sku)).fetchone()
+        if not group:
             raise ValueError('所选团次没有该商品，请重新选择')
-        rule=item.get('mechanism_rule') or {}
+        when = max(group['starts_at'], min(promotions.now(), group['ends_at']))
+        record = db.execute("""SELECT * FROM tr_rules WHERE group_code=? AND sku=? AND effective_at<=?
+                               ORDER BY effective_at DESC LIMIT 1""", (snapshot['group_code'], sku, when)).fetchone()
+        rule = promotions.public(record) if record else {}
         public_rule=rule.get('public_summary') or ''
         snapshot.update(group=group['name'], starts_on=group['starts_on'], ends_on=group['ends_on'],
-                        starts_at=group.get('starts_at'), ends_at=group.get('ends_at'), group_mechanism=group['mechanism'],
+                        starts_at=group['starts_at'], ends_at=group['ends_at'], group_mechanism=group['mechanism'],
                         mechanism=public_rule or group['mechanism'], mechanism_version=rule.get('version'), mechanism_effective_at=rule.get('effective_at'),
-                        retail_cents=item['retail_cents'])
+                        retail_cents=group['retail_cents'])
     version = db.execute('SELECT COALESCE(MAX(version),0)+1 FROM product_drafts WHERE sku=?', (sku,)).fetchone()[0]
     cur = db.execute('INSERT INTO product_drafts(sku,version,snapshot,created) VALUES (?,?,?,?)',
                      (sku, version, json.dumps(snapshot, ensure_ascii=False), stamp()))
