@@ -89,8 +89,9 @@ def pending(db, history=False):
     return records
 
 
-def pending_page(db, offset):
-    entries = db.execute("""SELECT * FROM tr_claims WHERE assigned_group IS NULL
+def pending_page(db, offset, history=False):
+    state="IS NOT NULL" if history else "IS NULL"
+    entries = db.execute(f"""SELECT * FROM tr_claims WHERE assigned_group {state}
         ORDER BY modified,source_id LIMIT 51 OFFSET ?""", (offset,)).fetchall()
     return {"rows": claim_records(db, entries[:50]),
             "next_offset": offset + 50 if len(entries) > 50 else None}

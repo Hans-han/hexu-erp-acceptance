@@ -567,7 +567,7 @@ def repay(db,data,internal=False):
     if db.execute("SELECT 1 FROM ad_repayments WHERE ref=?",(key,)).fetchone():
         return insert_once(db,"ad_repayments",cols,values)
     row=db.execute("""SELECT a.date,a.amount-COALESCE(SUM(r.amount),0) AS remaining FROM ad_advances a
-        LEFT JOIN ad_repayments r ON a.ref=r.advance_ref WHERE a.ref=? GROUP BY a.ref""",(advance,)).fetchone()
+        LEFT JOIN effective_repayments r ON a.ref=r.advance_ref WHERE a.ref=? GROUP BY a.ref""",(advance,)).fetchone()
     if not row or day < row[0] or amount>row[1]:
         raise ValueError("请核对垫款编号、回款日期及待收本金")
     return insert_once(db,"ad_repayments",cols,values)
@@ -575,7 +575,7 @@ def repay(db,data,internal=False):
 
 def advances(db, cutoff):
     payments = defaultdict(list)
-    for p in db.execute("""SELECT advance_ref,ref,date,amount FROM ad_repayments
+    for p in db.execute("""SELECT advance_ref,ref,date,amount FROM effective_repayments
                            WHERE date<=? ORDER BY advance_ref,date,ref""", (cutoff.isoformat(),)):
         payments[p["advance_ref"]].append({k: p[k] for k in ("ref","date","amount")})
     rows = []
@@ -590,7 +590,7 @@ def advances(db, cutoff):
 
 
 def api(db,method,path,data,query):
-    writers={"/deposits":prepayments.register,"/deposit-applications":prepayments.apply,"/accounts":account,"/spend":spend_row,"/wallets":wallet_snapshot,"/limits":limit_settings,
+    writers={"/deposit-adjustments":prepayments.adjust,"/deposits":prepayments.register,"/deposit-applications":prepayments.apply,"/accounts":account,"/spend":spend_row,"/wallets":wallet_snapshot,"/limits":limit_settings,
              "/allocations":wallet_allocation,"/policies":add_policy,"/confirmations":confirm_rebate,"/advances":add_advance,"/repayments":repay}
     if method=="POST" and path in writers:
         return writers[path](db,data)

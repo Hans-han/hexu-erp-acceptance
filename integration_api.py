@@ -99,7 +99,7 @@ def spec():
     for path,methods in {
         "trade/claims":"get post","trade/quotas":"get post","trade/dispatch-reversals":"get post",
         "jobs/group-schedules":"get post","jobs/generate":"post","ads/deposits":"get post",
-        "ads/deposit-applications":"post","ads/advances":"get post","staff":"get post","integrations":"get"
+        "audit":"get","staff/status":"post","staff/credentials":"post","notifications/resolve":"post","ads/deposit-adjustments":"post","ads/deposit-applications":"post","ads/advances":"get post","staff":"get post","integrations":"get"
     }.items():
         paths["/api/"+path]={m:{**operation(path),"security":[{"session":[],"csrf":[]} if m=="post" else {"session":[]}]} for m in methods.split()}
     # The pilot routes are used by the same forms in the internal workbench.
@@ -112,6 +112,10 @@ def spec():
         "ads/deposits":{"ref":"BANK-001","client":"客户甲","received_on":"2026-12-11","amount":30000,"account_id":"A001"},
         "ads/deposit-applications":{"ref":"ALLOC-001","deposit_ref":"BANK-001","applied_on":"2026-12-11","target_type":"advance","target":"ADV-001","amount":10000},
         "ads/advances":{"ref":"ADV-001","client":"客户甲","date":"2026-12-01","due":"2026-12-31","amount":10000,"owner":"张敏","account_id":"A001"},
+        "ads/deposit-adjustments":{"ref":"REV-001","deposit_ref":"BANK-001","kind":"reverse","use_ref":"ALLOC-001","day":"2026-12-11","reason":"分配对象错误"},
+        "staff/status":{"username":"finance01","enabled":False},
+        "staff/credentials":{"operation":"create","username":"finance01","password":"仅填写新密码，不记录日志"},
+        "notifications/resolve":{"report_id":1,"received":False},
         "staff":{"username":"finance01","role":"finance"}}
     optional={"jobs/generate":{"start","group_code","request_id"},"ads/advances":{"owner","account_id"},
               "ads/deposits":{"account_id"},"jobs/group-schedules":{"enabled","cadence"}}
@@ -121,11 +125,16 @@ def spec():
             properties["party"]={"type":"string","description":"客户或品牌对账单必填"}
         schema={"type":"object","properties":properties,"required":[k for k in example if k not in optional.get(name,set())]}
         paths["/api/"+name]["post"]["requestBody"]={"required":True,"content":{"application/json":{"schema":schema,"example":example}}}
+    adjustment=paths["/api/ads/deposit-adjustments"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    adjustment["required"].remove("use_ref")
+    adjustment["properties"]["amount"]={"type":"integer","minimum":1,"description":"退款金额（分）"}
+    adjustment["oneOf"]=[{"properties":{"kind":{"enum":["reverse"]}},"required":["use_ref"]},
+                         {"properties":{"kind":{"enum":["refund"]}},"required":["amount"]}]
     for name,params in {"trade/orders":["group_code","client","brand","sku","order_no","status","start","end"],
         "trade/groups":[],"trade/stock":[],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":[],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
         "jobs/template":["kind"],"supplier/overview":["brand","as_of"],"products/list":[],
-        "trade/claims":["history"],"ads/deposits":["date"],"ads/advances":["date"]}.items():
+        "audit":["user","before"],"trade/claims":["history","offset"],"ads/deposits":["date"],"ads/advances":["date"]}.items():
         op=paths.setdefault("/api/"+name,{}).setdefault("get",{**operation(name),"security":[{"session":[]}]})
         op["parameters"]=[{"name":k,"in":"query","required":False,"schema":{"type":"string"}} for k in params]
     paths["/api/login"]={"post":{**operation("登录并取得会话 Cookie 和 csrf 字段"),"requestBody":{"required":True,

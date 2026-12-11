@@ -91,7 +91,7 @@ class HTTP:
                 self.cookie = reply.getheader("Set-Cookie").split(";",1)[0]
             if isinstance(result,dict) and result.get("csrf"):
                 self.csrf = result["csrf"]
-            request_data = ({"username":payload["username"], "password":"[redacted]"} if path=="/api/login" else payload)
+            request_data = ({"username":payload["username"], "password":"[redacted]"} if path=="/api/login" else {k:("[redacted]" if k=="password" else v) for k,v in payload.items()} if isinstance(payload,dict) else payload)
             entry = {"method":method,"path":path,"request_json":request_data,"expected_status":expected,
                      "actual_status":reply.status,"elapsed_ms":round(1000*(time.monotonic()-start),1)}
             if isinstance(result,dict) and "error" in result:
@@ -171,7 +171,7 @@ def run_cases(http, password, token, day, mcp_token):
         active=get("/api/openapi.json")
         packaged=json.loads((ROOT/"openapi.json").read_text())
         return [active==packaged,len(active["paths"]),sum(len(ops) for ops in active["paths"].values())]
-    case("H07","运行时接口契约与发行包一致",[True,71,86],docs)
+    case("H07","运行时接口契约与发行包一致",[True,76,91],docs)
     sku="ACCEPT-T"
     get("/api/trade/groups",dict(code="M-G",name="导入验收",client="机器客户",brand="机器品牌",starts_on=day,ends_on=day,
         items=[dict(sku=sku,name="测试品",warehouse="代发仓",kind="代发",cost_cents=1500,supply_cents=2500)]))
@@ -294,6 +294,8 @@ def run_cases(http, password, token, day, mcp_token):
         get("/api/logout",{})
         return get("/api/session")["authenticated"]
     case("H10","退出后会话失效",False,logoff)
+    from qa.pilot_http import exercise
+    exercise(http,case,password,day,mcp_token)
     return checks
 
 def main():

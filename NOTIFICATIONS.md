@@ -37,3 +37,5 @@ python notifications.py --db /data/erp.sqlite3 --retry 123 --confirm-not-deliver
 ```
 
 [飞书官方自定义机器人使用指南](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)
+
+管理员也可从「数据与任务」进入「接口与岗位」的飞书送达核对，输入报表 ID，选择已收到或核实未收到。发送未满三分钟时不可操作。核对结果作用于同一消息批次，补发由 worker 执行。页面通过数据库读取 worker 的启用状态，Web 容器无需持有飞书密钥。

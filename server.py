@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from wsgiref.simple_server import make_server
 
+import notifications
 import access
 import workbench_mcp
 import integration_api
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS erp_settings(key TEXT PRIMARY KEY, value TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS erp_users(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('admin','editor','viewer')));
+CREATE TABLE IF NOT EXISTS erp_disabled_users(user_id INTEGER PRIMARY KEY REFERENCES erp_users(id));
 CREATE TABLE IF NOT EXISTS erp_job_roles(
   user_id INTEGER PRIMARY KEY REFERENCES erp_users(id), job TEXT NOT NULL CHECK(job IN ('operations','finance')));
 CREATE TABLE IF NOT EXISTS erp_sessions(
@@ -158,7 +160,7 @@ def session(db, environ):
     if not sid:
         return None
     return db.execute("""SELECT u.id,u.name,CASE WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
-        JOIN erp_users u ON u.id=s.user_id LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE s.token_hash=? AND s.expires>?""",
+        JOIN erp_users u ON u.id=s.user_id LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)""",
                       (fingerprint(sid), int(time.time()))).fetchone()
 
 
@@ -223,7 +225,7 @@ def login(db, environ, data):
     now = int(time.time())
     db.execute("DELETE FROM erp_login_attempts WHERE since<=?", (now - 600,))
     check_limit(now)
-    user = db.execute("SELECT * FROM erp_users WHERE name=?", (name,)).fetchone()
+    user = db.execute("SELECT * FROM erp_users WHERE name=? AND id NOT IN (SELECT user_id FROM erp_disabled_users)", (name,)).fetchone()
     if not (verified and original and user and user["id"] == original["id"]
             and user["password_hash"] == original["password_hash"]):
         for bucket, _ in scopes:
@@ -293,9 +295,16 @@ def route(environ):
             raise ResponseError(503, "数据库模式不匹配")
         if method == "POST":
             verify_origin(environ)
-            if path != "/api/login" and not session(db, environ):
+            requester=session(db,environ) if path != "/api/login" else None
+            if path != "/api/login" and not requester:
                 raise ResponseError(401, "请先登录")
             data = parse_json(environ)
+            if path=="/api/staff/credentials":
+                if requester["role"]!="admin" or not hmac.compare_digest(
+                        environ.get("HTTP_X_CSRF_TOKEN","").encode(),requester["csrf"].encode()):
+                    raise ResponseError(403,"账号管理权限校验失败")
+                check_user(data.get("username"),data.get("password"))
+                new_hash=hash_password(data["password"])
             if path != "/api/login":
                 db.execute("BEGIN IMMEDIATE")
         else:
@@ -319,12 +328,61 @@ def route(environ):
             if path == "/api/logout" and method == "POST":
                 db.execute("DELETE FROM erp_sessions WHERE token_hash=?", (fingerprint(cookie_value(environ)),))
                 value, headers = {"ok": True}, [session_cookie("",0)]
+            elif path=="/api/audit" and method=="GET":
+                if who["role"]!="admin":
+                    raise ResponseError(403,"仅管理员可查询审计")
+                before=trade.integer(query.get("before",2**63-1),"游标",1,2**63-1)
+                value={"rows":[dict(r) for r in db.execute("""SELECT a.id,u.name,a.action,
+                    strftime('%Y-%m-%dT%H:%M:%SZ',a.created_at) AS created_at FROM erp_audit a
+                    JOIN erp_users u ON u.id=a.user_id WHERE a.id<? AND (?='' OR u.name=?)
+                    ORDER BY a.id DESC LIMIT 50""",(before,query.get("user",""),query.get("user","")))]}
+            elif path=="/api/staff/credentials" and method=="POST":
+                username=data.get("username")
+                username=username.strip()
+                operation=data.get("operation")
+                if operation=="create":
+                    db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'viewer')",
+                        (username,new_hash))
+                elif operation=="reset":
+                    target=db.execute("SELECT id FROM erp_users WHERE name=? AND role!='admin'",(username,)).fetchone()
+                    if not target:
+                        raise ValueError("请选择非管理员账号")
+                    db.execute("UPDATE erp_users SET password_hash=? WHERE id=?",(new_hash,target[0]))
+                    db.execute("DELETE FROM erp_sessions WHERE user_id=?",tuple(target))
+                else:
+                    raise ValueError("请选择账号操作")
+                db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+                    (who["id"],("新建账号 " if operation=="create" else "重置密码 ")+username))
+                value={"ok":True}
+            elif path=="/api/staff/status" and method=="POST":
+                target=db.execute("SELECT id FROM erp_users WHERE name=? AND role!='admin'",(data.get("username"),)).fetchone()
+                enabled=data.get("enabled")
+                if not target or type(enabled)!=bool:
+                    raise ValueError("请选择非管理员账号和启停状态")
+                if enabled:
+                    db.execute("DELETE FROM erp_disabled_users WHERE user_id=?",tuple(target))
+                else:
+                    db.execute("INSERT OR IGNORE INTO erp_disabled_users VALUES(?)",tuple(target))
+                    db.execute("DELETE FROM erp_sessions WHERE user_id=?",tuple(target))
+                db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+                    (who["id"],("启用 " if enabled else "停用 ")+data["username"]))
+                value={"enabled":enabled}
+            elif path=="/api/notifications/resolve" and method=="POST":
+                received=data.get("received")
+                if type(received)!=bool:
+                    raise ValueError("须核实是否送达")
+                rid=trade.integer(data.get("report_id"),"报表编号",1)
+                notifications.resolve(db,rid,received)
+                action="确认送达" if received else "核实未送达并申请补发"
+                db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+                    (who["id"],f"日报 {rid} {action}"))
+                value={"status":"已送达" if received else "待重试"}
             elif path=="/api/staff":
                 if who["role"]!="admin":
                     raise ResponseError(403,"仅管理员可分配岗位")
                 if method=="POST":
                     integration_api.assign_role(db,data,who["id"])
-                value={"rows":[dict(r) for r in db.execute("""SELECT name,COALESCE(j.job,u.role) AS role FROM erp_users u
+                value={"rows":[dict(r) for r in db.execute("""SELECT name,COALESCE(j.job,u.role) AS role,u.id NOT IN (SELECT user_id FROM erp_disabled_users) AS enabled FROM erp_users u
                     LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY name""")]}
             elif path=="/api/integrations" and method=="GET":
                 value=integration_api.status(db)

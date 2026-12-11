@@ -151,3 +151,10 @@ PLAYWRIGHT_PACKAGE="$qa_dir/node_modules/playwright" node qa/smoke-browser.mjs
 ## 新版核对资料
 
 [逐项试点验收](试点验收.md) · [品牌原单对账](SUPPLIER.md) · [素材与出图](MATERIALS.md) · [吉客云界面核对](DESIGN.md)
+
+## 功能图与操作验收
+
+- [14 个页面和业务关系](功能模块图.md)
+- [实际 HTTP 与 Chrome 验收明细](qa/试点验收结果.md)
+
+管理员在「接口与岗位」可创建只读员工、分配岗位、重设非管理员密码及停用或启用账号。停用立即清除登录会话，也阻止该账号的 MCP 调用。审计支持按经办人及流水号翻页。飞书送达结果须先与群消息核对，管理员在此登记确认或补发，worker 在下一轮处理。

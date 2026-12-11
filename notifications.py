@@ -283,17 +283,26 @@ def dispatch(db):
 
 def retry(db, report_id, received=False):
     """Resolve all versions claimed for the same external message after checking the actual group."""
-    current=now()
     with db:
         db.execute('BEGIN IMMEDIATE')
-        state=config(db)[0]
-        row=db.execute('SELECT * FROM notify_delivery WHERE report_id=?',(report_id,)).fetchone()
-        if (state!='已启用' or not row or row['status'] not in ('待确认','平台拒收','报表不可读')
-                or current-datetime.fromisoformat(row['updated'])<timedelta(minutes=3)):
-            raise ValueError('仅可处理启用中、至少三分钟前且尚未确认送达的日报')
-        outcome='已送达' if received else '待重试'
-        db.execute("""UPDATE notify_delivery SET status=?,updated=? WHERE report_id=? OR batch=?""",
-                   (outcome,current.isoformat(timespec='seconds'),report_id,row['batch']))
+        if config(db)[0]!='已启用':
+            raise ValueError('飞书通知未启用')
+        resolve(db,report_id,received)
+
+
+def resolve(db,report_id,received):
+    current=now()
+    # Web reads the worker's persisted state. Web never needs the webhook secret.
+    control=db.execute("SELECT state FROM notify_control WHERE id=1").fetchone()
+    if not control or control[0]!='已启用':
+        raise ValueError("飞书通知未启用")
+    row=db.execute('SELECT * FROM notify_delivery WHERE report_id=?',(report_id,)).fetchone()
+    if (not row or row['status'] not in ('待确认','平台拒收','报表不可读')
+            or current-datetime.fromisoformat(row['updated'])<timedelta(minutes=3)):
+        raise ValueError('仅可处理启用中、至少三分钟前且尚未确认送达的日报')
+    outcome='已送达' if received else '待重试'
+    db.execute("""UPDATE notify_delivery SET status=?,updated=? WHERE report_id=? OR batch=?""",
+               (outcome,current.isoformat(timespec='seconds'),report_id,row['batch']))
 
 
 def main():

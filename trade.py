@@ -698,6 +698,8 @@ def overview(db):
 def api(db,method,path,data,query):
     if method=="GET":
         if path=="/claims":
+            if "offset" in query:
+                return fulfillment.pending_page(db,integer(query["offset"],"起始位置"),query.get("history")=="1")
             return {"rows":fulfillment.pending(db,query.get("history")=="1")}
         if path=="/quotas":
             return {"rows":fulfillment.limits(db)}
