@@ -9,6 +9,51 @@ from contextlib import closing
 from pathlib import Path
 
 
+# Stable business fields from the original pilot schema. Later optional sources,
+# revision tables, and columns added by migrations can be absent in older backups.
+CORE_COLUMNS = {
+    "erp_settings": "key value",
+    "erp_users": "id name password_hash role",
+    "erp_sessions": "token_hash user_id csrf expires",
+    "erp_audit": "id user_id action created_at",
+    "tr_groups": "code name client brand starts_on ends_on mechanism ar_node ap_node",
+    "tr_stock": "sku warehouse owner kind on_hand updated_on",
+    "tr_items": "group_code sku name retail_cents supply_cents cost_cents warehouse owner",
+    "tr_orders": ("id source_id order_no line_no group_code sku warehouse owner ordered_on qty "
+                  "retail_cents supply_cents cost_cents status rank initial_rank"),
+    "tr_stock_moves": "id ref sku warehouse owner occurred_on delta ending reason",
+    "tr_refunds": "id source_id order_id occurred_on qty retail_amount ar_amount ap_amount restock note",
+    "tr_vouchers": "ref side party paid_on amount fingerprint",
+    "tr_payments": "voucher order_id amount",
+    "ad_clients": "client low_balance low_days",
+    "ad_accounts": "account_id client wallet_id product start_date",
+    "ad_spend": "account_id date spend eligible",
+    "ad_wallets": "wallet_id date balance",
+    "ad_policies": "policy_id client product name start_date end_date mode tiers",
+    "ad_confirmations": "policy_id month amount",
+    "ad_advances": "ref client date due amount owner",
+    "ad_repayments": "ref advance_ref date amount",
+    "customer_deposits": "ref client received_on amount account_id",
+    "deposit_uses": "ref deposit_ref applied_on target_type target amount posting_ref",
+    "sp_docs": "id brand kind bill revision bill_on effective_on status amount unpaid origin digest",
+    "sp_lines": "doc_id line_id order_source order_no order_line sku amount",
+    "sp_balances": "brand as_of revision amount origin",
+    "product_library": "sku name brand updated",
+    "product_sources": "id sku kind title content url mime blob created",
+    "product_drafts": "id sku version snapshot created",
+    "job_imports": "id kind digest source stamp count",
+    "job_reports": "id kind start_day end_day key state reason stamp attempts count payload",
+}
+
+# These ledgers were added after the pilot. Published views identify backups
+# that already use the deposit adjustment schema even when its table is lost.
+LATER_COLUMNS = {
+    "deposit_adjustments": "ref deposit_ref use_ref day amount reason actor posting_ref",
+    "erp_disabled_users": "user_id",
+    "product_edits": "sku revision old_name new_name old_brand new_brand actor changed_at",
+}
+
+
 def readonly(path):
     return sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
 
@@ -18,10 +63,20 @@ def verify(conn):
         raise ValueError("数据库完整性检查失败")
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("数据库包含无效的外键记录")
-    required = {"erp_settings", "erp_users", "erp_sessions"}
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not required.issubset(tables):
-        raise ValueError("备份缺少禾序 ERP 系统表")
+    required_tables = dict(CORE_COLUMNS)
+    required_tables.update({name: fields for name, fields in LATER_COLUMNS.items() if name in tables})
+    if conn.execute("""SELECT 1 FROM sqlite_master WHERE type='view'
+                       AND name IN ('deposit_events','effective_repayments') LIMIT 1""").fetchone():
+        required_tables["deposit_adjustments"] = LATER_COLUMNS["deposit_adjustments"]
+    missing = required_tables.keys() - tables
+    if missing:
+        raise ValueError("备份缺少 ERP 核心表：" + "、".join(sorted(missing)))
+    for table, required in required_tables.items():
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        missing = set(required.split()) - columns
+        if missing:
+            raise ValueError(f"备份缺少 {table} 字段：" + "、".join(sorted(missing)))
     mode = conn.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
     if mode is None or mode[0] not in {"demo", "production"}:
         raise ValueError("备份缺少有效的运行模式")

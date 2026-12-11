@@ -56,10 +56,29 @@ CREATE TABLE IF NOT EXISTS erp_sessions(
 CREATE INDEX IF NOT EXISTS erp_sessions_expiry ON erp_sessions(expires);
 CREATE TABLE IF NOT EXISTS erp_login_attempts(
   bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, since INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS erp_audit(
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES erp_users(id),
-  action TEXT NOT NULL, created_at TEXT NOT NULL);
+
 """
+
+
+AUDIT_SCHEMA = """CREATE TABLE IF NOT EXISTS erp_audit(
+  id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES erp_users(id), host_uid INTEGER,
+  action TEXT NOT NULL, created_at TEXT NOT NULL,
+  CHECK ((host_uid IS NULL) != (user_id IS NULL)))"""
+
+
+def initialize_audit(db):
+    """Keep existing event IDs and give local maintenance a distinct principal."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        columns = {r["name"] for r in db.execute("PRAGMA table_info(erp_audit)")}
+        if columns and "host_uid" not in columns:
+            db.execute("ALTER TABLE erp_audit RENAME TO erp_audit_before_host_events")
+            db.execute(AUDIT_SCHEMA)
+            db.execute("""INSERT INTO erp_audit(id,user_id,action,created_at)
+                SELECT id,user_id,action,created_at FROM erp_audit_before_host_events""")
+            db.execute("DROP TABLE erp_audit_before_host_events")
+        else:
+            db.execute(AUDIT_SCHEMA)
 
 
 def demo_mode():
@@ -117,6 +136,7 @@ def initialize():
             username = "demo" if demo_mode() else os.getenv("ERP_ADMIN_USER", "admin").strip()
             password = secrets.token_urlsafe(32) if demo_mode() else os.getenv("ERP_ADMIN_PASSWORD", "")
             check_user(username, password)
+        initialize_audit(db)
         for module in MODULES.values():
             module.init(db)
         with db:
@@ -386,10 +406,13 @@ def route(environ):
                 if who["role"]!="admin":
                     raise ResponseError(403,"仅管理员可查询审计")
                 before=trade.integer(query.get("before",2**63-1),"游标",1,2**63-1)
-                value={"rows":[dict(r) for r in db.execute("""SELECT a.id,u.name,a.action,
-                    strftime('%Y-%m-%dT%H:%M:%SZ',a.created_at) AS created_at FROM erp_audit a
-                    JOIN erp_users u ON u.id=a.user_id WHERE a.id<? AND (?='' OR u.name=?)
-                    ORDER BY a.id DESC LIMIT 50""",(before,query.get("user",""),query.get("user","")))]}
+                value={"rows":[dict(r) for r in db.execute("""WITH events AS (
+                    SELECT a.id, COALESCE(u.name, '主机 CLI UID ' || a.host_uid) AS name,
+                           a.action, a.created_at
+                      FROM erp_audit a LEFT JOIN erp_users u ON u.id=a.user_id WHERE a.id<?)
+                    SELECT id,name,action,strftime('%Y-%m-%dT%H:%M:%SZ',created_at) AS created_at
+                      FROM events WHERE (?='' OR name=?) ORDER BY id DESC LIMIT 50""",
+                    (before,query.get("user",""),query.get("user","")))]}
             elif path=="/api/staff/credentials" and method=="POST":
                 username=data.get("username")
                 username=username.strip()
@@ -509,6 +532,43 @@ def application(environ, start_response):
     return [] if environ.get("REQUEST_METHOD") == "HEAD" else [body]
 
 
+def maintain_user(db, name, password, requested_role=None):
+    """Apply one host-authorized account change and its audit record atomically."""
+    name = name.strip()
+    check_user(name, password)
+    if demo_mode() and name == "demo":
+        raise ValueError("请保留演示登录，另建测试账号")
+    if requested_role not in (None, "admin", "editor", "viewer", "operations", "finance"):
+        raise ValueError("岗位无效")
+    new_hash = hash_password(password)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        existing = db.execute("""SELECT u.id, CASE WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,
+            d.user_id IS NOT NULL AS disabled
+            FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
+            LEFT JOIN erp_disabled_users d ON d.user_id=u.id WHERE u.name=?""",(name,)).fetchone()
+        role = requested_role or (existing["role"] if existing else "viewer")
+        if existing and existing["disabled"] and role == "admin":
+            raise ValueError("停用账号须先启用才可授予管理员岗位")
+        stored_role = "editor" if role in ("operations","finance") else role
+        db.execute("""INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,?)
+            ON CONFLICT(name) DO UPDATE SET password_hash=excluded.password_hash,role=excluded.role""",
+            (name,new_hash,stored_role))
+        uid = existing["id"] if existing else db.execute("SELECT id FROM erp_users WHERE name=?", (name,)).fetchone()[0]
+        if requested_role:
+            db.execute("DELETE FROM erp_job_roles WHERE user_id=?", (uid,))
+            if role in ("operations","finance"):
+                db.execute("INSERT INTO erp_job_roles VALUES(?,?)", (uid,role))
+        if not db.execute("""SELECT 1 FROM erp_users u WHERE u.role='admin'
+            AND NOT EXISTS (SELECT 1 FROM erp_disabled_users d WHERE d.user_id=u.id) LIMIT 1""").fetchone():
+            raise ValueError("须至少保留一名启用的管理员")
+        db.execute("DELETE FROM erp_sessions WHERE user_id=?", (uid,))
+        operation = "重设密码" if existing else "新建账号"
+        before = existing["role"] if existing else "无"
+        db.execute("INSERT INTO erp_audit(host_uid,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+                   (os.geteuid(), f"{operation} {name}；岗位 {before} → {role}"))
+
+
 def main():
     parser = argparse.ArgumentParser(description="禾序 ERP")
     parser.add_argument("--demo", action="store_true", help="使用隔离的演示数据库")
@@ -524,23 +584,8 @@ def main():
         passwd = getpass.getpass("设置新密码：")
         if passwd != getpass.getpass("再次输入："):
             raise ValueError("两次输入的密码不一致")
-        check_user(args.user, passwd)
-        if demo_mode() and args.user == "demo":
-            raise ValueError("请保留演示登录，另建测试账号")
-        with contextlib.closing(connect()) as db, db:
-            existing = db.execute("SELECT id,role FROM erp_users WHERE name=?", (args.user,)).fetchone()
-            role = args.role or (existing["role"] if existing else "viewer")
-            if existing and existing["role"] == "admin" and role != "admin":
-                if db.execute("SELECT count(*) FROM erp_users WHERE role='admin'").fetchone()[0] <= 1:
-                    raise ValueError("须至少保留一名管理员")
-            db.execute("""INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,?)
-                ON CONFLICT(name) DO UPDATE SET password_hash=excluded.password_hash, role=excluded.role""",
-                       (args.user,hash_password(passwd),"editor" if role in ("finance","operations") else role))
-            if args.role:
-                db.execute("DELETE FROM erp_job_roles WHERE user_id=(SELECT id FROM erp_users WHERE name=?)",(args.user,))
-                if role in ("finance","operations"):
-                    db.execute("INSERT INTO erp_job_roles SELECT id,? FROM erp_users WHERE name=?",(role,args.user))
-            db.execute("DELETE FROM erp_sessions WHERE user_id=(SELECT id FROM erp_users WHERE name=?)", (args.user,))
+        with contextlib.closing(connect()) as db:
+            maintain_user(db,args.user,passwd,args.role)
         print("账号已保存。")
     elif not args.init:
         print(f"禾序 ERP   http://127.0.0.1:{args.port}", flush=True)
