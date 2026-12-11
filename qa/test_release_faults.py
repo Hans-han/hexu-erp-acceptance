@@ -25,7 +25,7 @@ class ReleaseFaults(unittest.TestCase):
         self.addCleanup(env.stop)
         server.initialize()
         self.browser = Browser()
-        self.request("login", {"username": "demo", "password": "DemoERP-2026!"})
+        self.assertEqual(self.browser.call("/api/login", {"demo": True}, host="localhost")[0], 200)
         self.today = jobs.now().date()
 
     def request(self, route, body=None):

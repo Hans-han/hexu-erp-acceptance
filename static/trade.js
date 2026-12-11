@@ -1,3 +1,4 @@
+import {columnClasses} from './table-columns.js';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const bjt = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
 const localStamp = value => String(value||'').replace('T',' ');
@@ -11,8 +12,11 @@ const select = (name, items, selected) => '<select name="'+name+'">'+items.map((
   '<option value="'+h(value)+'" '+(String(value)===String(selected)?'selected':'')+'>'+h(label)+'</option>').join('')+'</select>';
 const input = (name,value='',kind='text',opts='required') => '<input name="'+name+'" type="'+kind+'" value="'+h(value)+'" '+opts+'>';
 const field = (label, control) => '<label>'+h(label)+control+'</label>';
-const table = (headers, body) => '<div class="table-wrap"><table><thead><tr>'+headers.map(k=>'<th>'+h(k)+'</th>').join('')+'</tr></thead><tbody>'+
-  (body.length?body.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+headers.length+'" class="empty">暂无匹配记录</td></tr>')+'</tbody></table></div>';
+const table = (headers, body) => {
+  const classes=columnClasses(headers);
+  return '<div class="table-wrap"><table><thead><tr>'+headers.map((k,i)=>'<th'+classes[i]+'>'+h(k)+'</th>').join('')+'</tr></thead><tbody>'+
+  (body.length?body.map(row=>'<tr>'+row.map((cell,i)=>'<td'+classes[i]+'>'+cell+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+headers.length+'" class="empty">暂无匹配记录</td></tr>')+'</tbody></table></div>';
+};
 const title = (name, action='') => '<div class="panel-head"><h3>'+h(name)+'</h3><div class="actions">'+action+'</div></div>';
 const stats = items => '<div class="stats-grid">'+items.map(([label,value])=>'<div class="stat"><span class="muted">'+h(label)+'</span><strong>'+h(value)+'</strong></div>').join('')+'</div>';
 const listSearch = (placeholder, value='') => '<input class="tr-search" data-search type="search" aria-label="'+h(placeholder)+'" placeholder="'+h(placeholder)+'" value="'+h(value)+'">';
@@ -96,7 +100,7 @@ export async function renderTrade(page,ui) {
   const canFinance=['admin','editor','finance'].includes(ui.role);
   const readonly=page==='settlements'?!canFinance:!canOperate;
   styles();
-  const get = path => api('/api/trade'+path);
+  const get = (path, options) => api('/api/trade'+path, options);
   const post = (path,body) => api('/api/trade'+path,{method:'POST',body});
   const reload = async () => { await renderTrade(page,ui); };
   const saved = async(msg='已保存')=>{ await reload(); toast(msg); };
@@ -108,11 +112,52 @@ export async function renderTrade(page,ui) {
   if (!(grouping||stockPage||finances||tradePage)) return;
   const state=ui.tabState||{};
   let search=state.search||'', side=state.side||'ar';
-  let groups=[], orders=[], stock=[], ar=[], ap=[], refunds=[];
+  let groups=[], orders=[], stock=[], ar=[], ap=[];
+  let offset=state.orderOffset||0, nextOffset=null, pending=null;
   const groupFilter=ui.params?.get('group')||ui.params?.get('group_code');
   if (grouping) groups=await getRows('/groups');
   if (stockPage) stock=await getRows('/stock');
-  if (tradePage) [groups,orders,refunds]=await Promise.all([getRows('/groups'),getRows(groupFilter?'/orders?group_code='+encodeURIComponent(groupFilter):'/orders'),getRows('/refunds')]);
+  function orderFilter() {
+    const query=new URLSearchParams();
+    if(groupFilter) query.set('group_code',groupFilter);
+    if(search.trim()) query.set('q',search.trim());
+    return query;
+  }
+  async function loadPage(start) {
+    pending?.abort();
+    const request=new AbortController();
+    pending=request;
+    const query=orderFilter();
+    query.set('offset',start);
+    try {
+      const page=await get('/orders?'+query,{signal:request.signal});
+      if(request!==pending || !root.isConnected) return false;
+      orders=page.rows;
+      state.orderOffset=offset=start;
+      nextOffset=page.next_offset;
+      return true;
+    } catch(err) {
+      if(err.name==='AbortError') return false;
+      throw err;
+    }
+  }
+  async function allOrders(query) {
+    const result=[];
+    let start=0;
+    do {
+      query.set('limit',200);
+      query.set('offset',start);
+      const page=await get('/orders?'+query);
+      result.push(...page.rows);
+      start=page.next_offset;
+    } while(start!=null);
+    return result;
+  }
+  if (tradePage) {
+    if(state.orderGroup!==groupFilter) offset=0;
+    state.orderGroup=groupFilter;
+    if(!await loadPage(offset)) return;
+  }
   if (finances) [ar,ap]=await Promise.all([getRows('/settlements?side=ar'),getRows('/settlements?side=ap')]);
   if (!root.isConnected) return;
   let visible=[];
@@ -126,10 +171,11 @@ export async function renderTrade(page,ui) {
         listSearch('搜索团名、客户、品牌或团号',search)+'</div><div data-list></div></section>';
     } else if (tradePage) {
       const missing=orders.filter(o=>o.rank>=0&&o.retail_total_cents===null).length;
-      root.innerHTML=stats([['订单行',orders.length],['销售件数',orders.reduce((s,o)=>s+(o.rank>=0 && o.line_role!=='gift'?o.qty:0),0)],
-        ['已退件数',orders.reduce((s,o)=>s+o.refunded_qty,0)],['实付待补',missing]])+
+      root.innerHTML=stats([['本页订单行',orders.length],['本页销售件数',orders.reduce((s,o)=>s+(o.rank>=0 && o.line_role!=='gift'?o.qty:0),0)],
+        ['本页已退件数',orders.reduce((s,o)=>s+o.refunded_qty,0)],['本页实付待补',missing]])+
         '<section class="panel tr-panel">'+title(groupFilter?'订单明细 · '+groupFilter:'订单明细',button('export','导出明细')+(readonly?'':button('add-order','登记订单',true)))+
-        '<div class="tr-controls">'+listSearch('搜索订单号、SKU、团号或客户',search)+'</div><div data-list></div></section>';
+        '<div class="tr-controls">'+listSearch('搜索订单号、SKU、团号或客户',search)+'</div><div data-list></div><div class="actions">'+
+        (offset ? button('prev','上一页') : '')+'第 '+(1+Math.floor(offset/50))+' 页'+(nextOffset!=null ? button('next','下一页') : '')+'</div></section>';
     } else if (stockPage) {
       root.innerHTML=stats([['仓库货品',stock.length],['自有仓可用件数',stock.reduce((s,i)=>s+(i.kind==='自有'?(i.available||0):0),0)],
         ['待发占用',stock.reduce((s,i)=>s+i.reserved,0)],['库存待确认',stock.filter(i=>i.available==null).length]])+
@@ -147,7 +193,18 @@ export async function renderTrade(page,ui) {
     root.querySelector('[data-search]').oninput=e=>{
       state.search=search=e.target.value;
       clearTimeout(searchTimer);
-      searchTimer=setTimeout(()=>{if(root.isConnected) paintList();},150);
+      if(tradePage) pending?.abort();
+      searchTimer=setTimeout(async()=>{
+        if(!root.isConnected) return;
+        if(!tradePage) {paintList();return;}
+        try {
+          if(await loadPage(0)) {
+            const focused=document.activeElement===e.target;
+            main();
+            if(focused) root.querySelector('[data-search]').focus();
+          }
+        } catch(err) {toast(err.message);}
+      },250);
     };
     root.onclick=async e=>{
       const b=e.target.closest('[data-action]'); if (!b||!root.contains(b)) return;
@@ -163,7 +220,7 @@ export async function renderTrade(page,ui) {
       body=visible.map((g,i)=>[stacked(g.name,g.code),h(g.client),h(g.brand),h(localStamp(g.starts_at).slice(0,16))+'<br>'+codeOf(localStamp(g.ends_at).slice(0,16)),
         statusBadge(g.status),h(g.orders),cash(money,g.sales)+(g.missing_retail?' '+badge('实付待补','warn'):''),tiny('group','查看',i)]);
     } else if (tradePage) {
-      visible=orders.filter(o=>searchable(o.order_no,o.sku,o.group_code,o.client,o.brand));
+      visible=orders;
       headers=['原订单 / 行','客户 / 团号','商品','下单日','状态','件数 / 已退','消费者实付单价','供货 / 品牌单价','操作'];
       body=visible.map((o,i)=>[stacked(o.order_no,'行 '+o.line_no),stacked(o.client,o.group_code),stacked(o.item_name,o.sku)+(o.line_role==='gift'?badge('赠品'):''),
         h(o.ordered_at?localStamp(o.ordered_at):o.ordered_on),statusBadge(o.dispatch_reversal?'误记发货已撤销':o.status),h(o.qty)+' / '+h(o.refunded_qty),rowAmount(money,o,'retail'),
@@ -298,7 +355,9 @@ export async function renderTrade(page,ui) {
       await saved(result.duplicate?'此行已登记，无重复入账':'订单已保存');
     }});
   }
-  function orderDetails(o) {
+  async function orderDetails(o) {
+    const refunds=await getRows('/refunds?order_id='+encodeURIComponent(o.id));
+    if(!root.isConnected) return;
     const next=rankLabels.filter((s,i)=>i>o.rank && o.rank>=0);
     if(o.rank===0) next.push('已取消');
     const actions=(canOperate && next.length && !o.dispatch_reversal?button('advance','更新状态'):'')+(canFinance && o.rank>=1 && !o.dispatch_reversal?button('refund','登记售后'):'')+(canFinance && o.retail_total_cents===null?button('actual','补录消费者实付'):'');
@@ -402,7 +461,7 @@ export async function renderTrade(page,ui) {
   async function partyDetails(v) {
     const selectedSide=side;
     const receive=side==='ar';
-    const lines=await getRows('/orders?'+(receive?'client':'brand')+'='+encodeURIComponent(v.party));
+    const lines=await allOrders(new URLSearchParams({[receive?'client':'brand']:v.party}));
     if (!root.isConnected || side!==selectedSide) return;
     const due=o=>receive?o.ar_cents:o.ap_cents;
     const paid=o=>receive?o.received_cents:o.paid_cents;
@@ -436,7 +495,15 @@ export async function renderTrade(page,ui) {
     if (key==='client-performance') return clientPerformance();
     if (key==='add-group') return newGroup();
     if (key==='group') return groupDetails(row);
-    if (key==='add-order') return newOrder();
+    if (key==='add-order') {
+      groups=await getRows('/groups');
+      if(root.isConnected) newOrder();
+      return;
+    }
+    if (key==='next'||key==='prev') {
+      if (await loadPage(key==='next'?nextOffset:Math.max(0,offset-50))) main();
+      return;
+    }
     if (key==='order') return orderDetails(row);
     if (key==='party') return partyDetails(row);
     if (key==='ar'||key==='ap') {state.side=side=key;state.search=search='';main();return;}
@@ -461,8 +528,9 @@ export async function renderTrade(page,ui) {
         payments.map(v=>[h(v.ref),h(v.paid_on),h(v.side==='ar'?'收款':'付款'),h(v.party),stacked(v.order_no,'行 '+v.line_no),cash(money,v.amount)])),{large:true});return;
     }
     if (key==='export') {
+      const exported=await allOrders(orderFilter());
       downloadCSV('分销订单_'+bjt()+'.csv',[['来源行号','原订单号','订单行','团号','客户','品牌','SKU','仓库','日期','状态','件数','已退件数',
-        '消费者实付单价（元）','供货单价（元）','品牌单价（元）','消费者实付行总额（元）','供货行总额（元）','品牌行总额（元）','净销售（元）','应收（元）','应付（元）','下单时刻（北京时间）','订单行属性','机制状态','机制版本','机制摘要'],...visible.map(o=>[o.source_id,o.order_no,o.line_no,
+        '消费者实付单价（元）','供货单价（元）','品牌单价（元）','消费者实付行总额（元）','供货行总额（元）','品牌行总额（元）','净销售（元）','应收（元）','应付（元）','下单时刻（北京时间）','订单行属性','机制状态','机制版本','机制摘要'],...exported.map(o=>[o.source_id,o.order_no,o.line_no,
           o.group_code,o.client,o.brand,o.sku,o.warehouse,o.ordered_on,o.status,o.qty,o.refunded_qty,toYuan(o.retail_cents),toYuan(o.supply_cents),
           toYuan(o.cost_cents),toYuan(o.retail_total_cents),toYuan(o.supply_total_cents),toYuan(o.cost_total_cents),toYuan(o.net_sales_cents),toYuan(o.ar_cents),toYuan(o.ap_cents),localStamp(o.ordered_at),o.line_role==='gift'?'赠品':'销售商品',o.mechanism_state,o.mechanism_version,o.mechanism_summary])]);toast('已导出当前列表');
     }

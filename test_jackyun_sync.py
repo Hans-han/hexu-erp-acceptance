@@ -60,6 +60,16 @@ class JackyunTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT SUM(ar_cents) FROM tr_lines').fetchone()[0],4200)
         self.assertEqual(trade.api(self.db,'GET','/claims',{},dict(history='1'))['rows'][0]['actor'],'运营一')
 
+    def test_changing_total_restarts_whole_window(self):
+        other=dict(self.order,tradeId="204",tradeNo="JK204")
+        sequence=iter([(0,2,self.order),(1,3,other),(0,2,self.order),(1,2,other)])
+        def fetch(request):
+            page,total,order=next(sequence)
+            self.assertEqual(request["pageIndex"],page)
+            return {"code":0,"result":{"data":{"tradeInfoList":[order],"totalCount":total}}}
+        rows=j.collect(self.config,START,END,1,fetch)
+        self.assertEqual(len({r["source_id"] for r in rows}),2)
+
     def test_paging_money_and_retry(self):
         other=dict(self.order,tradeId='204',tradeNo='JK204')
         rows,requests=self.collect([[self.order],[other]],2)

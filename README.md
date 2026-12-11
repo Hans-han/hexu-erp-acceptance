@@ -16,7 +16,7 @@
 python3 server.py --demo --port 8765
 ```
 
-打开 [本地演示工作台](http://127.0.0.1:8765)，点“使用演示账号”。演示用户名为 `demo`，密码为 `DemoERP-2026!`。本地开发服务器仅监听本机。默认演示数据保存在 `data/demo.sqlite3`，演示和正式模式各用各自数据库。
+打开 [本地演示工作台](http://127.0.0.1:8765)，点“使用演示账号”。本地开发服务器仅监听本机。默认演示数据保存在 `data/demo.sqlite3`，演示和正式模式各用各自数据库。
 
 要在演示环境生成定时报表，在另一个终端进入同一项目目录执行。若设置过 `ERP_DB`，两个终端须使用同一值。
 
@@ -73,7 +73,7 @@ Compose 默认项目名为 `hexu-erp`。同一主机部署第二家公司时，�
 
 **吉客云订单。** 用 `jackyun_sync.py` 调用已授权的官方 CLI。先按样单完成字段映射并试算，再提交已核对的订单。容器镜像包含 Python 适配器；如要在容器内执行，还需安装官方 CLI 及相应认证配置。详见 [吉客云接入说明](./JACKYUN.md)。
 
-**方舟竞价消耗。** 配置 `ERP_OCEAN_AGENT_ID`、逗号分隔的 `ERP_OCEAN_ACCOUNT_IDS`、服务端只读令牌文件 `ERP_OCEAN_TOKEN_FILE` 及按实际政策选择的 `ERP_OCEAN_ELIGIBLE_FIELD`（`stat_cost` 或 `cash_cost`）。先在 ERP 内绑定对应账户，然后在持有凭证和数据库访问权的环境中执行 `python3 oceanengine_sync.py --day YYYY-MM-DD` 预检。与平台报表核对后追加 `--apply` 提交入账。
+**方舟竞价消耗。** 配置 `ERP_OCEAN_AGENT_ID`、逗号分隔的 `ERP_OCEAN_ACCOUNT_IDS`、服务端只读令牌文件 `ERP_OCEAN_TOKEN_FILE` 及按实际政策选择的 `ERP_OCEAN_ELIGIBLE_FIELD`（`stat_cost` 或 `cash_cost`）。方舟默认按分读取。已核对租户账单的元口径可设 `ERP_OCEAN_UNIT=yuan`。仅在已核实平台成功返回时省略的账户均为零消耗后，设置 `ERP_OCEAN_ZERO_MISSING=1`；默认缺账户会中止本批并保留原账。先在 ERP 内绑定对应账户，然后在持有凭证和数据库访问权的环境中执行 `python3 oceanengine_sync.py --day YYYY-MM-DD` 预检。与平台报表核对后追加 `--apply` 提交入账。
 
 **巨量共享钱包余额。** `wallet_sync.py --inspect` 支持核实已授权共享钱包的响应结构。按实际账户的可用余额字段、单位和本地钱包编号配置，使用 `--feed` 输出标准化快照，由 worker 入库。巨量广告、千川独立账户另支持 advertiser_sync.py 采集。余额按抓取时点保存。[共享钱包接入说明](./WALLET_SYNC.md)
 

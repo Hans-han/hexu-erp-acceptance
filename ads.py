@@ -496,10 +496,19 @@ def rebates(db, cutoff):
             count += observed
             raw += amount
         base = (raw*r["ratio_bps"]+5000)//10000
-        candidate = rebate_value(base,r["mode"],r["tiers"]) if accounts and expected == count else None
+        known = rebate_value(base,r["mode"],r["tiers"])
+        lower_bound = known
+        if expected != count and r["mode"] == "flat":
+            # A later flat tier may lower the rate on the entire base.
+            for tier in r["tiers"]:
+                if tier["min"] > base:
+                    lower_bound = min(lower_bound,(tier["min"]*tier["bps"]+5000)//10000)
+        if r["cap"] is not None:
+            lower_bound = min(lower_bound,r["cap"])
+        candidate = known if accounts and expected == count else None
         capped = min(candidate,r["cap"]) if candidate is not None and r["cap"] is not None else candidate
         r.update(raw_base=raw,base=base,missing=expected-count,accounts=len(accounts),
-                 gross=candidate,candidate=capped,estimated=capped,actual=confirmed[0] if confirmed else None,
+                 gross=candidate,candidate=capped,estimated=capped,lower_bound_estimated=lower_bound,actual=confirmed[0] if confirmed else None,
                  decision="计入" if capped is not None else "待补数据",period=key,period_start=lower.isoformat(),
                  period_end=period_end.isoformat(),closed=cutoff >= period_end)
         rows.append(r)
@@ -510,18 +519,19 @@ def rebates(db, cutoff):
     for candidates in highest.values():
         if any(r["candidate"] is None for r in candidates):
             for r in candidates:
-                r.update(estimated=None,decision="同组待核")
+                r.update(estimated=None,lower_bound_estimated=0,decision="同组待核")
             continue
         winner = min(candidates,key=lambda r:(-r["candidate"],r["policy_id"]))
         for r in candidates:
-            r.update(estimated=r["candidate"] if r is winner else 0,
+            r.update(estimated=r["candidate"] if r is winner else 0,lower_bound_estimated=r["candidate"] if r is winner else 0,
                      decision="同组取高" if r is winner else "同组未选")
     summaries = defaultdict(list)
     for r in rows:
         r["difference"] = r["actual"]-r["estimated"] if r["closed"] and r["actual"] is not None and r["estimated"] is not None else None
         summaries[(r["client"],r["layer"],r["period"])].append(r)
     return {"date":cutoff.isoformat(),"month":cutoff.isoformat()[:7],"rows":rows,"versions":registry,
-            "totals":[{"client":a,"layer":b,"period":c,"estimated":total_or_none(r["estimated"] for r in values)}
+            "totals":[{"client":a,"layer":b,"period":c,"estimated":total_or_none(r["estimated"] for r in values),
+                       "lower_bound_estimated":sum(r["lower_bound_estimated"] for r in values)}
                       for (a,b,c),values in sorted(summaries.items())]}
 
 

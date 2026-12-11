@@ -113,10 +113,10 @@ def spec():
         "ads/deposit-applications":{"ref":"ALLOC-001","deposit_ref":"BANK-001","applied_on":"2026-12-11","target_type":"advance","target":"ADV-001","amount":10000},
         "ads/advances":{"ref":"ADV-001","client":"客户甲","date":"2026-12-01","due":"2026-12-31","amount":10000,"owner":"张敏","account_id":"A001"},
         "ads/deposit-adjustments":{"ref":"REV-001","deposit_ref":"BANK-001","kind":"reverse","use_ref":"ALLOC-001","day":"2026-12-11","reason":"分配对象错误"},
-        "staff/status":{"username":"finance01","enabled":False},
-        "staff/credentials":{"operation":"create","username":"finance01","password":"仅填写新密码，不记录日志"},
+        "staff/status":{"username":"","enabled":False},
+        "staff/credentials":{"operation":"create","username":"","password":""},
         "notifications/resolve":{"report_id":1,"received":False},
-        "staff":{"username":"finance01","role":"finance"}}
+        "staff":{"username":"","role":"finance"}}
     optional={"jobs/generate":{"start","group_code","request_id"},"ads/advances":{"owner","account_id"},
               "ads/deposits":{"account_id"},"jobs/group-schedules":{"enabled","cadence"}}
     for name,example in examples.items():
@@ -124,19 +124,28 @@ def spec():
         if name=="jobs/generate":
             properties["party"]={"type":"string","description":"客户或品牌对账单必填"}
         schema={"type":"object","properties":properties,"required":[k for k in example if k not in optional.get(name,set())]}
-        paths["/api/"+name]["post"]["requestBody"]={"required":True,"content":{"application/json":{"schema":schema,"example":example}}}
+        media={"schema":schema}
+        if not name.startswith("staff"):
+            media["example"]=example
+        if "password" in properties:
+            properties["password"].update(format="password",writeOnly=True)
+        paths["/api/"+name]["post"]["requestBody"]={"required":True,"content":{"application/json":media}}
     adjustment=paths["/api/ads/deposit-adjustments"]["post"]["requestBody"]["content"]["application/json"]["schema"]
     adjustment["required"].remove("use_ref")
     adjustment["properties"]["amount"]={"type":"integer","minimum":1,"description":"退款金额（分）"}
     adjustment["oneOf"]=[{"properties":{"kind":{"enum":["reverse"]}},"required":["use_ref"]},
                          {"properties":{"kind":{"enum":["refund"]}},"required":["amount"]}]
-    for name,params in {"trade/orders":["group_code","client","brand","sku","order_no","status","start","end"],
-        "trade/groups":[],"trade/stock":[],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":[],
+    for name,params in {"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
+        "trade/groups":[],"trade/stock":[],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
-        "jobs/template":["kind"],"supplier/overview":["brand","as_of"],"products/list":[],
+        "jobs/template":["kind"],"supplier/overview":["brand","as_of","view","q","state","offset","limit"],"products/list":["q","offset","limit"],
         "audit":["user","before"],"trade/claims":["history","offset"],"ads/deposits":["date"],"ads/advances":["date"]}.items():
         op=paths.setdefault("/api/"+name,{}).setdefault("get",{**operation(name),"security":[{"session":[]}]})
         op["parameters"]=[{"name":k,"in":"query","required":False,"schema":{"type":"string"}} for k in params]
+    order_list = paths["/api/trade/orders"]["get"]
+    order_list["description"] = "按下单日、行号倒序。next_offset 为空表示已到末页；导出全部请使用报表接口。"
+    for key, schema in (("offset",{"minimum":0,"default":0}), ("limit",{"minimum":1,"maximum":200,"default":50})):
+        order_list["parameters"].append({"name":key,"in":"query","required":False,"schema":{"type":"integer",**schema}})
     paths["/api/login"]={"post":{**operation("登录并取得会话 Cookie 和 csrf 字段"),"requestBody":{"required":True,
         "content":{"application/json":{"schema":{"type":"object","required":["username","password"],
         "properties":{"username":{"type":"string"},"password":{"type":"string","format":"password"}}}}}}}}

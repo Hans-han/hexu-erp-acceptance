@@ -1173,10 +1173,6 @@
                   "username",
                   "enabled"
                 ]
-              },
-              "example": {
-                "username": "finance01",
-                "enabled": false
               }
             }
           }
@@ -1226,7 +1222,9 @@
                     "type": "string"
                   },
                   "password": {
-                    "type": "string"
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true
                   }
                 },
                 "required": [
@@ -1234,11 +1232,6 @@
                   "username",
                   "password"
                 ]
-              },
-              "example": {
-                "operation": "create",
-                "username": "finance01",
-                "password": "仅填写新密码，不记录日志"
               }
             }
           }
@@ -1679,10 +1672,6 @@
                   "username",
                   "role"
                 ]
-              },
-              "example": {
-                "username": "finance01",
-                "role": "finance"
               }
             }
           }
@@ -1811,8 +1800,38 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
           }
-        ]
+        ],
+        "description": "按下单日、行号倒序。next_offset 为空表示已到末页；导出全部请使用报表接口。"
       },
       "post": {
         "summary": "/api/trade/orders",
@@ -2136,7 +2155,16 @@
             "session": []
           }
         ],
-        "parameters": []
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "post": {
         "summary": "/api/trade/refunds",
@@ -2453,6 +2481,46 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ]
       }
@@ -2485,7 +2553,32 @@
             "session": []
           }
         ],
-        "parameters": []
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "post": {
         "summary": "/api/products/list",

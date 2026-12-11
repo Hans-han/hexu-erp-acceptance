@@ -135,7 +135,7 @@ class AdvertisingTests(unittest.TestCase):
         row=self.get("/rebates","2026-05-04")["rows"][0]
         self.assertEqual((row["base"],row["estimated"]),(40000,1100))
         row=self.get("/rebates","2026-05-05")["rows"][0]
-        self.assertEqual((row["base"],row["estimated"],row["missing"]),(40000,None,1))
+        self.assertEqual((row["base"],row["estimated"],row["missing"],row["lower_bound_estimated"]),(40000,None,1,1100))
 
     def test_rebate_round_half_up_and_month_reset(self):
         self.policy(start_date="2026-05-31",end_date="2026-06-30",tiers=[{"min":0,"bps":5000}])

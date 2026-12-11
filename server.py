@@ -6,12 +6,16 @@ import fcntl
 import getpass
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
+import socket
 import sqlite3
 import time
+from functools import lru_cache
 from http import HTTPStatus
 from http.cookies import SimpleCookie, CookieError
 from pathlib import Path
@@ -93,7 +97,7 @@ def check_user(name, password):
         raise ValueError("用户名须为 1–64 个字符")
     if not isinstance(password, str) or not 12 <= len(password) <= 256:
         raise ValueError("密码须为 12–256 个字符")
-    if not demo_mode() and password == "DemoERP-2026!":
+    if not demo_mode() and password.casefold().startswith("demoerp-"):
         raise ValueError("请为正式环境设置独立密码")
 
 
@@ -111,7 +115,7 @@ def initialize():
             raise RuntimeError("演示库与正式库须使用不同的 ERP_DB 路径")
         if not current:
             username = "demo" if demo_mode() else os.getenv("ERP_ADMIN_USER", "admin").strip()
-            password = "DemoERP-2026!" if demo_mode() else os.getenv("ERP_ADMIN_PASSWORD", "")
+            password = secrets.token_urlsafe(32) if demo_mode() else os.getenv("ERP_ADMIN_PASSWORD", "")
             check_user(username, password)
         for module in MODULES.values():
             module.init(db)
@@ -120,6 +124,11 @@ def initialize():
                 db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'admin')",
                            (username, hash_password(password)))
                 db.execute("INSERT INTO erp_settings VALUES('mode',?)", (mode,))
+            if demo_mode() and not db.execute("SELECT 1 FROM erp_settings WHERE key='random_demo_password'").fetchone():
+                if current:
+                    db.execute("UPDATE erp_users SET password_hash=? WHERE name='demo'", (hash_password(secrets.token_urlsafe(32)),))
+                    db.execute("DELETE FROM erp_sessions WHERE user_id=(SELECT id FROM erp_users WHERE name='demo')")
+                db.execute("INSERT INTO erp_settings VALUES('random_demo_password','1')")
             done = db.execute("SELECT 1 FROM erp_settings WHERE key='demo_seeded'").fetchone()
             if demo_mode() and not done:
                 for module in MODULES.values():
@@ -201,15 +210,49 @@ def verify_origin(environ):
             raise ResponseError(403, "请求来源与工作台域名不一致")
 
 
+def login_peer(environ):
+    peer = environ.get("REMOTE_ADDR", "")
+    proxy = os.getenv("ERP_TRUSTED_PROXY", "")
+    forwarded = environ.get("HTTP_X_FORWARDED_FOR", "")
+    if proxy and forwarded:
+        try:
+            addresses = {ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(
+                proxy, None, type=socket.SOCK_STREAM)}
+            if ipaddress.ip_address(peer) in addresses:
+                return str(ipaddress.ip_address(forwarded.rsplit(",",1)[-1].strip()))
+        except (OSError, ValueError):
+            pass
+    return peer
+
+
+@lru_cache(maxsize=48)
+def static_asset(filename, mtime_ns, size):
+    content = filename.read_bytes()
+    return content, '"' + hashlib.sha256(content).hexdigest() + '"'
+
+
+def local_demo_allowed(environ):
+    if not demo_mode() or environ.get("REMOTE_ADDR") not in ("127.0.0.1", "::1"):
+        return False
+    host = environ.get("HTTP_HOST","")
+    local_host = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?",host,re.I)
+    return bool(local_host) and not any(environ.get(header) for header in
+            ("HTTP_FORWARDED","HTTP_X_FORWARDED_FOR","HTTP_X_FORWARDED_HOST","HTTP_X_REAL_IP"))
+
+
 def login(db, environ, data):
-    name, password = data.get("username"), data.get("password")
+    local_demo = data == {"demo": True} and local_demo_allowed(environ)
+    if local_demo:
+        name, password = "demo", ""
+    else:
+        name, password = data.get("username"), data.get("password")
     if not isinstance(name, str) or not isinstance(password, str) or len(password) > 256 or len(name) > 64:
         raise ResponseError(400, "请输入用户名和密码")
     now = int(time.time())
     name = name.strip()
-    # Separate per-account and high-volume peer throttles. Do not trust X-Forwarded-For.
+    # Separate per-account and high-volume peer throttles. Only the configured immediate proxy supplies a client IP.
     scopes = [(fingerprint("name:" + name), 12),
-              (fingerprint("peer:" + str(environ.get("REMOTE_ADDR", ""))), 160)]
+              (fingerprint("peer:" + login_peer(environ)), 160)]
     def check_limit(timestamp):
         for bucket, maximum in scopes:
             hit = db.execute("SELECT attempts FROM erp_login_attempts WHERE bucket=? AND since>?",
@@ -220,7 +263,7 @@ def login(db, environ, data):
     check_limit(now)
     original = db.execute("SELECT id,password_hash FROM erp_users WHERE name=?", (name,)).fetchone()
     fake = f"{HASH_ROUNDS}:" + "00" * 16 + ":" + "00" * 32
-    verified = matches(password, original["password_hash"] if original else fake)
+    verified = local_demo or matches(password, original["password_hash"] if original else fake)
     db.execute("BEGIN IMMEDIATE")
     now = int(time.time())
     db.execute("DELETE FROM erp_login_attempts WHERE since<=?", (now - 600,))
@@ -283,6 +326,14 @@ def route(environ):
         content_type = TRUSTED_TYPES.get(filename.suffix)
         if STATIC not in filename.parents or not content_type or not filename.is_file():
             raise ResponseError(404, "文件不存在")
+        if path.startswith("/static/") and filename.suffix != ".html":
+            info = filename.stat()
+            body, tag = static_asset(filename, info.st_mtime_ns, info.st_size)
+            tags = [v.strip().removeprefix("W/") for v in environ.get("HTTP_IF_NONE_MATCH","").split(",")]
+            headers = [("ETag",tag),("Cache-Control","public, no-cache")]
+            if tag in tags or "*" in tags:
+                return 304, b"", content_type, headers
+            return 200, body, content_type, headers
         return 200, filename.read_bytes(), content_type, []
 
     if method == "HEAD":
@@ -305,14 +356,17 @@ def route(environ):
                     raise ResponseError(403,"账号管理权限校验失败")
                 check_user(data.get("username"),data.get("password"))
                 new_hash=hash_password(data["password"])
+            prepare_first = (path in ("/api/jobs/generate","/api/products/assets","/api/products/web-preview")
+                             or bool(re.fullmatch(r"/api/jobs/reports/\d+/retry",path)))
             if path != "/api/login":
-                db.execute("BEGIN IMMEDIATE")
+                db.execute("BEGIN" if prepare_first else "BEGIN IMMEDIATE")
         else:
             db.execute("BEGIN")
         who = None if path == "/api/login" else session(db, environ)
         headers = []
         if path == "/api/session" and method == "GET":
             value = session_info(who)
+            value["local_demo"] = local_demo_allowed(environ)
         elif path == "/api/login" and method == "POST":
             value, headers = login(db, environ, data)
         else:
@@ -396,9 +450,24 @@ def route(environ):
                 subpath = "/" + parts[3] if len(parts) > 3 else "/"
                 if method == "GET":
                     data = {}
-                if method == "POST" and path == "/api/products/web-preview":
-                    db.commit()  # A remote preview must not hold the database writer lock.
-                value = MODULES[parts[2]].api(db, method, subpath, data, query)
+                if method == "POST" and prepare_first:
+                    writer_started = False
+                    def start_write():
+                        nonlocal writer_started
+                        if writer_started:
+                            return
+                        db.commit()
+                        db.execute("BEGIN IMMEDIATE")
+                        current = session(db,environ)
+                        if not current or current["id"] != who["id"]:
+                            raise ResponseError(401,"请先登录")
+                        if not access.permits(current["role"],path,data):
+                            raise ResponseError(403,"当前岗位无此操作权限")
+                        writer_started = True
+                    value = MODULES[parts[2]].api(db,method,subpath,data,query,start_write=start_write)
+                    start_write()
+                else:
+                    value = MODULES[parts[2]].api(db, method, subpath, data, query)
                 if method == "POST":
                     db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,?)",
                                (who["id"], path[:200], dt.datetime.now(dt.timezone.utc).isoformat()))
@@ -428,9 +497,12 @@ def application(environ, start_response):
            "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; "
            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     headers = [("Content-Type", media + ("; charset=utf-8" if media.startswith("text/") or media=="application/json" else "")),
-               ("Content-Length", str(len(body))), ("Cache-Control","no-store"),
                ("Referrer-Policy","same-origin"), ("X-Content-Type-Options","nosniff"),
                ("Content-Security-Policy",csp), ("X-Frame-Options","DENY")] + extras
+    if status != 304:
+        headers.append(("Content-Length",str(len(body))))
+    if not any(name=="Cache-Control" for name,_ in headers):
+        headers.append(("Cache-Control","no-store"))
     start_response(f"{status} {HTTPStatus(status).phrase}", headers)
     return [] if environ.get("REQUEST_METHOD") == "HEAD" else [body]
 

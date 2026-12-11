@@ -34,12 +34,12 @@ export async function renderJobs(page,ui) {
     <button class="btn secondary" type="submit">保存</button><span role="status" class="muted"></span></form>`).join("");
   const reportRows=data.reports.map(r=>`<tr><td><strong>${e(r.kind==="orders"?"内部订单明细":types[r.kind])}</strong>${r.party?" · "+e(r.party):""}
       ${r.issue_day?`<div class="muted">${e(r.issue_day)} 出报</div>`:""}</td>
-    <td>${e(r.start_day)}${r.start_day!==r.end_day?" 至 "+e(r.end_day):""}</td><td>${e(r.count)}</td><td>${e(stamp(r.stamp))}</td>
+    <td>${e(r.start_day)}${r.start_day!==r.end_day?" 至 "+e(r.end_day):""}</td><td class="num">${e(r.count)}</td><td>${e(stamp(r.stamp))}</td>
     <td><span class="badge ${r.state==="完成"?"good":"warn"}">${r.revision>1?"已修订":e(r.state)}${r.issue_day?" · V"+e(r.revision):""}</span>${r.reason?" "+e(r.reason):""}</td>
     <td>${r.state==="完成"?`<button type="button" class="btn secondary" data-download="${e(r.id)}">下载 Excel</button>`:r.state==="失败"?`<button type="button" class="btn secondary" data-retry="${e(r.id)}">重新生成</button>`:""}
     ${r.issue_day?`<button type="button" class="btn secondary" aria-expanded="false" data-versions="${e(r.id)}">版本记录</button>`:""}</td></tr>
     ${r.issue_day?`<tr hidden id="job-versions-${e(r.id)}"><td colspan="6"></td></tr>`:""}`);
-  const imports=data.imports.map(r=>`<tr><td>${e(types[r.kind])}</td><td>${e(r.source)}</td><td>${e(r.count)}</td><td>${e(stamp(r.stamp))}</td></tr>`);
+  const imports=data.imports.map(r=>`<tr><td>${e(types[r.kind])}</td><td>${e(r.source)}</td><td class="num">${e(r.count)}</td><td>${e(stamp(r.stamp))}</td></tr>`);
   root.innerHTML=`<div class="stack">
   <section class="panel"><div class="panel-head"><h2>数据接入</h2><span class="badge">${data.feed_configured?"已配置文件接入":"手工导入"}</span></div>
     <p class="muted">可按模板导入分销和投放数据。配置接入目录后，调度进程会自动读取新增文件。</p></section>

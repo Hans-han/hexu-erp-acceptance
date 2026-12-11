@@ -43,7 +43,6 @@ let routeFocus = false;
 let openPages = [];
 const lastSectionPage = new Map();
 let compactRows = true;
-let tableObserver;
 const num = new Intl.NumberFormat('zh-CN');
 const yuan = new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY',currencyDisplay:'narrowSymbol',minimumFractionDigits:2,maximumFractionDigits:2});
 const esc = value => String(value ?? '').replace(/[&<>"']/g, chr=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[chr]));
@@ -93,31 +92,29 @@ function login(note=''){
   revision++;
   openPages=[];
   lastSectionPage.clear();
-  tableObserver?.disconnect();
   app.classList.remove('nav-open');
   document.title='登录 · 禾序 ERP';
   app.setAttribute('aria-busy','false');
-  app.innerHTML='<main class="login-layout" id="main"><section class="login-brand"><div class="login-logo">'+mark+'<span>禾序 <small>ERP</small></span></div><div class="login-intro"><h1>电商经营工作台</h1><p>分销订单、库存与广告账务</p></div><div class="field-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div></section><section class="login-side"><form id="login-form" class="login-form"><h2>登录工作台</h2><p class="muted">'+(session.demo?'当前为演示环境，可使用演示账号体验。':'请输入你的工作账号。')+'</p><label>账号<input name="username" required autocomplete="username" placeholder="输入账号"></label><label>密码<input name="password" type="password" required autocomplete="current-password" placeholder="输入密码"></label><p id="login-error" class="form-error" role="alert">'+esc(note)+'</p><button class="btn primary" type="submit">登录 '+icon('arrow',17)+'</button>'+(session.demo?'<button class="btn" type="button" id="demo-login">使用演示账号</button>':'')+'</form></section></main>';
+  app.innerHTML='<main class="login-layout" id="main"><section class="login-brand"><div class="login-logo">'+mark+'<span>禾序 <small>ERP</small></span></div><div class="login-intro"><h1>电商经营工作台</h1><p>分销订单、库存与广告账务</p></div><div class="field-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div></section><section class="login-side"><form id="login-form" class="login-form"><h2>登录工作台</h2><p class="muted">'+(session.local_demo?'当前为演示环境，可使用演示账号体验。':'请输入你的工作账号。')+'</p><label>账号<input name="username" required autocomplete="username" placeholder="输入账号"></label><label>密码<input name="password" type="password" required autocomplete="current-password" placeholder="输入密码"></label><p id="login-error" class="form-error" role="alert">'+esc(note)+'</p><button class="btn primary" type="submit">登录 '+icon('arrow',17)+'</button>'+(session.local_demo?'<button class="btn" type="button" id="demo-login">使用演示账号</button>':'')+'</form></section></main>';
   const form=app.querySelector('form');
-  form.onsubmit=async ev=>{
-    ev.preventDefault();
+  async function submitLogin(body){
     const buttons=form.querySelectorAll('button');
     buttons.forEach(b=>b.disabled=true);
     form.querySelector('#login-error').textContent='';
     try{
-      const fields=new FormData(form);
-      await api('/api/login',{method:'POST',body:{username:fields.get('username'),password:fields.get('password')}});
+      await api('/api/login',{method:'POST',body});
       session=await api('/api/session');
       if(!session.authenticated)throw new Error('登录状态未保存，请检查浏览器 Cookie 设置。');
       shell(); display();
     }catch(error){form.querySelector('#login-error').textContent=error.message;}finally{buttons.forEach(b=>b.disabled=false);}
+  }
+  form.onsubmit=ev=>{
+    ev.preventDefault();
+    const fields=new FormData(form);
+    return submitLogin({username:fields.get('username'),password:fields.get('password')});
   };
   const demo=form.querySelector('#demo-login');
-  if(demo)demo.onclick=()=>{
-    form.elements.username.value='demo';
-    form.elements.password.value='DemoERP-2026!';
-    form.requestSubmit();
-  };
+  if(demo)demo.onclick=()=>submitLogin({demo:true});
 }
 function shell(){
   const displayUser=session.username||'操作员';
@@ -125,7 +122,6 @@ function shell(){
   app.setAttribute('aria-busy','false');
   restoreDensity();
   app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
-  watchTables(document.body);
   const search=app.querySelector('.nav-search input');
   function filterMenu(){
     const term=search.value.trim().toLowerCase();
@@ -168,36 +164,6 @@ function shell(){
   };
 }
 // Modules share table presentation even when a filter replaces its result body.
-function watchTables(workspace){
-  tableObserver?.disconnect();
-  const numericHeader=/^(?:数量|件数|销量|单量|订单数|订单行数|销售单量|可用库存|可用|实物库存|在库|占用|余额|消耗|日均|日均消耗|销售额|净销售额|应收|应付|已收|已付|未收|未付|供货价|销售价|结算价|差额|返点|剩余本金|(?:.*(?:金额|发生额|单价|余额|销售额|消耗|件数|单量|天数|差额|数量|比例|返点率|应付|应收|实付|已付|未付|已收|未收|待收|本金|累计|日均|返点|基数)))(?:[（(][^）)]*[）)])?$/;
-  function align(table){
-    const headers=table.tHead?.rows[0]?.cells;
-    if(!headers || !headers.length)return;
-    const indexes=Array.from(headers,(cell,index)=>numericHeader.test(cell.textContent.trim())?index:-1)
-      .filter(index=>index>=0);
-    for(const index of indexes)headers[index].classList.add('num');
-    for(const body of table.tBodies)for(const row of body.rows){
-      if(row.cells.length===headers.length){
-        for(const index of indexes)row.cells[index].classList.add('num');
-      }
-    }
-  }
-  tableObserver=new MutationObserver(records=>{
-    const tables=new Set();
-    for(const record of records){
-      const host=record.target.closest?.('table');
-      if(host)tables.add(host);
-      for(const node of record.addedNodes){
-        if(node.nodeType!==1)continue;
-        if(node.matches('table'))tables.add(node);
-        for(const table of node.querySelectorAll('table'))tables.add(table);
-      }
-    }
-    for(const table of tables)if(table.closest('.module-root'))align(table);
-  });
-  tableObserver.observe(workspace,{childList:true,subtree:true});
-}
 function restoreDensity(){
   compactRows=true;
   try{compactRows=localStorage.getItem('hexu-density:'+session.username)!=='standard';}catch{}

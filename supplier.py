@@ -3,6 +3,7 @@ import base64
 import csv
 import hashlib
 import io
+from itertools import islice
 import json
 import re
 from collections import defaultdict
@@ -291,6 +292,23 @@ def report(db,q):
     return dict(as_of=cutoff,brands=brands,summary=list(summaries.values()),orders=detail,bills=list(bills.values()),lines=lines)
 
 
+def overview_page(report,query):
+    view=query['view']
+    fields={'bills':('brand','bill','kind'),'orders':('brand','order_no','sku','item_name','group_name'),
+            'unmatched':('bill','order_no','order_source','sku','brand'),'summary':('brand',)}
+    if view not in fields:
+        raise ValueError('未知对账视图')
+    term=txt(query.get('q'),False).casefold()
+    state=query.get('state')
+    offset=trade.integer(query.get('offset',0),'偏移量')
+    limit=trade.integer(query.get('limit',50),'每页行数',1,200)
+    filtered=(r for r in report[view] if (not state or state==r.get('state',r.get('status')))
+              and (not term or any(term in str(r[k] or '').casefold() for k in fields[view])))
+    page=list(islice(filtered,offset,offset+limit+1))
+    return dict(as_of=report['as_of'],brands=report['brands'],summary=report['summary'],rows=page[:limit],
+                unmatched_count=len(report['unmatched']),next_offset=offset+limit if len(page)>limit else None)
+
+
 def seed(db):
     if db.execute('SELECT 1 FROM sp_docs LIMIT 1').fetchone():
         return
@@ -333,7 +351,7 @@ def link(db,data):
     order_id=revision(data.get('order_id'))
     d=db.execute("""SELECT d.brand,d.bill,d.revision,s.sku,d.status FROM sp_docs d JOIN sp_lines s ON s.doc_id=d.id
         WHERE d.id=? AND s.line_id=?""",(doc_id,line_id)).fetchone()
-    o=db.execute('SELECT brand,sku FROM tr_lines WHERE id=?',(order_id,)).fetchone()
+    o=db.execute('SELECT g.brand,o.sku FROM tr_orders o JOIN tr_groups g ON g.code=o.group_code WHERE o.id=?',(order_id,)).fetchone()
     if not d or not o or d['brand']!=o['brand'] or d['sku'] and d['sku']!=o['sku']:
         raise ValueError('原单行和订单无效，或品牌、SKU 不一致')
     latest=db.execute('SELECT MAX(revision) FROM sp_docs WHERE brand=? AND bill=?',(d['brand'],d['bill'])).fetchone()[0]
@@ -377,13 +395,22 @@ def api(db,method,path,data,query):
         if path=='/candidates':
             brand=txt(query.get('brand'))
             term='%'+txt(query.get('q'),False)+'%'
-            return {'rows':trade.rows(db,"""SELECT id,order_no,line_no,sku,group_code,item_name FROM tr_lines
-               WHERE brand=? AND (?='' OR sku=?) AND (order_no LIKE ? OR source_id LIKE ? OR item_name LIKE ?)
-               ORDER BY ordered_on DESC,id DESC LIMIT 60""",(brand,query.get('sku',''),query.get('sku',''),term,term,term))}
+            return {'rows':trade.rows(db,"""SELECT o.id,o.order_no,o.line_no,o.sku,o.group_code,i.name AS item_name
+               FROM tr_orders o JOIN tr_groups g ON g.code=o.group_code JOIN tr_items i ON i.group_code=o.group_code AND i.sku=o.sku
+               WHERE g.brand=? AND (?='' OR o.sku=?) AND (o.order_no LIKE ? OR o.source_id LIKE ? OR i.name LIKE ?)
+               ORDER BY o.ordered_on DESC,o.id DESC LIMIT 60""",(brand,query.get('sku',''),query.get('sku',''),term,term,term))}
         if path in ('/overview','/order','/export'):
+            if path=='/order':
+                brand=db.execute("SELECT g.brand FROM tr_orders o JOIN tr_groups g ON g.code=o.group_code WHERE o.id=?",
+                                 (revision(query.get('id')),)).fetchone()
+                if not brand or (query.get('brand') and query['brand'] != brand[0]):
+                    raise LookupError('截至日未找到该应付订单')
+                query=dict(query,brand=brand[0])
             v=report(db,query)
             if path=='/overview':
                 v['unmatched']=[l for l in v.pop('lines') if l['status']=='有效' and not l['order_id']]
+                if query.get('view'):
+                    return overview_page(v,query)
                 return v
             if path=='/export':
                 return export_report(v)
