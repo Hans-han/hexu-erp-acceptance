@@ -1,0 +1,12 @@
+{
+  "accounts": [
+    {"id": "10000001", "product": "巨量千川", "wallet": "示例独立钱包", "balance_endpoint": "qianchuan"},
+    {"id": "10000002", "product": "巨量广告", "wallet": "示例广告钱包", "balance_endpoint": "advertiser"}
+  ],
+  "qianchuan_spend": {
+    "records": "list", "fields": ["stat_cost"], "spend": "stat_cost",
+    "eligible": "stat_cost", "unit": "yuan", "filtering": {}
+  },
+  "qianchuan_balance": {"records": ".", "balance": "balance", "unit": "yuan"},
+  "advertiser_balance": {"records": ".", "balance": "balance", "unit": "yuan"}
+}

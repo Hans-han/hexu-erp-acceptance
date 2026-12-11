@@ -1,0 +1,29 @@
+services:
+  sync:
+    profiles: [native-sync]
+    image: hexu-erp:${ERP_IMAGE_TAG:-local}
+    environment:
+      ERP_DB: /data/${ERP_DB_NAME:-erp.sqlite3}
+      ERP_DEMO: "0"
+    env_file:
+      - ${ERP_SYNC_ENV_FILE:?Set the path to the private native-adapter environment file}
+    command: ["python", "sync_cycle.py", "--config", "/sync/sync.json"]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    volumes:
+      - erp-data:/data
+      - type: bind
+        source: ${ERP_SYNC_HOST_CONFIG_DIR:?Set the existing provider configuration directory}
+        target: /sync
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ERP_FEED_HOST_DIR:?Set the existing ERP feed directory}
+        target: /feed
+        bind:
+          create_host_path: false

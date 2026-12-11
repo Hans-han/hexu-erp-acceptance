@@ -1,0 +1,75 @@
+// Run against a separately launched demo instance. Package resolution can point
+// to an isolated Playwright install to keep the ERP runtime dependency-free.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
+const baseURL = new URL(process.env.ERP_QA_URL || 'http://127.0.0.1:8765').origin;
+const initial = await fetch(baseURL + '/api/session').then(r => r.json());
+assert.equal(initial.demo, true, '本脚本需运行演示环境');
+
+const browser = await chromium.launch();
+try {
+  const ctx = await browser.newContext({baseURL, viewport:{width:1440,height:1000}});
+  const page = await ctx.newPage();
+  const faults = [];
+  page.on('pageerror', e => faults.push(e.message));
+  page.on('response', r => {
+    if (r.url().startsWith(baseURL + '/api/') && r.status() >= 400) {
+      faults.push(r.status() + ' ' + new URL(r.url()).pathname);
+    }
+  });
+
+  await page.goto('/');
+  await page.locator('#demo-login').click();
+  await page.locator('#trend-chart svg').waitFor();
+  await page.locator('[data-series="spend"]').click();
+  assert.equal(await page.locator('[data-series="spend"]').getAttribute('aria-pressed'), 'true');
+  const routes = await page.locator('nav [data-route]').evaluateAll(links =>
+    links.map(a => a.dataset.route));
+  for (const key of ['fulfillment','cashdesk','connections']) assert.ok(routes.includes(key));
+  assert.equal(routes.length, 14);
+
+  for (const key of routes.filter(key => key !== 'dashboard')) {
+    await page.locator('nav [data-route="' + key + '"]').click();
+    await page.locator('nav [data-route="' + key + '"][aria-current="page"]').waitFor();
+    await page.locator('.module-root .loading-row').waitFor({state:'detached'});
+    const text = (await page.locator('.module-root').innerText()).trim();
+    assert.ok(text.length > 10, key + ' 页面没有业务内容');
+    assert.equal(await page.locator('.module-root .error-state, .module-root .error-box, .module-root .error-panel').count(), 0, key);
+  }
+
+  await page.locator('nav [data-route="supplier"]').click();
+  await page.locator('[data-results] [data-bill]').first().waitFor();
+  const example = page.getByRole('button', {name:'YS-DEMO-002',exact:true});
+  await example.click();
+  const sourceDialog = page.locator('dialog[open]').last();
+  await sourceDialog.locator('[data-order]').first().click();
+  const orderDialog = page.locator('dialog[open]').filter({hasText:'本地付款流水'});
+  await orderDialog.waitFor();
+  assert.match(await orderDialog.innerText(), /AP-DX-11001/);
+  assert.match(await orderDialog.innerText(), /401\.56/);
+  // Escape returns through the source bill before leaving this module.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.locator('nav [data-route="groups"]').click();
+  await page.locator('[data-action="client-performance"]').click();
+  await page.locator('dialog[open] [data-action="client-items"]').first().click();
+  await page.locator('dialog[open]').filter({hasText:'跨团 SKU 汇总'}).last().waitFor();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('.mobile-menu').click();
+  await page.locator('nav [data-route="dashboard"]').click();
+  await page.locator('#trend-chart svg').waitFor();
+  assert.ok(await page.locator('.mobile-menu').isVisible(), '窄屏导航不可用');
+  await page.setViewportSize({width:1440,height:1000});
+  await page.locator('#logout').click();
+  await page.locator('#demo-login').waitFor();
+  assert.deepEqual(faults, []);
+  console.log('演示登录、14 个页面、趋势切换、手机导航及退出均通过。');
+} finally {
+  await browser.close();
+}

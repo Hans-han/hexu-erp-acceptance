@@ -1,0 +1,3989 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "禾序 ERP 机器导入及试点业务接口",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/v1/import": {
+      "post": {
+        "summary": "批量导入（金额为整数分，整批提交，同内容重试去重）",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "count": {
+                      "type": "integer"
+                    },
+                    "duplicate": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "orders"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "source_id": {
+                              "type": "string"
+                            },
+                            "order_no": {
+                              "type": "string"
+                            },
+                            "line_no": {
+                              "type": "string"
+                            },
+                            "group_code": {
+                              "type": "string"
+                            },
+                            "sku": {
+                              "type": "string"
+                            },
+                            "warehouse": {
+                              "type": "string"
+                            },
+                            "ordered_on": {
+                              "type": "string"
+                            },
+                            "qty": {
+                              "type": "integer"
+                            },
+                            "retail_cents": {
+                              "type": "integer"
+                            },
+                            "supply_cents": {
+                              "type": "integer"
+                            },
+                            "cost_cents": {
+                              "type": "integer"
+                            },
+                            "status": {
+                              "type": "string"
+                            },
+                            "status_on": {
+                              "type": "string"
+                            },
+                            "retail_total_cents": {
+                              "type": "integer"
+                            },
+                            "supply_total_cents": {
+                              "type": "integer"
+                            },
+                            "cost_total_cents": {
+                              "type": "integer"
+                            },
+                            "ordered_at": {
+                              "type": "string"
+                            },
+                            "line_role": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "source_id",
+                            "order_no",
+                            "line_no",
+                            "group_code",
+                            "sku",
+                            "ordered_on",
+                            "qty"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "stock"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "ref": {
+                              "type": "string"
+                            },
+                            "sku": {
+                              "type": "string"
+                            },
+                            "warehouse": {
+                              "type": "string"
+                            },
+                            "owner": {
+                              "type": "string"
+                            },
+                            "observed_at": {
+                              "type": "string"
+                            },
+                            "quantity": {
+                              "type": "integer"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "ref",
+                            "sku",
+                            "warehouse",
+                            "owner",
+                            "observed_at",
+                            "quantity"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "retail"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "order_source_id": {
+                              "type": "string"
+                            },
+                            "retail_total_cents": {
+                              "type": "integer"
+                            },
+                            "retail_cents": {
+                              "type": "integer"
+                            },
+                            "refund_amounts": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "integer"
+                              }
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "order_source_id",
+                            "retail_total_cents"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "refunds"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "source_id": {
+                              "type": "string"
+                            },
+                            "order_source_id": {
+                              "type": "string"
+                            },
+                            "occurred_on": {
+                              "type": "string"
+                            },
+                            "qty": {
+                              "type": "integer"
+                            },
+                            "retail_amount": {
+                              "type": "integer"
+                            },
+                            "ar_amount": {
+                              "type": "integer"
+                            },
+                            "ap_amount": {
+                              "type": "integer"
+                            },
+                            "restock": {
+                              "type": "integer"
+                            },
+                            "note": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "source_id",
+                            "order_source_id",
+                            "occurred_on",
+                            "qty"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "payments"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "ref": {
+                              "type": "string"
+                            },
+                            "side": {
+                              "type": "string"
+                            },
+                            "party": {
+                              "type": "string"
+                            },
+                            "paid_on": {
+                              "type": "string"
+                            },
+                            "order_source_id": {
+                              "type": "string"
+                            },
+                            "amount": {
+                              "type": "integer"
+                            },
+                            "direction": {
+                              "type": "string"
+                            },
+                            "voucher_total": {
+                              "type": "integer"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "ref",
+                            "side",
+                            "party",
+                            "paid_on",
+                            "order_source_id",
+                            "amount"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "spend"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "account_id": {
+                              "type": "string"
+                            },
+                            "date": {
+                              "type": "string"
+                            },
+                            "spend": {
+                              "type": "integer"
+                            },
+                            "eligible": {
+                              "type": "integer"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "account_id",
+                            "date",
+                            "spend"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "wallets"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "wallet_id": {
+                              "type": "string"
+                            },
+                            "date": {
+                              "type": "string"
+                            },
+                            "balance": {
+                              "type": "integer"
+                            },
+                            "observed_at": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "wallet_id",
+                            "date",
+                            "balance"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "rows"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "accounts"
+                        ]
+                      },
+                      "rows": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10000,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "account_id": {
+                              "type": "string"
+                            },
+                            "client": {
+                              "type": "string"
+                            },
+                            "wallet_id": {
+                              "type": "string"
+                            },
+                            "start_date": {
+                              "type": "string"
+                            },
+                            "product": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "account_id",
+                            "client",
+                            "wallet_id",
+                            "start_date"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/claims": {
+      "get": {
+        "summary": "trade/claims",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "trade/claims",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "source_id": {
+                    "type": "string"
+                  },
+                  "group_code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source_id",
+                  "group_code"
+                ]
+              },
+              "example": {
+                "source_id": "JKY-…",
+                "group_code": "GR-001"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/quotas": {
+      "get": {
+        "summary": "trade/quotas",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "trade/quotas",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "group_code": {
+                    "type": "string"
+                  },
+                  "sku": {
+                    "type": "string"
+                  },
+                  "capacity": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "group_code",
+                  "sku",
+                  "capacity"
+                ]
+              },
+              "example": {
+                "group_code": "GR-001",
+                "sku": "TEA-001",
+                "capacity": 60
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/dispatch-reversals": {
+      "get": {
+        "summary": "trade/dispatch-reversals",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "trade/dispatch-reversals",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "order_id": {
+                    "type": "integer"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "occurred_on": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "confirmed_unshipped": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "order_id",
+                  "ref",
+                  "occurred_on",
+                  "reason",
+                  "confirmed_unshipped"
+                ]
+              },
+              "example": {
+                "order_id": 1,
+                "ref": "REV-001",
+                "occurred_on": "2026-12-11",
+                "reason": "复核确认未实际出库",
+                "confirmed_unshipped": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/group-schedules": {
+      "get": {
+        "summary": "jobs/group-schedules",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "jobs/group-schedules",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "group_code": {
+                    "type": "string"
+                  },
+                  "first_day": {
+                    "type": "string"
+                  },
+                  "period_days": {
+                    "type": "integer"
+                  },
+                  "cadence": {
+                    "type": "string"
+                  },
+                  "at_time": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "group_code",
+                  "first_day",
+                  "period_days",
+                  "at_time"
+                ]
+              },
+              "example": {
+                "group_code": "GR-001",
+                "first_day": "2026-12-01",
+                "period_days": 7,
+                "cadence": "days",
+                "at_time": "09:00",
+                "enabled": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/generate": {
+      "post": {
+        "summary": "jobs/generate",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "string"
+                  },
+                  "group_code": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "party": {
+                    "type": "string",
+                    "description": "客户或品牌对账单必填"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "end"
+                ]
+              },
+              "example": {
+                "kind": "orders",
+                "start": "2026-12-01",
+                "end": "2026-12-07",
+                "group_code": "GR-001",
+                "request_id": "report-test-001"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/deposits": {
+      "get": {
+        "summary": "ads/deposits",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "ads/deposits",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ref": {
+                    "type": "string"
+                  },
+                  "client": {
+                    "type": "string"
+                  },
+                  "received_on": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "integer"
+                  },
+                  "account_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "client",
+                  "received_on",
+                  "amount"
+                ]
+              },
+              "example": {
+                "ref": "BANK-001",
+                "client": "客户甲",
+                "received_on": "2026-12-11",
+                "amount": 30000,
+                "account_id": "A001"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/deposit-applications": {
+      "post": {
+        "summary": "ads/deposit-applications",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ref": {
+                    "type": "string"
+                  },
+                  "deposit_ref": {
+                    "type": "string"
+                  },
+                  "applied_on": {
+                    "type": "string"
+                  },
+                  "target_type": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "deposit_ref",
+                  "applied_on",
+                  "target_type",
+                  "target",
+                  "amount"
+                ]
+              },
+              "example": {
+                "ref": "ALLOC-001",
+                "deposit_ref": "BANK-001",
+                "applied_on": "2026-12-11",
+                "target_type": "advance",
+                "target": "ADV-001",
+                "amount": 10000
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/advances": {
+      "get": {
+        "summary": "ads/advances",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "ads/advances",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ref": {
+                    "type": "string"
+                  },
+                  "client": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string"
+                  },
+                  "due": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "integer"
+                  },
+                  "owner": {
+                    "type": "string"
+                  },
+                  "account_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "client",
+                  "date",
+                  "due",
+                  "amount"
+                ]
+              },
+              "example": {
+                "ref": "ADV-001",
+                "client": "客户甲",
+                "date": "2026-12-01",
+                "due": "2026-12-31",
+                "amount": 10000,
+                "owner": "张敏",
+                "account_id": "A001"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/staff": {
+      "get": {
+        "summary": "staff",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "staff",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "username",
+                  "role"
+                ]
+              },
+              "example": {
+                "username": "finance01",
+                "role": "finance"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/integrations": {
+      "get": {
+        "summary": "integrations",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/trade/orders": {
+      "get": {
+        "summary": "trade/orders",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "brand",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sku",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_no",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "/api/trade/orders",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/groups": {
+      "get": {
+        "summary": "trade/groups",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": []
+      },
+      "post": {
+        "summary": "/api/trade/groups",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/stock": {
+      "get": {
+        "summary": "trade/stock",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": []
+      },
+      "post": {
+        "summary": "/api/trade/stock",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/settlements": {
+      "get": {
+        "summary": "trade/settlements",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "side",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/trade/payments": {
+      "get": {
+        "summary": "trade/payments",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": []
+      },
+      "post": {
+        "summary": "/api/trade/payments",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/refunds": {
+      "get": {
+        "summary": "trade/refunds",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": []
+      },
+      "post": {
+        "summary": "/api/trade/refunds",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/report": {
+      "get": {
+        "summary": "ads/report",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "balance_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/ads/rebates": {
+      "get": {
+        "summary": "ads/rebates",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/ads/accounts": {
+      "get": {
+        "summary": "ads/accounts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": []
+      },
+      "post": {
+        "summary": "/api/ads/accounts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/state": {
+      "get": {
+        "summary": "jobs/state",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": []
+      }
+    },
+    "/api/jobs/template": {
+      "get": {
+        "summary": "jobs/template",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/supplier/overview": {
+      "get": {
+        "summary": "supplier/overview",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "brand",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/products/list": {
+      "get": {
+        "summary": "products/list",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": []
+      },
+      "post": {
+        "summary": "/api/products/list",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/login": {
+      "post": {
+        "summary": "登录并取得会话 Cookie 和 csrf 字段",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "password"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/reports/{id}/download": {
+      "get": {
+        "summary": "下载生成的 Excel，content 为 Base64",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/trade/rules": {
+      "get": {
+        "summary": "/api/trade/rules",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "/api/trade/rules",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/order-mechanisms": {
+      "get": {
+        "summary": "/api/trade/order-mechanisms",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/trade/overview": {
+      "get": {
+        "summary": "/api/trade/overview",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/trade/client-performance": {
+      "get": {
+        "summary": "/api/trade/client-performance",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/trade/moves": {
+      "get": {
+        "summary": "/api/trade/moves",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/trade/window": {
+      "post": {
+        "summary": "/api/trade/window",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/gifts": {
+      "post": {
+        "summary": "/api/trade/gifts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/order-time": {
+      "post": {
+        "summary": "/api/trade/order-time",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/retail-price": {
+      "post": {
+        "summary": "/api/trade/retail-price",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/items": {
+      "post": {
+        "summary": "/api/trade/items",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trade/status": {
+      "post": {
+        "summary": "/api/trade/status",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/overview": {
+      "get": {
+        "summary": "/api/ads/overview",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ads/policy-list": {
+      "get": {
+        "summary": "/api/ads/policy-list",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ads/allocation-history": {
+      "get": {
+        "summary": "/api/ads/allocation-history",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ads/spend": {
+      "post": {
+        "summary": "/api/ads/spend",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/wallets": {
+      "post": {
+        "summary": "/api/ads/wallets",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/limits": {
+      "post": {
+        "summary": "/api/ads/limits",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/allocations": {
+      "post": {
+        "summary": "/api/ads/allocations",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/policies": {
+      "post": {
+        "summary": "/api/ads/policies",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/confirmations": {
+      "post": {
+        "summary": "/api/ads/confirmations",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/repayments": {
+      "post": {
+        "summary": "/api/ads/repayments",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/supplier/template": {
+      "get": {
+        "summary": "/api/supplier/template",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/supplier/bill": {
+      "get": {
+        "summary": "/api/supplier/bill",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/supplier/candidates": {
+      "get": {
+        "summary": "/api/supplier/candidates",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/supplier/order": {
+      "get": {
+        "summary": "/api/supplier/order",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/supplier/export": {
+      "get": {
+        "summary": "/api/supplier/export",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/supplier/import": {
+      "post": {
+        "summary": "/api/supplier/import",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/supplier/link": {
+      "post": {
+        "summary": "/api/supplier/link",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/asset": {
+      "get": {
+        "summary": "/api/products/asset",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/products/detail": {
+      "get": {
+        "summary": "/api/products/detail",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/products/notes": {
+      "post": {
+        "summary": "/api/products/notes",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/links": {
+      "post": {
+        "summary": "/api/products/links",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/assets": {
+      "post": {
+        "summary": "/api/products/assets",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/drafts": {
+      "post": {
+        "summary": "/api/products/drafts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/web-preview": {
+      "post": {
+        "summary": "/api/products/web-preview",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/web-save": {
+      "post": {
+        "summary": "/api/products/web-save",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/approve": {
+      "post": {
+        "summary": "/api/products/approve",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/reports/{id}/history": {
+      "get": {
+        "summary": "/api/jobs/reports/{id}/history",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/jobs/reports/{id}/retry": {
+      "post": {
+        "summary": "/api/jobs/reports/{id}/retry",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/jobs/import": {
+      "post": {
+        "summary": "/api/jobs/import",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/schedule": {
+      "post": {
+        "summary": "/api/jobs/schedule",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard": {
+      "get": {
+        "summary": "dashboard",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/session": {
+      "get": {
+        "summary": "session",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        }
+      }
+    },
+    "/api/logout": {
+      "post": {
+        "summary": "logout",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "summary": "openapi.json",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "erp_sid"
+      },
+      "csrf": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token"
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+**
+!*.py
+!requirements.txt
+!static/
+!static/**
+test*.py
+**/__pycache__/

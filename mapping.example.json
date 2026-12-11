@@ -1,0 +1,16 @@
+{
+  "tenant": "replace-with-stable-tenant-code",
+  "response": {"code":"code", "success":"0", "orders":"result.data.tradeInfoList", "total":"result.data.totalCount"},
+  "order": {"id":"tradeId","number":"tradeNo","time":"tradeTime","modified":"gmtModified","status":"tradeStatus","shop":"shopId","group":"tradeOrderColumnExt.customizeTradeColumn1","warehouse":"warehouseCode","lines":"goodsDetail","deleted":"isDelete"},
+  "line": {"id":"subTradeId","sku":"goodsNo","qty":"sellCount"},
+  "groups": {"EXAMPLE_SHOP_ID":{"EXAMPLE_SOURCE_CAMPAIGN":"EXAMPLE_ERP_GROUP"}},
+  "warehouses": {"EXAMPLE_WAREHOUSE_CODE":"EXAMPLE_ERP_WAREHOUSE"},
+  "statuses": {"EXAMPLE_PENDING_STATUS_ID":"待发货","EXAMPLE_SHIPPED_STATUS_ID":"已发货"},
+  "status_dates": {"EXAMPLE_PENDING_STATUS_ID":"tradeTime","EXAMPLE_SHIPPED_STATUS_ID":"consignTime"},
+  "currency": {"order_field":"chargeCurrencyCode"},
+  "prices": {
+    "retail":{"mode":"line_total","field":"customerTotal","allow_missing":true},
+    "supply":{"mode":"group_contract"},
+    "cost":{"mode":"group_contract"}
+  }
+}

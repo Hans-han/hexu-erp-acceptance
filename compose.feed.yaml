@@ -1,0 +1,19 @@
+x-feed: &feed
+  type: bind
+  source: ${ERP_FEED_HOST_DIR:?Set ERP_FEED_HOST_DIR to the existing export directory}
+  target: /feed
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  web:
+    environment:
+      ERP_FEED_DIR: /feed
+    volumes:
+      - *feed
+  worker:
+    environment:
+      ERP_FEED_DIR: /feed
+    volumes:
+      - *feed

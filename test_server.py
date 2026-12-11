@@ -1,0 +1,165 @@
+"""Integration checks through the same WSGI entry point as Gunicorn."""
+import base64
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from pathlib import Path
+from unittest.mock import patch
+from wsgiref.util import setup_testing_defaults
+
+import server
+
+
+class Browser:
+    def __init__(self):
+        self.sid = self.csrf = ""
+
+    def call(self, path, body=None, *, csrf=True, origin=None, bearer=None):
+        env = {}
+        setup_testing_defaults(env)
+        env["PATH_INFO"], _, env["QUERY_STRING"] = path.partition("?")
+        env["HTTP_HOST"] = "erp.example.test"
+        env["REMOTE_ADDR"] = "127.0.0.1"
+        if bearer is not None:
+            env["HTTP_AUTHORIZATION"]="Bearer "+bearer
+        if self.sid:
+            env["HTTP_COOKIE"] = self.sid
+        if self.csrf and csrf:
+            env["HTTP_X_CSRF_TOKEN"] = self.csrf
+        if origin:
+            env["HTTP_ORIGIN"] = origin
+        if body is not None:
+            raw = json.dumps(body).encode()
+            env.update(REQUEST_METHOD="POST", CONTENT_TYPE="application/json", CONTENT_LENGTH=str(len(raw)))
+            env["wsgi.input"] = io.BytesIO(raw)
+        receipt = {}
+        def capture(line, headers):
+            receipt.update(status=int(line[:3]), headers=dict(headers))
+        raw = b"".join(server.application(env, capture))
+        headers = receipt["headers"]
+        if "Set-Cookie" in headers:
+            self.sid = headers["Set-Cookie"].split(";")[0]
+        parsed = json.loads(raw) if headers["Content-Type"].startswith("application/json") else raw
+        if isinstance(parsed,dict) and "csrf" in parsed:
+            self.csrf = parsed["csrf"] or ""
+        return receipt["status"], parsed
+
+
+class ServerSuite(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        env = patch.dict(os.environ, {"ERP_DEMO":"1","ERP_DB":str(Path(self.root.name)/"test.sqlite3")})
+        env.start()
+        self.addCleanup(env.stop)
+        server.initialize()
+        self.b = Browser()
+
+    def login(self):
+        self.assertEqual(self.b.call("/api/login", {"username":"demo","password":"DemoERP-2026!"})[0], 200)
+
+    def test_session_access_controls(self):
+        self.assertEqual(self.b.call("/api/dashboard")[0],401)
+        self.assertEqual(self.b.call("/healthz")[0],200)
+        self.assertEqual(self.b.call("/api/session")[1]["authenticated"], False)
+        self.assertEqual(self.b.call("/api/login", {"username":"demo","password":"wrong"})[0],401)
+        self.login()
+        self.assertTrue(self.b.call("/api/session")[1]["authenticated"])
+        self.assertEqual(self.b.call("/api/products", {"sku":"new"},csrf=False)[0],403)
+        self.assertEqual(self.b.call("/api/products", {"sku":"new"},origin="https://other.example.test")[0],403)
+        self.assertEqual(self.b.call("/api/logout", {})[0],200)
+        self.assertEqual(self.b.call("/api/dashboard")[0],401)
+
+    def test_viewer_and_static_route(self):
+        with contextlib.closing(server.connect()) as db, db:
+            db.execute("UPDATE erp_users SET role='viewer' WHERE name='demo'")
+        self.login()
+        self.assertEqual(self.b.call("/api/products")[0],200)
+        self.assertEqual(self.b.call("/api/jobs/generate", {})[0],403)
+        self.assertEqual(self.b.call("/static/../server.py")[0],404)
+        self.assertEqual(self.b.call("/")[0],200)
+        for asset in ("app.js","ads.js","products.js","jobs.js","trade.js","style.css"):
+            self.assertEqual(self.b.call("/static/"+asset)[0],200,asset)
+
+    def test_demo_and_production_are_separate(self):
+        before = server.connect()
+        with contextlib.closing(before):
+            count = before.execute("SELECT COUNT(*) FROM tr_orders").fetchone()[0]
+        server.initialize()
+        with contextlib.closing(server.connect()) as db:
+            self.assertEqual(count,db.execute("SELECT COUNT(*) FROM tr_orders").fetchone()[0])
+        with patch.dict(os.environ, {"ERP_DEMO":"0"}):
+            with self.assertRaises(RuntimeError):
+                server.initialize()
+            self.assertEqual(self.b.call("/healthz")[0],503)
+        with patch.dict(os.environ, {"ERP_DEMO":"0","ERP_DB":str(Path(self.root.name)/"production.sqlite3"),
+                                    "ERP_ADMIN_USER":"alice","ERP_ADMIN_PASSWORD":"sample-long-password"}):
+            server.initialize()
+            self.assertFalse(self.b.call("/api/session")[1]["demo"])
+            self.assertEqual(self.b.call("/api/login", {"username":"demo","password":"DemoERP-2026!"})[0],401)
+            self.assertEqual(self.b.call("/api/login", {"username":"alice","password":"sample-long-password"})[0],200)
+            view = self.b.call("/api/dashboard")[1]
+            self.assertEqual(view["trade"]["order_count"],0)
+
+    def test_concurrent_repayments_cannot_double_clear_an_order(self):
+        self.login()
+        target = next(row for row in self.b.call("/api/trade/orders")[1]["rows"]
+                      if row["ar_cents"] > row["received_cents"])
+        amount = target["ar_cents"] - target["received_cents"]
+        barrier = Barrier(2)
+        sid, token = self.b.sid, self.b.csrf
+        def submit(ref):
+            b = Browser()
+            b.sid, b.csrf = sid, token
+            barrier.wait(timeout=5)
+            return b.call("/api/trade/payments", {"order_id":target["id"],"amount":amount,
+                          "paid_on":target["ordered_on"],"side":"ar","ref":ref})[0]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(submit, ["concurrent-A","concurrent-B"]))
+        self.assertEqual(sorted(statuses),[200,400])
+        with contextlib.closing(server.connect()) as db:
+            row = db.execute("SELECT ar_cents,received_cents FROM tr_lines WHERE id=?",
+                             (target["id"],)).fetchone()
+            self.assertEqual(row[0],row[1])
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+
+    def test_one_group_order_to_money_and_export(self):
+        self.login()
+        def post(path, payload):
+            code, result = self.b.call(path, payload)
+            self.assertEqual(code,200,result)
+            return result
+        group = {"code":"QA-T","name":"验收团","client":"独立客户","brand":"独立品牌",
+                 "starts_on":"2026-01-01","ends_on":"2026-01-31","mechanism":"标准价",
+                 "items":[{"sku":"QA-SKU","name":"验收品","kind":"代发","warehouse":"品牌仓",
+                           "retail_cents":9900,"supply_cents":7000,"cost_cents":5000}]}
+        post("/api/trade/groups",group)
+        order = {"source_id":"QA-R","order_no":"QA-N","line_no":"1","qty":10,"group_code":"QA-T",
+                 "sku":"QA-SKU","ordered_on":"2026-01-06","retail_cents":9900,"status":"已发货"}
+        line_id = post("/api/trade/orders", order)["id"]
+        self.assertTrue(post("/api/trade/orders",order)["duplicate"])
+        post("/api/trade/refunds",{"source_id":"QA-F","order_id":line_id,"occurred_on":"2026-02-02","qty":2})
+        for side, amount in (("ar",30000),("ap",20000)):
+            post("/api/trade/payments",{"order_id":line_id,"side":side,"amount":amount,
+                                        "ref":"QA-"+side,"paid_on":"2026-02-03"})
+        line = self.b.call("/api/trade/orders?group_code=QA-T")[1]["rows"][0]
+        self.assertEqual((line["net_sales_cents"],line["ar_cents"]-line["received_cents"],
+                          line["ap_cents"]-line["paid_cents"]), (79200,26000,20000))
+        self.assertEqual(self.b.call("/api/trade/refunds",{"source_id":"QA-too-many","order_id":line_id,
+                                                               "occurred_on":"2026-02-05","qty":9})[0],400)
+        report = post("/api/jobs/generate",{"kind":"orders","start":"2026-01-06","end":"2026-01-06"})
+        excel = self.b.call(f"/api/jobs/reports/{report['id']}/download")[1]
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(excel["content"]))) as xlsx:
+            self.assertIsNone(xlsx.testzip())
+            self.assertIn("QA-N",xlsx.read("xl/worksheets/sheet1.xml").decode())
+        with contextlib.closing(server.connect()) as db:
+            self.assertGreater(db.execute("SELECT COUNT(*) FROM erp_audit").fetchone()[0], 3)
+
+if __name__ == "__main__":
+    unittest.main()

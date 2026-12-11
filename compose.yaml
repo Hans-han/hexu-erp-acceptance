@@ -1,0 +1,92 @@
+name: hexu-erp
+
+x-environment: &environment
+  ERP_DB: /data/${ERP_DB_NAME:-erp.sqlite3}
+  ERP_DEMO: "0"
+  ERP_SECURE_COOKIE: "1"
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-app: &app
+  image: hexu-erp:${ERP_IMAGE_TAG:-local}
+  environment: *environment
+  volumes:
+    - erp-data:/data
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=128m
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+
+services:
+  init:
+    <<: *app
+    command: ["python", "server.py", "--init"]
+    environment:
+      <<: *environment
+      ERP_ADMIN_USER: ${ERP_ADMIN_USER:?Set ERP_ADMIN_USER in .env}
+      ERP_ADMIN_PASSWORD: ${ERP_ADMIN_PASSWORD:?Set ERP_ADMIN_PASSWORD in .env}
+    restart: "no"
+
+  web:
+    <<: *app
+    environment:
+      <<: *environment
+      ERP_IMPORT_TOKEN: ${ERP_IMPORT_TOKEN:-}
+      ERP_MCP_TOKEN: ${ERP_MCP_TOKEN:-}
+      ERP_MCP_USER: ${ERP_MCP_USER:-}
+      ERP_MCP_WRITES: ${ERP_MCP_WRITES:-0}
+      ERP_IMPORT_KINDS: ${ERP_IMPORT_KINDS:-}
+    build: .
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  worker:
+    <<: *app
+    command: ["python", "worker.py"]
+    environment:
+      <<: *environment
+      ERP_FEISHU_ENABLED: ${ERP_FEISHU_ENABLED:-0}
+      ERP_FEISHU_WEBHOOK: ${ERP_FEISHU_WEBHOOK:-}
+      ERP_FEISHU_SECRET: ${ERP_FEISHU_SECRET:-}
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      ERP_DOMAIN: ${ERP_DOMAIN:?Set ERP_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  erp-data:
+  caddy-data:
+  caddy-config:

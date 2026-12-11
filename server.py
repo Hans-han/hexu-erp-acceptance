@@ -1,0 +1,410 @@
+"""禾序 ERP: HTTP entry point, database lifecycle, sessions, and authorization."""
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import getpass
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import time
+from http import HTTPStatus
+from http.cookies import SimpleCookie, CookieError
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from wsgiref.simple_server import make_server
+
+import access
+import workbench_mcp
+import integration_api
+import ads
+import jobs
+import products
+import supplier
+import trade
+
+BASE = Path(__file__).resolve().parent
+STATIC = (BASE / "static").resolve()
+MODULES = {"trade": trade, "ads": ads, "products": products, "jobs": jobs, "supplier": supplier}
+CN = dt.timezone(dt.timedelta(hours=8))
+SESSION_SECONDS = 12 * 3600
+HASH_ROUNDS = 350000
+MAX_BODY = 8 * 1024 * 1024
+TRUSTED_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript",
+                 ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+                 ".woff2": "font/woff2", ".jpg": "image/jpeg", ".webp": "image/webp"}
+AUTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS erp_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS erp_users(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('admin','editor','viewer')));
+CREATE TABLE IF NOT EXISTS erp_job_roles(
+  user_id INTEGER PRIMARY KEY REFERENCES erp_users(id), job TEXT NOT NULL CHECK(job IN ('operations','finance')));
+CREATE TABLE IF NOT EXISTS erp_sessions(
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES erp_users(id),
+  csrf TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS erp_sessions_expiry ON erp_sessions(expires);
+CREATE TABLE IF NOT EXISTS erp_login_attempts(
+  bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, since INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS erp_audit(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES erp_users(id),
+  action TEXT NOT NULL, created_at TEXT NOT NULL);
+"""
+
+
+def demo_mode():
+    return os.getenv("ERP_DEMO", "0") == "1"
+
+
+def dbpath():
+    default = "demo.sqlite3" if demo_mode() else "erp.sqlite3"
+    return Path(os.environ.get("ERP_DB") or BASE / "data" / default).resolve()
+
+
+def connect():
+    path = dbpath()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(str(path), timeout=12)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA busy_timeout=12000")
+    return db
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, HASH_ROUNDS)
+    return f"{HASH_ROUNDS}:{salt.hex()}:{digest.hex()}"
+
+
+def matches(password, stored):
+    rounds, salt, expected = stored.split(":")
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(rounds))
+    return hmac.compare_digest(digest.hex(), expected)
+
+
+def check_user(name, password):
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 64:
+        raise ValueError("用户名须为 1–64 个字符")
+    if not isinstance(password, str) or not 12 <= len(password) <= 256:
+        raise ValueError("密码须为 12–256 个字符")
+    if not demo_mode() and password == "DemoERP-2026!":
+        raise ValueError("请为正式环境设置独立密码")
+
+
+def initialize():
+    """Used by an explicit prestart step or the local CLI, before serving requests."""
+    path = dbpath()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(str(path) + ".init.lock", "a") as lock, contextlib.closing(connect()) as db:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript(AUTH_SCHEMA)
+        mode = "demo" if demo_mode() else "production"
+        current = db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
+        if current and current[0] != mode:
+            raise RuntimeError("演示库与正式库须使用不同的 ERP_DB 路径")
+        if not current:
+            username = "demo" if demo_mode() else os.getenv("ERP_ADMIN_USER", "admin").strip()
+            password = "DemoERP-2026!" if demo_mode() else os.getenv("ERP_ADMIN_PASSWORD", "")
+            check_user(username, password)
+        for module in MODULES.values():
+            module.init(db)
+        with db:
+            if not current:
+                db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'admin')",
+                           (username, hash_password(password)))
+                db.execute("INSERT INTO erp_settings VALUES('mode',?)", (mode,))
+            done = db.execute("SELECT 1 FROM erp_settings WHERE key='demo_seeded'").fetchone()
+            if demo_mode() and not done:
+                for module in MODULES.values():
+                    module.seed(db)
+                db.execute("INSERT INTO erp_settings VALUES('demo_seeded','1')")
+            elif demo_mode():
+                supplier.seed(db)  # An existing v1 demo already contains its sample orders.
+        path.chmod(0o600)
+
+
+class ResponseError(Exception):
+    def __init__(self, status, message):
+        self.status, self.message = status, message
+        super().__init__(message)
+
+
+def cookie_value(environ):
+    raw = SimpleCookie()
+    try:
+        raw.load(environ.get("HTTP_COOKIE", ""))
+    except CookieError:
+        return ""
+    return raw["erp_sid"].value[:160] if "erp_sid" in raw else ""
+
+
+def fingerprint(raw):
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def session_info(row):
+    return {"authenticated": bool(row), "demo": demo_mode(),
+            "username": row["name"] if row else None, "role": row["role"] if row else None,
+            "csrf": row["csrf"] if row else None, "today": dt.datetime.now(CN).date().isoformat()}
+
+
+def session(db, environ):
+    sid = cookie_value(environ)
+    if not sid:
+        return None
+    return db.execute("""SELECT u.id,u.name,CASE WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
+        JOIN erp_users u ON u.id=s.user_id LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE s.token_hash=? AND s.expires>?""",
+                      (fingerprint(sid), int(time.time()))).fetchone()
+
+
+def session_cookie(value, age):
+    secure = os.getenv("ERP_SECURE_COOKIE", "0" if demo_mode() else "1") == "1"
+    return ("Set-Cookie", f"erp_sid={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}"
+            + ("; Secure" if secure else ""))
+
+
+def parse_json(environ):
+    if environ.get("CONTENT_TYPE", "").split(";")[0].strip().lower() != "application/json":
+        raise ResponseError(415, "请使用 JSON 格式提交")
+    try:
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        raise ResponseError(400, "请求长度无效")
+    limit = 24 * 1024 * 1024 if environ.get("PATH_INFO") == "/api/products/assets" else MAX_BODY
+    if not 0 < size <= limit:
+        raise ResponseError(413 if size > limit else 400, f"请求为空或超过 {limit // (1024 * 1024)} MiB 限额")
+    def no_nan(_):
+        raise ValueError
+    try:
+        value = json.loads(environ["wsgi.input"].read(size).decode("utf-8"), parse_constant=no_nan)
+    except (ValueError, RecursionError):
+        raise ResponseError(400, "无法读取 JSON 请求")
+    if not isinstance(value, dict):
+        raise ResponseError(400, "请求应为 JSON 对象")
+    return value
+
+
+def verify_origin(environ):
+    # Non-browser clients can omit Origin but must present their authenticated session and CSRF.
+    origin = environ.get("HTTP_ORIGIN")
+    if origin:
+        source = urlsplit(origin)
+        host = environ.get("HTTP_HOST", "").lower()
+        if source.scheme not in ("https", "http") or source.netloc.lower() != host:
+            raise ResponseError(403, "请求来源与工作台域名不一致")
+
+
+def login(db, environ, data):
+    name, password = data.get("username"), data.get("password")
+    if not isinstance(name, str) or not isinstance(password, str) or len(password) > 256 or len(name) > 64:
+        raise ResponseError(400, "请输入用户名和密码")
+    now = int(time.time())
+    name = name.strip()
+    # Separate per-account and high-volume peer throttles. Do not trust X-Forwarded-For.
+    scopes = [(fingerprint("name:" + name), 12),
+              (fingerprint("peer:" + str(environ.get("REMOTE_ADDR", ""))), 160)]
+    db.execute("DELETE FROM erp_login_attempts WHERE since<=?", (now - 600,))
+    for bucket, maximum in scopes:
+        hit = db.execute("SELECT attempts FROM erp_login_attempts WHERE bucket=?", (bucket,)).fetchone()
+        if hit and hit[0] >= maximum:
+            raise ResponseError(429, "登录尝试过于频繁，请稍后再试")
+    user = db.execute("SELECT * FROM erp_users WHERE name=?", (name,)).fetchone()
+    fake = f"{HASH_ROUNDS}:" + "00" * 16 + ":" + "00" * 32
+    if not matches(password, user["password_hash"] if user else fake) or not user:
+        for bucket, _ in scopes:
+            db.execute("""INSERT INTO erp_login_attempts VALUES(?,1,?)
+                ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1""", (bucket, now))
+        db.commit()  # Persist failed attempt counters even though this request returns 401.
+        raise ResponseError(401, "用户名或密码错误")
+    db.execute("DELETE FROM erp_login_attempts WHERE bucket=?", (scopes[0][0],))
+    sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    db.execute("DELETE FROM erp_sessions WHERE expires<=? OR token_hash=?",
+               (now, fingerprint(cookie_value(environ))))
+    db.execute("INSERT INTO erp_sessions VALUES(?,?,?,?)",
+               (fingerprint(sid), user["id"], csrf, now + SESSION_SECONDS))
+    job=db.execute("SELECT job FROM erp_job_roles WHERE user_id=?",(user["id"],)).fetchone()
+    return session_info({**dict(user),"role":job[0] if job and user["role"]=="editor" else user["role"], "csrf": csrf}), [session_cookie(sid, SESSION_SECONDS)]
+
+
+def json_bytes(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+def route(environ):
+    path, method = environ.get("PATH_INFO", "/"), environ.get("REQUEST_METHOD", "GET").upper()
+    if method not in ("GET", "HEAD", "POST"):
+        raise ResponseError(405, "请求方法不支持")
+    if path == "/mcp":
+        return workbench_mcp.endpoint(environ)
+    if path == "/healthz" and method in ("GET","HEAD"):
+        with contextlib.closing(connect()) as db:
+            mode = db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
+            if not mode or mode[0] != ("demo" if demo_mode() else "production"):
+                raise ResponseError(503, "服务尚未初始化")
+        return 200, json_bytes({"status":"ok"}), "application/json", []
+    if path=="/api/openapi.json" and method=="GET":
+        return 200,json_bytes(integration_api.spec()),"application/json",[]
+    if path=="/api/v1/import" and method=="POST":
+        integration_api.authorize_feed(environ)
+        data=parse_json(environ)
+        with contextlib.closing(connect()) as db, db:
+            mode=db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
+            if not mode or mode[0]!=("demo" if demo_mode() else "production"):
+                raise ResponseError(503,"数据库模式不匹配")
+            db.execute("BEGIN IMMEDIATE")
+            value=integration_api.ingest(db,data)
+        return 200,json_bytes(value),"application/json",[]
+    if not path.startswith("/api/"):
+        if method == "POST":
+            raise ResponseError(405, "请求方法不支持")
+        if path == "/":
+            filename = STATIC / "index.html"
+        elif path.startswith("/static/"):
+            filename = (STATIC / path[len("/static/"):]).resolve()
+        else:
+            raise ResponseError(404, "页面不存在")
+        content_type = TRUSTED_TYPES.get(filename.suffix)
+        if STATIC not in filename.parents or not content_type or not filename.is_file():
+            raise ResponseError(404, "文件不存在")
+        return 200, filename.read_bytes(), content_type, []
+
+    if method == "HEAD":
+        raise ResponseError(405, "请求方法不支持")
+    query = {k:v[-1] for k,v in parse_qs(environ.get("QUERY_STRING",""), max_num_fields=80).items()}
+    with contextlib.closing(connect()) as db, db:
+        expected = "demo" if demo_mode() else "production"
+        mode = db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
+        if not mode or mode[0] != expected:
+            raise ResponseError(503, "数据库模式不匹配")
+        if method == "POST":
+            verify_origin(environ)
+            if path != "/api/login" and not session(db, environ):
+                raise ResponseError(401, "请先登录")
+            data = parse_json(environ)
+            db.execute("BEGIN IMMEDIATE")
+        else:
+            db.execute("BEGIN")
+        who = session(db, environ)
+        headers = []
+        if path == "/api/session" and method == "GET":
+            value = session_info(who)
+        elif path == "/api/login" and method == "POST":
+            value, headers = login(db, environ, data)
+        else:
+            if not who:
+                raise ResponseError(401, "请先登录")
+            if method == "POST":
+                supplied = environ.get("HTTP_X_CSRF_TOKEN", "")
+                if not hmac.compare_digest(supplied.encode(), who["csrf"].encode()):
+                    raise ResponseError(403, "会话校验失败，请刷新页面")
+                if not access.permits(who["role"],path,data):
+                    raise ResponseError(403,"当前岗位无此操作权限")
+                data["_actor"]=who["name"]
+            if path == "/api/logout" and method == "POST":
+                db.execute("DELETE FROM erp_sessions WHERE token_hash=?", (fingerprint(cookie_value(environ)),))
+                value, headers = {"ok": True}, [session_cookie("",0)]
+            elif path=="/api/staff":
+                if who["role"]!="admin":
+                    raise ResponseError(403,"仅管理员可分配岗位")
+                if method=="POST":
+                    integration_api.assign_role(db,data,who["id"])
+                value={"rows":[dict(r) for r in db.execute("""SELECT name,COALESCE(j.job,u.role) AS role FROM erp_users u
+                    LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY name""")]}
+            elif path=="/api/integrations" and method=="GET":
+                value=integration_api.status(db)
+            elif path == "/api/dashboard" and method == "GET":
+                value = {"trade": trade.api(db,"GET","/overview",{},query),
+                         "ads": ads.api(db,"GET","/overview",{},query), "today":session_info(who)["today"]}
+            else:
+                parts = path.split("/",3)
+                if len(parts) < 3 or parts[2] not in MODULES:
+                    raise ResponseError(404, "接口不存在")
+                subpath = "/" + parts[3] if len(parts) > 3 else "/"
+                if method == "GET":
+                    data = {}
+                if method == "POST" and path == "/api/products/web-preview":
+                    db.commit()  # A remote preview must not hold the database writer lock.
+                value = MODULES[parts[2]].api(db, method, subpath, data, query)
+                if method == "POST":
+                    db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,?)",
+                               (who["id"], path[:200], dt.datetime.now(dt.timezone.utc).isoformat()))
+        result = json_bytes(value)
+    return 200, result, "application/json", headers
+
+
+def application(environ, start_response):
+    try:
+        status, body, media, extras = route(environ)
+    except Exception as e:
+        if isinstance(e, ResponseError):
+            status, msg = e.status, e.message
+        elif isinstance(e, ValueError):
+            status, msg = 400, str(e) or "提交的内容无效"
+        elif isinstance(e, LookupError):
+            status, msg = 404, "未找到指定记录或字段"
+        elif isinstance(e, sqlite3.IntegrityError):
+            status, msg = 409, "记录冲突，请检查是否重复或关联数据不存在"
+        elif isinstance(e, sqlite3.OperationalError) and "locked" in str(e):
+            status, msg = 503, "数据库繁忙，请稍后重试"
+        else:
+            logging.exception("ERP request failed: %s", environ.get("PATH_INFO","")[:180])
+            status, msg = 500, "服务处理失败，请联系管理员核查日志"
+        body, media, extras = json_bytes({"error":msg}), "application/json", []
+    csp = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+           "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; "
+           "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    headers = [("Content-Type", media + ("; charset=utf-8" if media.startswith("text/") or media=="application/json" else "")),
+               ("Content-Length", str(len(body))), ("Cache-Control","no-store"),
+               ("Referrer-Policy","same-origin"), ("X-Content-Type-Options","nosniff"),
+               ("Content-Security-Policy",csp), ("X-Frame-Options","DENY")] + extras
+    start_response(f"{status} {HTTPStatus(status).phrase}", headers)
+    return [] if environ.get("REQUEST_METHOD") == "HEAD" else [body]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="禾序 ERP")
+    parser.add_argument("--demo", action="store_true", help="使用隔离的演示数据库")
+    parser.add_argument("--init", action="store_true", help="初始化后退出")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--user", metavar="NAME", help="新增用户或重设密码（交互输入）")
+    parser.add_argument("--role", choices=["admin","editor","viewer","operations","finance"], default=None)
+    args = parser.parse_args()
+    if args.demo:
+        os.environ["ERP_DEMO"] = "1"
+    initialize()
+    if args.user:
+        passwd = getpass.getpass("设置新密码：")
+        if passwd != getpass.getpass("再次输入："):
+            raise ValueError("两次输入的密码不一致")
+        check_user(args.user, passwd)
+        if demo_mode() and args.user == "demo":
+            raise ValueError("请保留演示登录，另建测试账号")
+        with contextlib.closing(connect()) as db, db:
+            existing = db.execute("SELECT id,role FROM erp_users WHERE name=?", (args.user,)).fetchone()
+            role = args.role or (existing["role"] if existing else "viewer")
+            if existing and existing["role"] == "admin" and role != "admin":
+                if db.execute("SELECT count(*) FROM erp_users WHERE role='admin'").fetchone()[0] <= 1:
+                    raise ValueError("须至少保留一名管理员")
+            db.execute("""INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,?)
+                ON CONFLICT(name) DO UPDATE SET password_hash=excluded.password_hash, role=excluded.role""",
+                       (args.user,hash_password(passwd),"editor" if role in ("finance","operations") else role))
+            if args.role:
+                db.execute("DELETE FROM erp_job_roles WHERE user_id=(SELECT id FROM erp_users WHERE name=?)",(args.user,))
+                if role in ("finance","operations"):
+                    db.execute("INSERT INTO erp_job_roles SELECT id,? FROM erp_users WHERE name=?",(role,args.user))
+            db.execute("DELETE FROM erp_sessions WHERE user_id=(SELECT id FROM erp_users WHERE name=?)", (args.user,))
+        print("账号已保存。")
+    elif not args.init:
+        print(f"禾序 ERP   http://127.0.0.1:{args.port}", flush=True)
+        with make_server("127.0.0.1", args.port, application) as httpd:
+            httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

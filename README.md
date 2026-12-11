@@ -1,2 +1,153 @@
-# hexu-erp-acceptance
-禾序电商 ERP · 订单、库存、结算、接口验收与 Workbench MCP
+# 禾序 ERP
+
+[Workbench 管理接口与验收方法](WORKBENCH.md)
+
+面向电商分销、库存、上下游对账和广告运营的内部网页应用。浏览器访问同源 Python 后端，业务数据保存在 SQLite 文件里。一个部署供一家公司的内部团队使用；不同公司独立部署时使用独立域名、数据库卷和管理员。
+
+已跑通的业务用例和客户上线前需要核对的项目见[试点验收记录](./试点验收.md)。
+
+本版新增订单认领、配额、误出库撤销、分团账期报表、预存款及岗位权限。[业务接口与联调手册](接口与联调.md) 包含机器接口调用示例、平台配置和验收边界。
+
+## 本地试用
+
+环境为 macOS 或 Linux，Python 3.9 及以上。Mac 可直接双击项目内的“启动演示.command”，它会启动独立的演示数据库、本地网页及定时任务，并自动打开浏览器。在终端中也可执行 `python3 demo.py`。需要固定端口时，在解压后的项目目录运行下列命令。
+
+```sh
+python3 server.py --demo --port 8765
+```
+
+打开 [本地演示工作台](http://127.0.0.1:8765)，点“使用演示账号”。演示用户名为 `demo`，密码为 `DemoERP-2026!`。本地开发服务器仅监听本机。默认演示数据保存在 `data/demo.sqlite3`，演示和正式模式各用各自数据库。
+
+要在演示环境生成定时报表，在另一个终端进入同一项目目录执行。若设置过 `ERP_DB`，两个终端须使用同一值。
+
+```sh
+ERP_DEMO=1 python3 worker.py --once
+ERP_DEMO=1 python3 worker.py
+```
+
+### 走一遍业务
+
+1. 进入开团管理查看团号、客户、品牌、北京时间起止时刻和按 SKU 生效的促销机制。订单关联团号与 SKU，在订单页查成交、供货、品牌结算单价及退款。
+2. 在库存页核对货主、仓库和 SKU。进入对账页查看客户应收、品牌应付和来源订单，登记收付款后刷新确认余款。
+3. 品牌对账可对照品牌原始应付、逐行差额与订单，保留原单修订历史。广告页选定日期看当日、当月消耗与钱包余额。返点页按政策设置计提规则。垫款页登记垫付和分笔回款。
+4. 产品中心按 SKU 保留产品笔记、PPTX、图片和参考资料，生成并导出活动海报。数据与任务页提供 CSV 模板、手工导入、订单导出、广告日报、客户与品牌账期对账单和执行记录。按客户或品牌导出的对账单只包含本方的结算口径。
+5. 用一个已结算团、一个已有月结单的广告客户跑实测。确认源订单号、团号、币值单位、库存货主及钱包归属。正式库从空业务账开始。
+
+## 部署到阿里云 ECS
+
+适合单机 Linux ECS、本地持久化云盘、域名和 Docker Engine（含 Compose v2）。Web、任务进程、SQLite 数据卷部署在同一台机器。若需要多机共享写入、数据库高可用或严格的多租户隔离，应先设计相应存储与权限并做压力测试。
+
+1. 上传源码并解压，如放在 `/opt/hexu-erp`。配置域名的 A 记录指向实例公网地址；如果发布 AAAA，也应能从 IPv6 到达同一实例。安全组和主机防火墙允许 TCP 80、443，以及团队管理 SSH 所需的来源 IP。Web 的 8000 端口仅在 Compose 内部使用。确认证书签发所需的公网访问可用。[Caddy HTTPS 要求](https://caddyserver.com/docs/automatic-https)
+2. 在服务器项目目录创建仅管理员可读的配置。在 `.env` 本地录入域名、初始管理员账号和密码。密码为 12–256 字符，建议使用密码管理器生成的随机值；含美元符号或井号的值在 `.env` 内用单引号括起。下列命令适用于全新部署。
+
+```sh
+umask 077
+cp -n env.example .env
+chmod 600 .env
+vi .env
+docker compose config --quiet
+docker compose build --pull web
+docker compose up -d
+docker compose ps -a
+```
+
+3. `init` 创建数据库并以状态 0 退出。Web 的健康检查通过后启动 Caddy 和定时任务进程。首次拉取镜像和安装依赖需要服务器能访问镜像仓库与 Python 包源。确认域名 HTTPS 能打开登录页面，用设置的管理员账号登录。通过数据与任务页检查调度心跳，并选一个测试时段生成订单和广告报表。
+
+```sh
+docker compose logs --tail=80 init web worker proxy
+docker compose exec -T web python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/healthz').read().decode())"
+```
+
+4. 添加工作账号或轮换密码。以下命令交互输入密码，账号修改后其现有会话失效。角色为 `admin`、`editor`、`viewer`、`operations`、`finance`。运营与财务分别授权，通用编辑仍可处理旧版本的跨岗操作。只读成员可查看公司内数据；客户间的隔离使用独立部署。当前版本定位为企业内部系统。
+
+```sh
+docker compose exec web python server.py --user yunying --role operations
+docker compose exec web python server.py --user finance-read --role viewer
+```
+
+Compose 默认项目名为 `hexu-erp`。同一主机部署第二家公司时，须使用独立 Compose 项目名、持久化卷及入口反向代理规划，避免域名和端口冲突。反向代理仅向外发布 80 和 443。部署和备份路径应在本机持久云盘；保管 `.env`、TLS 卷与备份文件的人员可接触敏感内容。升级前备份，确认兼容性后再构建、启动。运维脚本中保留卷，尤其是业务卷 `erp-data`。
+
+## 对接平台与调度
+
+先用“数据与任务”的模板校准字段。CSV 为 UTF-8。导入模板的金额字段均以整数分填写（含广告消耗、可计提消耗和钱包余额）；Excel 导出使用带单位的列名。订单、售后、钱包和代理业务政策各自按原始来源核对。平台账号的实际权限、原始字段和业务返点仍需与客户账单联调。
+
+**吉客云订单。** 用 `jackyun_sync.py` 调用已授权的官方 CLI。先按样单完成字段映射并试算，再提交已核对的订单。容器镜像包含 Python 适配器；如要在容器内执行，还需安装官方 CLI 及相应认证配置。详见 [吉客云接入说明](./JACKYUN.md)。
+
+**方舟竞价消耗。** 配置 `ERP_OCEAN_AGENT_ID`、逗号分隔的 `ERP_OCEAN_ACCOUNT_IDS`、服务端只读令牌文件 `ERP_OCEAN_TOKEN_FILE` 及按实际政策选择的 `ERP_OCEAN_ELIGIBLE_FIELD`（`stat_cost` 或 `cash_cost`）。先在 ERP 内绑定对应账户，然后在持有凭证和数据库访问权的环境中执行 `python3 oceanengine_sync.py --day YYYY-MM-DD` 预检。与平台报表核对后追加 `--apply` 提交入账。
+
+**巨量共享钱包余额。** `wallet_sync.py --inspect` 支持核实已授权共享钱包的响应结构。按实际账户的可用余额字段、单位和本地钱包编号配置，使用 `--feed` 输出标准化快照，由 worker 入库。巨量广告、千川独立账户另支持 advertiser_sync.py 采集。余额按抓取时点保存。[共享钱包接入说明](./WALLET_SYNC.md)
+
+**品牌库存与千川账户。** 对照 stock.example.json 将吉客云品牌代发可供量映射到货主、仓库和条码；用 advertiser.example.json 设置千川日消耗及独立账户余额。授权前请用账单或已导出的原单核对。详见 [采集配置](SYNC.md) 与 [返点和共享钱包](广告返点与钱包分摊.md)。
+
+**标准化文件投递。** 若已有吉客云或广告平台的受信任导出程序，可将标准化 CSV 投递给 worker。所需表头和字段从系统内下载。源目录下支持 `accounts/`、`stock/`、`orders/`、`refunds/`、`retail/`、`payments/`、`spend/`、`wallets/`。在主机创建这些目录并让容器用户 UID 10001 可读，指定 `.env` 中的 `ERP_FEED_HOST_DIR` 为绝对路径。导出方写入临时文件后再原子改名为 `.csv`。用两个 Compose 文件启用只读挂载，后续维护保留同样的 `-f` 选项。
+
+**批量财务文件口径。** 数据与任务页各类型均可下载带示例行的 UTF-8 CSV 模板，替换成实际数据后导入。金额用整数分。每个文件独立提交，未找到来源订单行或校验不通过时整批回滚。
+
+| 投递目录 | 来源与字段口径 |
+|---|---|
+| `stock/` | 品牌将某个时点的可供数量作为快照提交。包含稳定的 `ref`、货主、仓库、SKU、数量及带时区的 `observed_at`。相同货主、仓、SKU 的旧快照或同一时点的矛盾数量会进入异常清单。 |
+| `refunds/` | 每条售后明细使用独立稳定的 `source_id`，通过 `order_source_id` 匹配已经导入的销售订单行。可分别注明消费者退款、下游供货冲减、上游结算冲减和实物回库件数。 |
+| `retail/` | 按 order_source_id 回填未知终端实付。retail_total_cents 为整行实付分，可补 retail_cents；已发生售后时用 refund_amounts 按原售后来源号填实退分。重复一致金额可重投，金额冲突会退回整批。 |
+| `payments/` | `ref` 为唯一银行流水编号，`side=ar` 表示客户收款，`side=ap` 表示品牌付款。按订单来源行号逐行分配金额；一笔流水的全部行须在同一个文件，日期、方向和往来单位一致。可填 `voucher_total` 核对总额。`normal` 用于常规核销，`reverse` 用于冲回原单贷方余额，两者均填写正数分。 |
+
+演示库的退款和核销样例引用 `DX-11002-1`、`DX-11003-1`；品牌库存样例为岚山茶事的 `TEA-001`，仓库为“品牌代发仓”。
+
+```sh
+docker compose -f compose.yaml -f compose.feed.yaml config --quiet
+docker compose -f compose.yaml -f compose.feed.yaml up -d
+```
+
+**同步调度。** 各平台连接成功后，可在服务器 cron 调度 `python3 sync_cycle.py --config /etc/hexu/sync.json`，通过配置选择已完成联调的吉客云、方舟消耗和共享钱包。该任务默认关闭。其正式库设置、容器调用和重跑流程见 [同步调度说明](./SYNC.md)。在目标服务器核实租户数据、业务日期、币值单位和账号权限。
+
+**飞书内部日报。** 默认在工作台内生成报表。可选向经授权的内部飞书群推送当日任务生成的广告日报。先核对群和可见范围，在服务器 `.env` 设置 `ERP_FEISHU_WEBHOOK`、`ERP_FEISHU_SECRET` 及 `ERP_FEISHU_ENABLED=1`，再以当前使用的 Compose 文件重新创建 worker。Webhook 和签名密钥仅交给 worker，演示模式禁发。首次启用从当时的报表位置开始，只推送后续符合条件的日报。[通知设置与补投说明](./NOTIFICATIONS.md)
+
+## 数据备份及恢复
+
+`dbtools.py` 调用 SQLite 在线备份 API，生成一致性快照并运行完整性和外键检查。交易库、上传文件和已落库报表随数据库备份。预留约一份完整数据库大小的临时空间。保存独立的异机加密备份，并定期演练恢复。[SQLite 在线备份说明](https://www.sqlite.org/backup.html)
+
+在项目目录备份至主机。文件名含时间，生成成功后才提交到最终位置。服务器监控应对失败退出码告警。
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir -p backups
+  part=$(mktemp backups/.snapshot.XXXXXX)
+  trap 'rm -f "$part"' EXIT
+  docker compose exec -T web python dbtools.py backup > "$part"
+  target="backups/erp-$(date -u '+%Y%m%dT%H%M%SZ').sqlite3"
+  ln "$part" "$target"
+  sha256sum "$target" > "$target.sha256"
+)
+```
+
+恢复时保留旧库以便回退。先暂停写入和调度，准备一份已核对的备份，再从标准输入还原至数据卷里的**全新文件名**。以下命令中的备份文件名和恢复日期需替换为实际值。
+
+```sh
+sha256sum -c backups/erp-20261210T090000Z.sqlite3.sha256
+docker compose stop proxy worker web
+docker compose run --rm -T --no-deps web python dbtools.py restore /data/restored-20261210.sqlite3 < backups/erp-20261210T090000Z.sqlite3
+```
+
+将 `.env` 中 `ERP_DB_NAME` 改为新文件名（如 `restored-20261210.sqlite3`）。运行 `docker compose up -d`，核对登录、最近订单、余额和任务心跳。从备份时刻到故障时刻的业务须按源账单补录。恢复工具会清空登录会话，团队成员需重新登录。旧备份会同时还原账号状态，需复核权限与近期密码变更。回退时停写，再将配置切回旧文件并重新启动。
+
+## 验证
+
+```sh
+python3 -m unittest discover -v
+```
+
+仓库另提供真实 Chromium 冒烟脚本。保持本地演示服务运行，在装有 Node.js 22+ 的测试机安装 Playwright 和 Chromium 后执行。安装在独立目录中，可在验证结束后清理。
+
+```sh
+qa_dir=$(mktemp -d)
+npm install --prefix "$qa_dir" playwright
+"$qa_dir/node_modules/.bin/playwright" install chromium
+PLAYWRIGHT_PACKAGE="$qa_dir/node_modules/playwright" node qa/smoke-browser.mjs
+```
+
+`ERP_QA_URL` 可改为另一台测试机的演示地址。脚本只接受演示实例。测试覆盖登录、十四个页面、趋势切换、窄屏导航和退出。正式切换还需在目标 ECS 验证 TLS、容器重启持久化、备份恢复、定时任务和真实平台对账。
+
+## 新版核对资料
+
+[逐项试点验收](试点验收.md) · [品牌原单对账](SUPPLIER.md) · [素材与出图](MATERIALS.md) · [吉客云界面核对](DESIGN.md)

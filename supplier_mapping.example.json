@@ -1,0 +1,26 @@
+{
+  "tenant": "与销售同步相同的账套标识",
+  "sources": [
+    {
+      "mode": "balances",
+      "method": "fin-fbs.unitbalance.get",
+      "unit": "yuan",
+      "sign": 1,
+      "currency": {"fixed": "CNY"},
+      "scope": {"REPLACE_DIRECTION_FIELD": ["REPLACE_AP_VALUE"]},
+      "brands": {"REPLACE_SUPPLIER_ID": "ERP中的品牌名称"},
+      "request": {
+        "end": "REPLACE_END_DATE_PARAM",
+        "page": "REPLACE_PAGE_PARAM",
+        "size": "REPLACE_SIZE_PARAM",
+        "date_format": "date",
+        "first_page": 1,
+        "fixed": {"REPLACE_SCOPE_PARAM": "REPLACE_AP_VALUE"}
+      },
+      "response": {"code": "REPLACE_CODE_PATH", "success": "REPLACE_SUCCESS_VALUE", "total": "REPLACE_TOTAL_PATH", "records": "REPLACE_ROWS_PATH"},
+      "fields": {"brand": "REPLACE_SUPPLIER_ID_PATH", "balance": "REPLACE_ENDING_PAYABLE_BALANCE_PATH"},
+      "as_of_source": "requested_end",
+      "revision_source": "requested_end"
+    }
+  ]
+}

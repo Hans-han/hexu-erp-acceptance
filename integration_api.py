@@ -1,0 +1,168 @@
+"""Versioned machine import contract and inspectable connection status."""
+import csv
+import hmac
+import io
+import json
+import os
+
+import jobs
+import notifications
+
+SOURCES = {
+    "jackyun":"吉客云销售订单","supplier":"吉客云应付原单及余额","stock":"吉客云代发库存",
+    "spend":"巨量方舟竞价消耗","qianchuan_spend":"千川账户日消耗",
+    "wallet":"巨量共享钱包","account_balance":"广告主或千川账户余额",
+}
+
+
+def authorize_feed(environ):
+    from server import ResponseError
+    secret=os.getenv("ERP_IMPORT_TOKEN","")
+    if len(secret)<32:
+        raise ResponseError(503,"机器接入尚未配置")
+    supplied=environ.get("HTTP_AUTHORIZATION","")
+    if not hmac.compare_digest(supplied.encode(),("Bearer "+secret).encode()):
+        raise ResponseError(401,"机器凭证无效")
+
+
+def ingest(db,data):
+    from server import ResponseError
+    kind=data.get("kind")
+    jobs.check_kind(kind)
+    if kind not in os.getenv("ERP_IMPORT_KINDS","").split(","):
+        raise ResponseError(403,"该接入未获此数据类型授权")
+    rows=data.get("rows")
+    if not isinstance(rows,list) or not 1<=len(rows)<=jobs.ROW_LIMIT:
+        raise ValueError("rows 须含 1 至 10000 条记录")
+    output=io.StringIO(newline="")
+    writer=csv.DictWriter(output,fieldnames=jobs.FIELDS[kind])
+    writer.writeheader()
+    required=set(jobs.FIELDS[kind])-jobs.OPTIONAL[kind]
+    for row in rows:
+        if not isinstance(row,dict) or required-set(row) or set(row)-set(jobs.FIELDS[kind]):
+            raise ValueError("字段与该类型接口契约不一致")
+        values={}
+        for field,value in row.items():
+            if field=="refund_amounts" and isinstance(value,dict):
+                values[field]=json.dumps(value,sort_keys=True)
+            elif field in jobs.INTEGER and value is not None and type(value)!=int:
+                raise ValueError("金额和数量字段须为整数")
+            elif field not in jobs.INTEGER and value is not None and not isinstance(value,str):
+                raise ValueError("字段类型无效")
+            else:
+                values[field]=value
+        writer.writerow(values)
+    return jobs.import_rows(db,kind,output.getvalue(),"机器 API / v1")
+
+
+def assign_role(db,data,admin_id):
+    role=data.get("role")
+    if role not in ("viewer","editor","finance","operations"):
+        raise ValueError("岗位无效")
+    target=db.execute("SELECT id,role FROM erp_users WHERE name=?",(data.get("username"),)).fetchone()
+    if not target or target["role"]=="admin":
+        raise ValueError("请选择已有的非管理员账号")
+    db.execute("DELETE FROM erp_job_roles WHERE user_id=?",(target["id"],))
+    db.execute("UPDATE erp_users SET role=? WHERE id=?",("viewer" if role=="viewer" else "editor",target["id"]))
+    if role in ("finance","operations"):
+        db.execute("INSERT INTO erp_job_roles VALUES(?,?)",(target["id"],role))
+    db.execute("DELETE FROM erp_sessions WHERE user_id=?",(target["id"],))
+    db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+               (admin_id,"岗位 "+data["username"]+" "+role))
+
+
+def status(db):
+    exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_sync_state'").fetchone()
+    observed={r["provider"]:dict(r) for r in db.execute("SELECT provider,state,watermark,last_attempt,last_success FROM native_sync_state")} if exists else {}
+    return {"sources":[{"provider":k,"name":v,**observed.get(k,{"state":"无运行记录"})} for k,v in SOURCES.items()],
+            "notifications":notifications.status(db),"machine_import":len(os.getenv("ERP_IMPORT_TOKEN",""))>=32,
+            "kinds":sorted(set(os.getenv("ERP_IMPORT_KINDS","").split(",")) & set(jobs.FIELDS))}
+
+
+def spec():
+    variants=[]
+    for kind,fields in jobs.FIELDS.items():
+        props={f:{"type":"integer" if f in jobs.INTEGER else "string"} for f in fields}
+        if "refund_amounts" in props:
+            props["refund_amounts"]={"type":"object","additionalProperties":{"type":"integer"}}
+        row={"type":"object","properties":props,"additionalProperties":False,
+             "required":[f for f in fields if f not in jobs.OPTIONAL[kind]]}
+        variants.append({"type":"object","required":["kind","rows"],"properties":{
+            "kind":{"type":"string","enum":[kind]},"rows":{"type":"array","minItems":1,
+            "maxItems":jobs.ROW_LIMIT,"items":row}}})
+    def operation(title):
+        return {"summary":title,"responses":{k:{"description":v} for k,v in
+                (("200","成功"),("400","字段或业务规则不符"),("401","身份无效"),("403","权限不足"),("409","记录冲突"),("503","服务未就绪"))}}
+    machine=operation("批量导入（金额为整数分，整批提交，同内容重试去重）")
+    machine.update(security=[{"bearer":[]}],requestBody={"required":True,"content":{"application/json":{"schema":{"oneOf":variants}}}})
+    paths={"/api/v1/import":{"post":machine}}
+    for path,methods in {
+        "trade/claims":"get post","trade/quotas":"get post","trade/dispatch-reversals":"get post",
+        "jobs/group-schedules":"get post","jobs/generate":"post","ads/deposits":"get post",
+        "ads/deposit-applications":"post","ads/advances":"get post","staff":"get post","integrations":"get"
+    }.items():
+        paths["/api/"+path]={m:{**operation(path),"security":[{"session":[],"csrf":[]} if m=="post" else {"session":[]}]} for m in methods.split()}
+    # The pilot routes are used by the same forms in the internal workbench.
+    examples={
+        "trade/claims":{"source_id":"JKY-…","group_code":"GR-001"},
+        "trade/quotas":{"group_code":"GR-001","sku":"TEA-001","capacity":60},
+        "trade/dispatch-reversals":{"order_id":1,"ref":"REV-001","occurred_on":"2026-12-11","reason":"复核确认未实际出库","confirmed_unshipped":True},
+        "jobs/group-schedules":{"group_code":"GR-001","first_day":"2026-12-01","period_days":7,"cadence":"days","at_time":"09:00","enabled":True},
+        "jobs/generate":{"kind":"orders","start":"2026-12-01","end":"2026-12-07","group_code":"GR-001","request_id":"report-test-001"},
+        "ads/deposits":{"ref":"BANK-001","client":"客户甲","received_on":"2026-12-11","amount":30000,"account_id":"A001"},
+        "ads/deposit-applications":{"ref":"ALLOC-001","deposit_ref":"BANK-001","applied_on":"2026-12-11","target_type":"advance","target":"ADV-001","amount":10000},
+        "ads/advances":{"ref":"ADV-001","client":"客户甲","date":"2026-12-01","due":"2026-12-31","amount":10000,"owner":"张敏","account_id":"A001"},
+        "staff":{"username":"finance01","role":"finance"}}
+    optional={"jobs/generate":{"start","group_code","request_id"},"ads/advances":{"owner","account_id"},
+              "ads/deposits":{"account_id"},"jobs/group-schedules":{"enabled","cadence"}}
+    for name,example in examples.items():
+        properties={k:{"type":("boolean" if type(v)==bool else "integer" if type(v)==int else "string")} for k,v in example.items()}
+        if name=="jobs/generate":
+            properties["party"]={"type":"string","description":"客户或品牌对账单必填"}
+        schema={"type":"object","properties":properties,"required":[k for k in example if k not in optional.get(name,set())]}
+        paths["/api/"+name]["post"]["requestBody"]={"required":True,"content":{"application/json":{"schema":schema,"example":example}}}
+    for name,params in {"trade/orders":["group_code","client","brand","sku","order_no","status","start","end"],
+        "trade/groups":[],"trade/stock":[],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":[],
+        "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
+        "jobs/template":["kind"],"supplier/overview":["brand","as_of"],"products/list":[],
+        "trade/claims":["history"],"ads/deposits":["date"],"ads/advances":["date"]}.items():
+        op=paths.setdefault("/api/"+name,{}).setdefault("get",{**operation(name),"security":[{"session":[]}]})
+        op["parameters"]=[{"name":k,"in":"query","required":False,"schema":{"type":"string"}} for k in params]
+    paths["/api/login"]={"post":{**operation("登录并取得会话 Cookie 和 csrf 字段"),"requestBody":{"required":True,
+        "content":{"application/json":{"schema":{"type":"object","required":["username","password"],
+        "properties":{"username":{"type":"string"},"password":{"type":"string","format":"password"}}}}}}}}
+    paths["/api/jobs/reports/{id}/download"]={"get":{**operation("下载生成的 Excel，content 为 Base64"),
+        "security":[{"session":[]}],"parameters":[{"name":"id","in":"path","required":True,"schema":{"type":"integer"}}]}}
+    # Include the rest of the workbench so integrators can discover every business operation.
+    catalog = {
+        "trade": {
+            "get": "rules order-mechanisms overview client-performance moves",
+            "post": "rules window gifts order-time groups orders stock refunds payments retail-price items status"},
+        "ads": {"get": "overview policy-list allocation-history",
+                "post": "accounts spend wallets limits allocations policies confirmations repayments"},
+        "supplier": {"get": "template bill candidates order export", "post": "import link"},
+        "products": {"get": "asset detail", "post": "list notes links assets drafts web-preview web-save approve"},
+        "jobs": {"get": "reports/{id}/history", "post": "reports/{id}/retry import schedule"},
+    }
+    for module, methods in catalog.items():
+        for method, names in methods.items():
+            for name in names.split():
+                route = "/api/" + module + "/" + name
+                op = operation(route)
+                op["security"] = [{"session": [], "csrf": []} if method == "post" else {"session": []}]
+                if "{id}" in name:
+                    op["parameters"] = [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}]
+                elif method == "post":
+                    op["requestBody"] = {"required": True, "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+                                         "content": {"application/json": {"schema": {"type": "object"}}}}
+                paths.setdefault(route, {})[method] = op
+    for name, method in (("dashboard", "get"), ("session", "get"), ("logout", "post"), ("openapi.json", "get")):
+        op = operation(name)
+        if name in ("dashboard", "logout"):
+            op["security"] = [{"session": [], "csrf": []} if method == "post" else {"session": []}]
+        paths["/api/" + name] = {method: op}
+    machine["responses"]["200"]["content"]={"application/json":{"schema":{"type":"object","properties":{
+        "id":{"type":"integer"},"count":{"type":"integer"},"duplicate":{"type":"boolean"}}}}}
+    return {"openapi":"3.0.3","info":{"title":"禾序 ERP 机器导入及试点业务接口","version":"1.0.0"},
+            "paths":paths,"components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"},
+            "session":{"type":"apiKey","in":"cookie","name":"erp_sid"},"csrf":{"type":"apiKey","in":"header","name":"X-CSRF-Token"}}}}
