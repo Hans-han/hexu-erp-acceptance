@@ -108,6 +108,24 @@ class PilotWorkflowTests(unittest.TestCase):
         with contextlib.closing(server.connect()) as db:
             self.assertFalse(db.execute("SELECT 1 FROM ad_wallets WHERE wallet_id='WTEST'").fetchone())
 
+    def test_backdated_repayment_respects_future_reversal(self):
+        client="跨期测试"
+        self.post("ads/accounts",dict(client=client,account_id="HIST",wallet_id="HIST",start_date="2026-01-01"))
+        self.post("ads/advances",dict(ref="LOAN",client=client,date="2026-01-01",due="2026-01-31",amount=100))
+        self.post("ads/deposits",dict(ref="CASH",client=client,received_on="2026-01-01",amount=100))
+        self.post("ads/deposit-applications",dict(ref="USE",deposit_ref="CASH",applied_on="2026-01-02",
+                  target_type="advance",target="LOAN",amount=100))
+        self.post("ads/deposit-adjustments",dict(ref="UNDO",kind="reverse",deposit_ref="CASH",use_ref="USE",
+                  day="2026-01-05",reason="客户改付"))
+        payment=dict(ref="BANK",advance_ref="LOAN",amount=100)
+        for day in ("2026-01-01","2026-01-03"):
+            self.assertEqual(self.b.call("/api/ads/repayments",dict(payment,date=day))[0],400)
+        rows=self.get("ads/advances?date=2026-01-04")["rows"]
+        self.assertEqual(next(row["remaining"] for row in rows if row["ref"]=="LOAN"),0)
+        valid=dict(payment,date="2026-01-05")
+        self.post("ads/repayments",valid)
+        self.assertTrue(self.post("ads/repayments",valid)["duplicate"])
+
     def test_quota_replay_and_cancel_release(self):
         with contextlib.closing(server.connect()) as db:
             import fulfillment

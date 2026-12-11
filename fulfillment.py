@@ -11,6 +11,8 @@ def init(db):
         allowed_groups TEXT NOT NULL, modified TEXT NOT NULL,
         assigned_group TEXT, actor TEXT, assigned_at TEXT);
     CREATE INDEX IF NOT EXISTS tr_claim_order ON tr_claims(tenant,source_order);
+    CREATE INDEX IF NOT EXISTS tr_claims_pending_page ON tr_claims(modified,source_id)
+        WHERE assigned_group IS NULL;
     CREATE TABLE IF NOT EXISTS tr_limits(
         group_code TEXT NOT NULL, sku TEXT NOT NULL, capacity INTEGER NOT NULL CHECK(capacity>=0),
         PRIMARY KEY(group_code,sku), FOREIGN KEY(group_code,sku) REFERENCES tr_items(group_code,sku));
@@ -55,14 +57,44 @@ def stage_line(db, row):
     return None
 
 
-def pending(db, history=False):
+def claim_records(db, entries):
     records = []
-    for entry in db.execute("SELECT * FROM tr_claims WHERE (assigned_group IS NOT NULL)=? ORDER BY modified,source_id",(int(history),)):
-        row=json.loads(entry["payload"])
+    allowed = []
+    bindings = []
+    for index, entry in enumerate(entries):
+        row = json.loads(entry["payload"])
+        allowed.append(set(json.loads(entry["allowed_groups"])))
+        bindings.extend((index, row["sku"], row["warehouse"], row["ordered_on"]))
         records.append({**{k:entry[k] for k in ("source_id","shop","assigned_group","actor","assigned_at")},
                         **{k:row[k] for k in ("order_no","line_no","sku","qty","ordered_on","warehouse")},
-                        "candidates":candidates(db,row,json.loads(entry["allowed_groups"]))})
+                        "candidates":[]})
+    if records:
+        values = ",".join(["(?,?,?,?)"] * len(records))
+        matches = db.execute(f"""WITH page(n,sku,warehouse,day) AS (VALUES {values})
+            SELECT p.n,i.group_code FROM page p CROSS JOIN tr_items i ON i.sku=p.sku AND i.warehouse=p.warehouse
+            JOIN tr_groups g ON g.code=i.group_code WHERE p.day BETWEEN g.starts_on AND g.ends_on
+            ORDER BY p.n,i.group_code""", bindings)
+        for index, group in matches:
+            if group in allowed[index]:
+                records[index]["candidates"].append(group)
     return records
+
+
+def pending(db, history=False):
+    state = "IS NOT NULL" if history else "IS NULL"
+    cursor = db.execute(f"SELECT * FROM tr_claims WHERE assigned_group {state} ORDER BY modified,source_id")
+    records = []
+    while batch := cursor.fetchmany(100):
+        records.extend(claim_records(db, batch))
+    return records
+
+
+def pending_page(db, offset, history=False):
+    state="IS NOT NULL" if history else "IS NULL"
+    entries = db.execute(f"""SELECT * FROM tr_claims WHERE assigned_group {state}
+        ORDER BY modified,source_id LIMIT 51 OFFSET ?""", (offset,)).fetchall()
+    return {"rows": claim_records(db, entries[:50]),
+            "next_offset": offset + 50 if len(entries) > 50 else None}
 
 
 def claim(db,data):
@@ -153,7 +185,7 @@ def reverse_dispatch(db,data):
         if tuple(old)!=(ref,day,reason):
             raise ValueError("该行已有其他撤销记录")
         return {"duplicate":True}
-    order=trade.dictionary(db.execute("SELECT * FROM tr_lines WHERE id=?",(oid,)).fetchone(),"订单不存在")
+    order=trade.order_line(db, oid)
     if order["rank"]!=1 or not data.get("confirmed_unshipped") is True:
         raise ValueError("仅误标已发货且确认从未实际出库的单据可撤销")
     if db.execute("SELECT 1 FROM tr_payments WHERE order_id=? UNION ALL SELECT 1 FROM tr_refunds WHERE order_id=?",(oid,oid)).fetchone():

@@ -2,7 +2,7 @@
 import base64
 import socket
 import sqlite3
-import types
+import trade
 import unittest
 from unittest.mock import patch
 
@@ -114,16 +114,21 @@ class WebMaterialsTests(unittest.TestCase):
             self.assertEqual(connection.call_args.args[:2],('brand.example.com',(socket.AF_INET,good[-1])))
 
     def test_promo_snapshot_time_price_and_public_copy(self):
-        rule={'version':3,'public_summary':'满 2 件赠茶杯','summary':'内部成本：品牌承担','expense_party':'品牌'}
-        sku={'sku':'TEA-001','retail_cents':3900,'mechanism_rule':rule}
-        group={'code':'D-1','name':'茶团','mechanism':'团级机制','starts_on':'2026-12-18','ends_on':'2026-12-19',
-               'starts_at':'2026-12-18T13:30:00','ends_at':'2026-12-19T14:10:00','items':[sku]}
-        with patch.dict('sys.modules',trade=types.SimpleNamespace(api=lambda *args: {'rows':[group]})):
-            created=self.call('POST','/drafts',{'sku':'TEA-001','title':'冬日茶团','group_code':'D-1'})
-        sku['retail_cents']=1
-        rule.update(version=4,public_summary='第二版')
-        group['ends_at']='2026-12-20T15:10:00'
+        trade.init(self.db)
+        group = dict(code='D-1', name='茶团', client='客户', brand='品牌', mechanism='团级机制',
+                     starts_at='2026-12-18T13:30:00', ends_at='2026-12-19T14:10:00',
+                     items=[dict(sku='TEA-001', name='茶', warehouse='仓', kind='代发',
+                                 retail_cents=3900, supply_cents=2500, cost_cents=1800)])
+        trade.create_group(self.db, group)
+        offer = dict(group_code='D-1', sku='TEA-001', effective_at=group['starts_at'],
+                     rules=dict(free_ship_qty=2, shipping_payer='品牌', note='内部成本'))
+        trade.api(self.db, 'POST', '/rules', offer, {})
+        created=self.call('POST','/drafts',{'sku':'TEA-001','title':'冬日茶团','group_code':'D-1'})
+        self.db.execute("UPDATE tr_items SET retail_cents=1 WHERE group_code='D-1'")
+        self.db.execute("UPDATE tr_windows SET ends_at='2026-12-20T15:10:00' WHERE group_code='D-1'")
+        trade.api(self.db, 'POST', '/rules', dict(offer, effective_at='2026-12-19T14:00:00',
+                  rules=dict(free_ship_qty=4, shipping_payer='品牌')), {})
         frozen=self.call('GET','/detail',{'sku':'TEA-001'})['drafts'][0]['snapshot']
         self.assertEqual(frozen,created['snapshot'])
-        self.assertEqual((frozen['retail_cents'],frozen['mechanism'],frozen['mechanism_version']), (3900,'满 2 件赠茶杯',3))
+        self.assertEqual((frozen['retail_cents'],frozen['mechanism'],frozen['mechanism_version']), (3900,'满2件包邮',1))
         self.assertEqual(frozen['ends_at'],'2026-12-19T14:10:00')

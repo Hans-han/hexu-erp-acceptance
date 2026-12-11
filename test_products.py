@@ -2,11 +2,10 @@ import base64
 import io
 import sqlite3
 import unittest
-from unittest.mock import patch
-import types
 import zipfile
 
 import products
+import trade
 
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQci0EAAE1AMmOzTk5AAAAAElFTkSuQmCC')
@@ -88,14 +87,15 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(products.source_url('https://example.com/x'), 'https://example.com/x')
 
     def test_group_price_and_mechanism_are_snapshotted(self):
-        group={'code':'GRP','name':'活动','mechanism':'包邮','starts_on':'2026-12-01','ends_on':'2026-12-02',
-               'items':[{'sku':'TEA-001','retail_cents':2500}]}
-        trade=types.SimpleNamespace(api=lambda *args: {'rows':[group]})
-        with patch.dict('sys.modules', trade=trade):
-            draft=self.call('/drafts', {'sku':'TEA-001','title':'商品','group_code':'GRP','retail_cents':1})
-            group['items'][0]['retail_cents']=9999
-            with self.assertRaises(ValueError):
-                self.call('/drafts', {'sku':'OAT-001','title':'商品','group_code':'GRP'})
+        trade.init(self.db)
+        trade.create_group(self.db, dict(code='GRP', name='活动', client='客户', brand='品牌',
+            mechanism='包邮', starts_on='2026-12-01', ends_on='2026-12-02', items=[
+            dict(sku='TEA-001', name='茶', warehouse='仓', kind='代发', retail_cents=2500,
+                 supply_cents=2000, cost_cents=1500)]))
+        draft=self.call('/drafts', {'sku':'TEA-001','title':'商品','group_code':'GRP','retail_cents':1})
+        self.db.execute("UPDATE tr_items SET retail_cents=9999 WHERE group_code='GRP'")
+        with self.assertRaises(ValueError):
+            self.call('/drafts', {'sku':'OAT-001','title':'商品','group_code':'GRP'})
         ref=self.call('/detail', query={'sku':'TEA-001'})['drafts'][0]['snapshot']
         self.assertEqual(ref['retail_cents'],2500)
         self.assertEqual(draft['snapshot']['mechanism'],'包邮')

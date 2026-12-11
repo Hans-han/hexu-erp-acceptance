@@ -6,13 +6,13 @@ OPERATIONS = {
 }
 FINANCE = {
     "trade": {"refunds","payments","retail-price","dispatch-reversals"},
-    "ads": {"allocations","policies","confirmations","advances","repayments","deposits","deposit-applications"},
+    "ads": {"allocations","policies","confirmations","advances","repayments","deposits","deposit-applications","deposit-adjustments"},
     "supplier": {"import","link"},
 }
 
 
 def permits(role, path, data):
-    if path.startswith("/api/staff"):
+    if path.startswith("/api/staff") or path=="/api/notifications/resolve":
         return role=="admin"
     if path=="/api/logout" or role in ("admin","editor"):
         return True

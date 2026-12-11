@@ -106,23 +106,21 @@ export async function renderTrade(page,ui) {
   const finances = page==='settlements';
   const tradePage = page==='orders';
   if (!(grouping||stockPage||finances||tradePage)) return;
-  let search='', side='ar';
-  let groups=[], orders=[], stock=[], ar=[], ap=[], refunds=[], payments=[];
-  if (grouping) [groups,orders]=await Promise.all([getRows('/groups'),getRows('/orders')]);
-  if (stockPage) stock=await getRows('/stock');
-  if (tradePage) [groups,orders,refunds]=await Promise.all([getRows('/groups'),getRows('/orders'),getRows('/refunds')]);
-  if (finances) [orders,ar,ap,payments]=await Promise.all([getRows('/orders'),getRows('/settlements?side=ar'),
-    getRows('/settlements?side=ap'),getRows('/payments')]);
+  const state=ui.tabState||{};
+  let search=state.search||'', side=state.side||'ar';
+  let groups=[], orders=[], stock=[], ar=[], ap=[], refunds=[];
   const groupFilter=ui.params?.get('group')||ui.params?.get('group_code');
-  if (tradePage && groupFilter) orders=orders.filter(o=>o.group_code===groupFilter);
+  if (grouping) groups=await getRows('/groups');
+  if (stockPage) stock=await getRows('/stock');
+  if (tradePage) [groups,orders,refunds]=await Promise.all([getRows('/groups'),getRows(groupFilter?'/orders?group_code='+encodeURIComponent(groupFilter):'/orders'),getRows('/refunds')]);
+  if (finances) [ar,ap]=await Promise.all([getRows('/settlements?side=ar'),getRows('/settlements?side=ap')]);
   if (!root.isConnected) return;
   let visible=[];
   const searchable=(...str)=>str.some(v=>String(v??'').toLowerCase().includes(search.toLowerCase()));
   function main() {
     if (grouping) {
-      const unique=orders.filter(o=>o.rank>=0 && o.line_role!=='gift');
       root.innerHTML=stats([['团次数',groups.length],['进行中',groups.filter(g=>g.status==='进行中').length],
-        ['有效订单',new Set(unique.map(o=>JSON.stringify([o.group_code,o.order_no]))).size],
+        ['有效订单',groups.reduce((n,g)=>n+g.orders,0)],
         ['已知净销售额',money(groups.reduce((s,g)=>s+g.sales,0))]])+
         '<section class="panel tr-panel">'+title('全部团次',button('client-performance','按客户汇总')+(readonly?'':button('add-group','新建团次',true)))+'<div class="tr-controls">'+
         listSearch('搜索团名、客户、品牌或团号',search)+'</div><div data-list></div></section>';
@@ -145,7 +143,12 @@ export async function renderTrade(page,ui) {
         button('ar','客户应收',side==='ar')+button('ap','品牌应付',side==='ap')+'</div>'+listSearch('搜索往来单位',search)+'</div><div data-list></div></section>';
     }
     paintList();
-    root.querySelector('[data-search]').oninput=e=>{search=e.target.value;paintList();};
+    let searchTimer;
+    root.querySelector('[data-search]').oninput=e=>{
+      state.search=search=e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer=setTimeout(()=>{if(root.isConnected) paintList();},150);
+    };
     root.onclick=async e=>{
       const b=e.target.closest('[data-action]'); if (!b||!root.contains(b)) return;
       try { await action(b.dataset.action,visible[Number(b.dataset.index)]); }
@@ -396,9 +399,11 @@ export async function renderTrade(page,ui) {
         await post('/gifts',payload);await saved('赠品履约已登记');
       }});
   }
-  function partyDetails(v) {
+  async function partyDetails(v) {
+    const selectedSide=side;
     const receive=side==='ar';
-    const lines=orders.filter(o=>(receive?o.client:o.brand)===v.party);
+    const lines=await getRows('/orders?'+(receive?'client':'brand')+'='+encodeURIComponent(v.party));
+    if (!root.isConnected || side!==selectedSide) return;
     const due=o=>receive?o.ar_cents:o.ap_cents;
     const paid=o=>receive?o.received_cents:o.paid_cents;
     const detail=modal(v.party+' · '+(receive?'客户对账':'品牌对账'),
@@ -420,7 +425,7 @@ export async function renderTrade(page,ui) {
         large:true,onSubmit:async v=>{
           const allocations=open.map(o=>({order_id:o.id,amount:cents(v['a_'+o.id])})).filter(i=>i.amount>0);
           if (!allocations.length) throw new Error('请至少填入一笔核销金额');
-          await post('/payments',{side,direction:reverse?'reverse':'normal',ref:v.ref,paid_on:v.paid_on,allocations});await saved('收付款已核销');
+          await post('/payments',{side:selectedSide,direction:reverse?'reverse':'normal',ref:v.ref,paid_on:v.paid_on,allocations});await saved('收付款已核销');
         }
       });
     }
@@ -434,7 +439,7 @@ export async function renderTrade(page,ui) {
     if (key==='add-order') return newOrder();
     if (key==='order') return orderDetails(row);
     if (key==='party') return partyDetails(row);
-    if (key==='ar'||key==='ap') {side=key;search='';main();return;}
+    if (key==='ar'||key==='ap') {state.side=side=key;state.search=search='';main();return;}
     if (key==='stock') {
       modal('更新库存 · '+row.name,'<p class="tr-help">'+h(row.owner+' / '+row.warehouse)+'。'+
         (row.kind==='代发'?'登记品牌最新回传的可供量。':'登记本次实盘实物总数，待发占用将自动扣除。')+'</p><div class="form-grid">'+
@@ -450,6 +455,8 @@ export async function renderTrade(page,ui) {
         moves.map(m=>[h(m.occurred_on),h(m.sku),stacked(m.warehouse,m.owner),h(m.delta),h(m.ending),h(m.reason)])),{large:true});return;
     }
     if (key==='vouchers') {
+      const payments=await getRows('/payments');
+      if (!root.isConnected) return;
       modal('收付款流水',table(['流水号','收付日期','类型','往来单位','原订单 / 行','核销金额'],
         payments.map(v=>[h(v.ref),h(v.paid_on),h(v.side==='ar'?'收款':'付款'),h(v.party),stacked(v.order_no,'行 '+v.line_no),cash(money,v.amount)])),{large:true});return;
     }

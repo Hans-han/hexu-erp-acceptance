@@ -60,7 +60,7 @@ def rows(db, sql, args=()):
     return [dict(r) for r in db.execute(sql, args)]
 
 
-LINE_VIEW = """CREATE VIEW tr_lines AS
+LINE_SELECT = """
     SELECT o.id,o.source_id,o.order_no,o.line_no,o.group_code,o.sku,o.warehouse,o.owner,
       o.ordered_on,o.qty,o.retail_cents,o.supply_cents,o.cost_cents,o.status,o.rank,o.initial_rank,
       COALESCE(o.retail_total_cents,o.qty*o.retail_cents) AS retail_total_cents,
@@ -78,11 +78,44 @@ LINE_VIEW = """CREATE VIEW tr_lines AS
     JOIN tr_items i ON i.group_code=o.group_code AND i.sku=o.sku
     LEFT JOIN (SELECT order_id,SUM(qty) AS refunded_qty,SUM(retail_amount) AS retail_refund,
                  SUM(ar_amount) AS ar_refund,SUM(ap_amount) AS ap_refund
-               FROM tr_refunds GROUP BY order_id) f ON o.id=f.order_id
+               FROM tr_refunds {refund_filter} GROUP BY order_id) f ON o.id=f.order_id
     LEFT JOIN (SELECT a.order_id,
                 SUM(CASE WHEN v.side='ar' THEN a.amount ELSE 0 END) AS received,
                 SUM(CASE WHEN v.side='ap' THEN a.amount ELSE 0 END) AS paid
-               FROM tr_payments a JOIN tr_vouchers v ON v.ref=a.voucher GROUP BY a.order_id) p ON o.id=p.order_id"""
+               FROM tr_payments a JOIN tr_vouchers v ON v.ref=a.voucher {payment_filter} GROUP BY a.order_id) p ON o.id=p.order_id
+    {order_filter}"""
+
+
+LINE_VIEW = "CREATE VIEW tr_lines AS " + LINE_SELECT.format(refund_filter="", payment_filter="", order_filter="").strip()
+
+# Scope each aggregate before grouping. Keep the arithmetic shared with the reporting view.
+SCOPED_LINES = LINE_SELECT.format(
+    refund_filter="WHERE order_id IN (SELECT id FROM wanted)",
+    payment_filter="WHERE a.order_id IN (SELECT id FROM wanted)",
+    order_filter="WHERE o.id IN (SELECT id FROM wanted)",
+)
+
+
+def selected_lines(db, order_ids, recognition_side=None):
+    ids = list(order_ids)
+    result = {}
+    # Leave room below SQLite's historical 999-variable ceiling.
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        values = ",".join(["(?)"] * len(batch))
+        sql = f"WITH wanted(id) AS (VALUES {values}) " + SCOPED_LINES
+        if recognition_side is not None:
+            sql = f"""WITH wanted(id) AS (VALUES {values})
+                SELECT line.*, c.occurred_on AS confirmed_on FROM ({SCOPED_LINES}) line
+                LEFT JOIN tr_recognition c ON c.order_id=line.id AND c.side=?"""
+            batch = [*batch, recognition_side]
+        for line in db.execute(sql, batch):
+            result[line["id"]] = line
+    return result
+
+
+def order_line(db, order_id):
+    return dictionary(selected_lines(db, [order_id]).get(order_id), "订单不存在")
 
 
 def init(db):
@@ -116,6 +149,7 @@ def init(db):
         order_id INTEGER NOT NULL REFERENCES tr_orders(id), side TEXT NOT NULL,
         occurred_on TEXT NOT NULL, PRIMARY KEY(order_id,side)
     );
+    CREATE INDEX IF NOT EXISTS tr_items_stock_key ON tr_items(sku,warehouse,owner);
     CREATE INDEX IF NOT EXISTS tr_order_date ON tr_orders(ordered_on);
     CREATE TABLE IF NOT EXISTS tr_refunds(
         id INTEGER PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, order_id INTEGER NOT NULL REFERENCES tr_orders(id),
@@ -134,6 +168,11 @@ def init(db):
         id INTEGER PRIMARY KEY, ref TEXT NOT NULL UNIQUE, sku TEXT NOT NULL, warehouse TEXT NOT NULL, owner TEXT NOT NULL,
         occurred_on TEXT NOT NULL, delta INTEGER NOT NULL, ending INTEGER NOT NULL, reason TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS tr_refunds_by_order ON tr_refunds(order_id, occurred_on);
+    CREATE INDEX IF NOT EXISTS tr_payments_by_order ON tr_payments(order_id);
+    CREATE INDEX IF NOT EXISTS tr_orders_reserved ON tr_orders(sku, warehouse, owner) WHERE rank=0;
+    CREATE INDEX IF NOT EXISTS tr_orders_group_sku ON tr_orders(group_code, sku, rank);
+    CREATE INDEX IF NOT EXISTS tr_stock_moves_lookup ON tr_stock_moves(sku, warehouse, owner, reason, occurred_on);
     """)
     fields={r[1] for r in db.execute("PRAGMA table_info(tr_orders)")}
     db.execute("SAVEPOINT migrate_trade_amounts")
@@ -377,7 +416,7 @@ def enter_order(db,data):
 
 def complete_retail(db,data):
     order_id=integer(data.get("order_id"),"订单行号",1)
-    order=dictionary(db.execute("SELECT * FROM tr_lines WHERE id=?",(order_id,)).fetchone(),"订单不存在")
+    order=order_line(db, order_id)
     if order["retail_total_cents"] is not None:
         raise ValueError("此订单已有实际成交额")
     price=nullable_price(data.get("retail_cents"))
@@ -405,7 +444,7 @@ def complete_retail(db,data):
 def enter_refund(db,data):
     source = text_field(data,"source_id","售后单号")
     order_id = integer(data.get("order_id"),"订单行号",1)
-    order = dictionary(db.execute("SELECT * FROM tr_lines WHERE id=?", (order_id,)).fetchone(),"订单不存在")
+    order = order_line(db, order_id)
     if order["rank"]<1:
         raise ValueError("仅已发货的订单可登记售后")
     if db.execute("SELECT 1 FROM tr_dispatch_errors WHERE order_id=?",(order_id,)).fetchone():
@@ -502,11 +541,11 @@ def enter_payment(db,data,internal=False):
         if old["fingerprint"] != fp:
             raise ValueError("流水号已登记且金额、日期或核销对象不同")
         return {"duplicate":True}
+    lines = selected_lines(db, records, side)
     party = None
     for k,amt in records.items():
-        line = dictionary(db.execute("SELECT * FROM tr_lines WHERE id=?", (k,)).fetchone(),"核销订单不存在")
-        confirmed=db.execute("SELECT occurred_on FROM tr_recognition WHERE order_id=? AND side=?",(k,side)).fetchone()
-        if confirmed and paid_on<confirmed["occurred_on"]:
+        line = dictionary(lines.get(k), "核销订单不存在")
+        if line["confirmed_on"] and paid_on < line["confirmed_on"]:
             raise ValueError("核销日期不能早于当前订单的结算确认日期")
         current_party = line["client" if side=="ar" else "brand"]
         if party is not None and current_party != party:
@@ -539,7 +578,7 @@ def list_orders(db,query):
         JOIN tr_promo_orders p ON p.order_id=o.id LEFT JOIN tr_rules r ON r.id=p.rule_id)"""+where+" ORDER BY ordered_on DESC,id DESC",args)
 
 
-def groups(db):
+def group_summary(db):
     # Revenue uses actual order lines. Gift quantities are separately identified for fulfilment.
     result = rows(db,"""SELECT g.*,w.starts_at,w.ends_at,COALESCE(t.sales,0) AS sales,COALESCE(t.orders,0) AS orders,
          COALESCE(t.qty,0) AS qty,COALESCE(t.missing_retail,0) AS missing_retail
@@ -551,10 +590,17 @@ def groups(db):
          JOIN tr_promo_orders p ON p.order_id=o.id WHERE o.rank>=0 GROUP BY o.group_code
          ) t ON t.group_code=g.code ORDER BY w.starts_at DESC,g.code""")
     current=promotions.now()
-    by_code={g["code"]:g for g in result}
     for g in result:
         g["status"]="待开团" if current<g["starts_at"] else ("已结束" if current>g["ends_at"] else "进行中")
-        g["items"]=[]
+    return result
+
+
+def groups(db):
+    result = group_summary(db)
+    by_code = {g["code"]: g for g in result}
+    for group in result:
+        group["items"] = []
+    current = promotions.now()
     active={}
     for rule in db.execute("SELECT * FROM tr_rules ORDER BY effective_at DESC"):
         group=by_code[rule["group_code"]]
@@ -603,13 +649,18 @@ def client_performance(db):
     return sorted(clients.values(),key=lambda row:(-row["sales"],row["client"]))
 
 
-def stocks(db):
-    all_rows=rows(db,"""SELECT s.*,COALESCE((SELECT name FROM tr_items i WHERE i.sku=s.sku
-        AND i.warehouse=s.warehouse AND i.owner=s.owner LIMIT 1),s.sku) AS name,
+def stocks(db, sku=None):
+    # Bind the SKU in both places so a point read only aggregates that SKU's reservations.
+    reservation_filter = "AND sku=?" if sku is not None else ""
+    stock_filter = "WHERE s.sku=?" if sku is not None else ""
+    params = (sku, sku) if sku is not None else ()
+    all_rows=rows(db,f"""SELECT s.*,COALESCE((SELECT name FROM tr_items i WHERE i.sku=s.sku
+        AND i.warehouse=s.warehouse AND i.owner=s.owner ORDER BY i.rowid LIMIT 1),s.sku) AS name,
         CASE s.kind WHEN '自有' THEN COALESCE(r.reserved,0) ELSE 0 END AS reserved FROM tr_stock s
         LEFT JOIN (SELECT sku,warehouse,owner,SUM(qty) AS reserved FROM tr_orders WHERE rank=0
-        GROUP BY sku,warehouse,owner) r ON r.sku=s.sku AND r.warehouse=s.warehouse AND r.owner=s.owner
-        ORDER BY s.sku,s.warehouse,s.owner""")
+        {reservation_filter} GROUP BY sku,warehouse,owner) r
+        ON r.sku=s.sku AND r.warehouse=s.warehouse AND r.owner=s.owner
+        {stock_filter} ORDER BY s.sku,s.warehouse,s.owner""", params)
     for row in all_rows:
         row["available"]=None if row["on_hand"] is None else row["on_hand"]-row["reserved"]
     return all_rows
@@ -640,13 +691,15 @@ def overview(db):
             UNION ALL SELECT occurred_on,-retail_amount FROM tr_refunds WHERE occurred_on>=?) GROUP BY date""",(start,start))}
     stat["trend"]=[{"date":(today()-dt.timedelta(days=i)).isoformat(),
                    "sales":sales.get((today()-dt.timedelta(days=i)).isoformat()) or 0} for i in reversed(range(30))]
-    stat["groups"]=[{k:g[k] for k in ("code","name","client","sales","orders","status","missing_retail")} for g in groups(db)]
+    stat["groups"]=[{k:g[k] for k in ("code","name","client","sales","orders","status","missing_retail")} for g in group_summary(db)]
     return stat
 
 
 def api(db,method,path,data,query):
     if method=="GET":
         if path=="/claims":
+            if "offset" in query:
+                return fulfillment.pending_page(db,integer(query["offset"],"起始位置"),query.get("history")=="1")
             return {"rows":fulfillment.pending(db,query.get("history")=="1")}
         if path=="/quotas":
             return {"rows":fulfillment.limits(db)}

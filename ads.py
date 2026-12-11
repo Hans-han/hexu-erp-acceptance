@@ -288,26 +288,29 @@ def report(db, cutoff, balance_date):
             if active:
                 all_daily[d].append(val)
         mvalues = [by_day[d] for d in days if d>=month_start and any(a["start_date"]<=d.isoformat() for a in linked)]
-        week_sum = total_or_none(by_day[d] for d in days if d>=week_start)
-        average = rounded(Decimal(week_sum)/7) if week_sum is not None else None
+        active_since = max(week_start, asday(min(a["start_date"] for a in linked)))
+        avg_days = (cutoff - active_since).days + 1
+        week_sum = total_or_none(by_day[d] for d in days if d >= active_since)
+        average = rounded(Decimal(week_sum)/avg_days) if week_sum is not None else None
         wallet_ids = sorted({a["wallet_id"] for a in linked})
         unallocated = any(w in needs_allocation for w in wallet_ids)
         balance = total_or_none(wallet_values[w].get(client) for w in wallet_ids)
         dates = [wallet_records.get(w,{}).get("date") for w in wallet_ids]
         fresh = all(d == balance_date.isoformat() for d in dates)
-        days_left = round(balance * 7 / week_sum, 1) if balance is not None and week_sum else None
+        days_left = round(balance * avg_days / week_sum, 1) if balance is not None and week_sum else None
         floor, low_days = linked[0]["low_balance"],linked[0]["low_days"]
         if unallocated: status = "跨客户共享钱包"
         elif balance is None: status = "余额待补"
+        elif balance <= floor or (week_sum and balance*avg_days <= week_sum*low_days): status = "余额预警"
         elif not fresh: status = "余额待更新"
-        elif balance <= floor or (week_sum and balance*7 <= week_sum*low_days): status = "余额预警"
         elif average is None: status = "消耗待补"
         elif average == 0: status = "暂无消耗"
         else: status = "正常"
         clients.append({"client":client,"spend":by_day[cutoff],"month_spend":total_or_none(mvalues),
                         "known_month_spend":sum(daily.get((a["account_id"],d.isoformat()),0)
                            for a in linked for d in days if d>=month_start and d.isoformat()>=a["start_date"]),
-                        "missing_month_days":sum(v is None for v in mvalues),"average":average,"balance":balance,
+                        "missing_month_days":sum(v is None for v in mvalues),"average":average,"avg_days":avg_days if average is not None else 0,
+                        "balance_fresh":fresh,"balance":balance,
                         "wallets":wallet_ids,"balance_date":min(dates) if all(dates) else None,"days_left":days_left,
                         "status":status,"low_balance":floor,"low_days":low_days})
     return {"date":date_key,"balance_date":balance_date.isoformat(),"clients":clients,"wallets":wallet_rows,
@@ -466,31 +469,35 @@ def rebates(db, cutoff):
     for config in registry:
         r = dict(config)
         first, last, key = policy_period(r,cutoff)
-        if r["cycle"] == "contract" and cutoff > last:
-            continue
         lower = max(first,asday(r["start_date"]))
         period_end = min(last,asday(r["effective_end"]))
         upper = min(cutoff,period_end)
         if lower > upper:
             continue
+        confirmed = db.execute("SELECT amount FROM ad_confirmations WHERE policy_id=? AND month=?",
+                               (r["policy_id"],key)).fetchone()
+        if r["cycle"] == "contract" and confirmed and (cutoff - period_end).days > 60:
+            continue
         accounts = list(db.execute("""SELECT account_id,start_date FROM ad_accounts WHERE client=?
                     AND (?='*' OR product=?) AND start_date<=?""",(r["client"],r["product"],r["product"],upper.isoformat())))
         if r["account_ids"]:
-            accounts = [a for a in accounts if a[0] in r["account_ids"]]
-        expected, count, raw = 0, 0, 0
-        for acct in accounts:
-            begin = max(asday(acct["start_date"]), lower)
-            expected += (upper-begin).days+1
-            observed, amount = db.execute("""SELECT COUNT(*),COALESCE(SUM(CASE ? WHEN 'eligible' THEN eligible ELSE spend END),0)
-                    FROM ad_spend WHERE account_id=? AND date BETWEEN ? AND ?""",
-                     (r["basis"],acct["account_id"],begin.isoformat(),upper.isoformat())).fetchone()
+            scope = set(r["account_ids"])
+            accounts = [a for a in accounts if a[0] in scope]
+        expected = sum((upper - max(asday(a["start_date"]), lower)).days + 1 for a in accounts)
+        count = raw = 0
+        for offset in range(0, len(accounts), 500):
+            ids = [a["account_id"] for a in accounts[offset:offset+500]]
+            placeholders = ",".join(["?"] * len(ids))
+            observed, amount = db.execute(f"""
+                SELECT COUNT(*), COALESCE(SUM(CASE ? WHEN 'eligible' THEN s.eligible ELSE s.spend END),0)
+                FROM ad_accounts a JOIN ad_spend s ON s.account_id=a.account_id
+                WHERE a.account_id IN ({placeholders}) AND s.date BETWEEN MAX(a.start_date, ?) AND ?
+                """, (r["basis"], *ids, lower.isoformat(), upper.isoformat())).fetchone()
             count += observed
             raw += amount
         base = (raw*r["ratio_bps"]+5000)//10000
         candidate = rebate_value(base,r["mode"],r["tiers"]) if accounts and expected == count else None
         capped = min(candidate,r["cap"]) if candidate is not None and r["cap"] is not None else candidate
-        confirmed = db.execute("SELECT amount FROM ad_confirmations WHERE policy_id=? AND month=?",
-                               (r["policy_id"],key)).fetchone()
         r.update(raw_base=raw,base=base,missing=expected-count,accounts=len(accounts),
                  gross=candidate,candidate=capped,estimated=capped,actual=confirmed[0] if confirmed else None,
                  decision="计入" if capped is not None else "待补数据",period=key,period_start=lower.isoformat(),
@@ -562,19 +569,30 @@ def repay(db,data,internal=False):
     cols = ["ref","advance_ref","date","amount"]
     if db.execute("SELECT 1 FROM ad_repayments WHERE ref=?",(key,)).fetchone():
         return insert_once(db,"ad_repayments",cols,values)
-    row=db.execute("""SELECT a.date,a.amount-COALESCE(SUM(r.amount),0) AS remaining FROM ad_advances a
-        LEFT JOIN ad_repayments r ON a.ref=r.advance_ref WHERE a.ref=? GROUP BY a.ref""",(advance,)).fetchone()
-    if not row or day < row[0] or amount>row[1]:
+    loan = db.execute("SELECT date,amount FROM ad_advances WHERE ref=?", (advance,)).fetchone()
+    if not loan or day < loan["date"]:
         raise ValueError("请核对垫款编号、回款日期及待收本金")
+    # Include the proposed posting in its own day's closing balance and every later close.
+    daily = db.execute("""SELECT date,SUM(amount) FROM (
+        SELECT date,amount FROM effective_repayments WHERE advance_ref=?
+        UNION ALL SELECT ?,?) GROUP BY date ORDER BY date""", (advance,day,amount))
+    paid = 0
+    for closing_day, delta in daily:
+        paid += delta
+        if closing_day >= day and paid > loan["amount"]:
+            raise ValueError("回款金额超过该日或后续日期的待收本金")
     return insert_once(db,"ad_repayments",cols,values)
 
 
 def advances(db, cutoff):
+    payments = defaultdict(list)
+    for p in db.execute("""SELECT advance_ref,ref,date,amount FROM effective_repayments
+                           WHERE date<=? ORDER BY advance_ref,date,ref""", (cutoff.isoformat(),)):
+        payments[p["advance_ref"]].append({k: p[k] for k in ("ref","date","amount")})
     rows = []
     for a in db.execute("SELECT * FROM ad_advances WHERE date<=? ORDER BY due,ref",(cutoff.isoformat(),)):
         r = dict(a)
-        r["payments"]=[dict(p) for p in db.execute("""SELECT ref,date,amount FROM ad_repayments
-            WHERE advance_ref=? AND date<=? ORDER BY date,ref""",(r["ref"],cutoff.isoformat()))]
+        r["payments"]=payments[r["ref"]]
         r["paid"]=sum(p["amount"] for p in r["payments"])
         r["remaining"]=r["amount"]-r["paid"]
         r["overdue"]=max(0,(cutoff-asday(r["due"])).days) if r["remaining"] else 0
@@ -583,7 +601,7 @@ def advances(db, cutoff):
 
 
 def api(db,method,path,data,query):
-    writers={"/deposits":prepayments.register,"/deposit-applications":prepayments.apply,"/accounts":account,"/spend":spend_row,"/wallets":wallet_snapshot,"/limits":limit_settings,
+    writers={"/deposit-adjustments":prepayments.adjust,"/deposits":prepayments.register,"/deposit-applications":prepayments.apply,"/accounts":account,"/spend":spend_row,"/wallets":wallet_snapshot,"/limits":limit_settings,
              "/allocations":wallet_allocation,"/policies":add_policy,"/confirmations":confirm_rebate,"/advances":add_advance,"/repayments":repay}
     if method=="POST" and path in writers:
         return writers[path](db,data)

@@ -361,8 +361,17 @@ def import_rows(db, kind, raw, source="手工导入"):
     return result
 
 
+def excel_column(number):
+    letters = ""
+    while number:
+        number, digit = divmod(number - 1, 26)
+        letters = chr(ord("A") + digit) + letters
+    return letters
+
+
 def xlsx(headers, rows):
     """Minimal OpenXML workbook. User text is always inlineStr, never an Excel formula."""
+    columns = [excel_column(i + 1) for i in range(len(headers))]
     out = io.BytesIO()
     content_types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'
     rel_base = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -380,7 +389,7 @@ def xlsx(headers, rows):
             for index, row in enumerate(chain([headers], rows),1):
                 cells = []
                 for col, value in enumerate(row):
-                    ref = chr(ord("A") + col) + str(index)
+                    ref = columns[col] + str(index)
                     if value is None:
                         cells.append('<c r="%s"/>' % ref)
                     elif type(value) in (int,float):
@@ -529,7 +538,7 @@ def generate(db, kind, start, end, key=None, balance_cutoff=None, party=None):
     if kind == "ads":
         start = end
     stamp = now().isoformat(timespec="seconds")
-    existing = db.execute("SELECT * FROM job_reports WHERE key=?", (key,)).fetchone() if key else None
+    existing = db.execute("SELECT id,state,start_day,end_day FROM job_reports WHERE key=?", (key,)).fetchone() if key else None
     if existing and existing["state"] == "完成":
         return existing["id"]
     if existing:
@@ -697,7 +706,7 @@ def api(db, method, path, data, query):
     if method == "POST":
         retry = re.fullmatch(r"/reports/(\d+)/retry",path)
         if retry:
-            row = db.execute("SELECT * FROM job_reports WHERE id=?", (retry[1],)).fetchone()
+            row = db.execute("SELECT id,state,key,kind,start_day,end_day,party FROM job_reports WHERE id=?", (retry[1],)).fetchone()
             if not row:
                 raise ValueError("找不到报表")
             if row["state"]=="完成":
