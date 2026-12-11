@@ -1,0 +1,69 @@
+{
+  "date": "2026-12-11",
+  "source": "Authorized personal Feishu Spreadsheet, synthetic rows only",
+  "source_access": "Operator device, Feishu user API, explicit ranges",
+  "cloud_handoff": "Normalized rows conveyed via authorized cloud management channel to the loopback ERP HTTP import endpoint",
+  "imports": [
+    {
+      "kind": "accounts",
+      "rows": 1,
+      "first_http": 200,
+      "repeat": "duplicate"
+    },
+    {
+      "kind": "spend",
+      "rows": 1,
+      "first_http": 200,
+      "repeat": "duplicate"
+    },
+    {
+      "kind": "wallets",
+      "rows": 1,
+      "first_http": 200,
+      "repeat": "duplicate"
+    }
+  ],
+  "ledger_cents": {
+    "as_of": "2026-12-11",
+    "daily_spend": 12345,
+    "month_spend": 12345,
+    "eligible_spend": 10000,
+    "wallet_balance": 87654
+  },
+  "training_host": {
+    "platform": "Alibaba Cloud Simple Application Server",
+    "region": "cn-hangzhou",
+    "public_https": false,
+    "web_endpoint": "loopback",
+    "web_and_worker_restart": "passed",
+    "viewer_write_http": 403,
+    "demo_login": "rejected",
+    "sqlite_integrity": "ok",
+    "foreign_key_errors": 0
+  },
+  "restore": {
+    "type": "online backup, restore to separate path on same host",
+    "matching_ledger_cents": true,
+    "restored_sessions": 0,
+    "restore_integrity": "ok",
+    "restore_foreign_key_errors": 0
+  },
+  "local_regression": {
+    "passed": 170,
+    "http": {
+      "cases": 48,
+      "passed": 48,
+      "requests": 189,
+      "documented_operations_exercised": 92,
+      "documented_total": 92
+    }
+  },
+  "pending": [
+    "customer source schema and tenant authorization",
+    "scheduled autonomous spreadsheet sync",
+    "real internal group delivery deferred by owner",
+    "public HTTPS",
+    "independent host disaster recovery",
+    "production ledger reconciliation"
+  ]
+}

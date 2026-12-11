@@ -117,6 +117,9 @@ def import_payload(path):
 
 def run(args):
     client = Client(args.url or os.getenv("ERP_URL", "http://127.0.0.1:8765"))
+    if args.command == "sheet-import":
+        from feishu_sheet_import import import_range
+        return import_range(args, client)
     if args.command == "health":
         return client.request("/healthz")
     if args.command == "import":
@@ -152,6 +155,8 @@ def main(argv=None):
     auth.add_argument("--user", help="ERP 岗位账号，默认读取 ERP_CLI_USER")
     auth.add_argument("--demo", action="store_true", help="使用本机演示账号")
     sub = parser.add_subparsers(dest="command", required=True)
+    from feishu_sheet_import import add_arguments
+    add_arguments(sub)
     sub.add_parser("bot", help="启动飞书机器人，使用独立只读账号和飞书授权")
     sub.add_parser("bot-check", help="检查只读账号及飞书机器人配置，输出分项 JSON 结果")
     sub.add_parser("health", help="检查 ERP 健康状态")
@@ -177,8 +182,8 @@ def main(argv=None):
                 return check_main()
             from feishu_bot import main as bot_main
             return bot_main([])
-        if args.command == "import" and (args.user is not None or args.demo):
-            parser.error("import 使用 ERP_IMPORT_TOKEN 认证")
+        if args.command in ("import","sheet-import") and (args.user is not None or args.demo):
+            parser.error("机器导入使用 ERP_IMPORT_TOKEN 认证")
         result = run(args)
         print(json.dumps(result, ensure_ascii=False))
         return 0

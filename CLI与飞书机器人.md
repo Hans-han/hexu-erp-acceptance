@@ -41,3 +41,15 @@ python3 erp_cli.py --demo product-get --sku SAMPLE-01
 ## 数据使用范围
 
 当前权限面向同一公司的员工。真实账务上线前，应按来源单号核对一个完整已结算团和一个广告账期，覆盖退款、冲正、币值单位及期末余额；同时在目标主机完成峰值读写和异机恢复。建议把验收时允许的延迟、数据丢失窗口和恢复时限与实际测量值放在同一张表内。
+
+## 飞书电子表格作为数据源
+
+`sheet-import` 由操作员指定一张普通电子表格、一个工作表和一个明确的矩形区域。飞书账号必须能读取这张表。表格中的客户和账号归属由业务人员确认；ERP 的金额列按整数分填写，日期及长编号使用文本。账单示例分成账户（accounts）、日消耗（spend）、钱包余额（wallets）三个区域，每个区域含自身表头。
+
+```sh
+python3 erp_cli.py sheet-import --spreadsheet-token "$SHEET_TOKEN" --sheet-id "$SHEET_ID" --range A1:D2 --kind spend
+```
+
+默认预览。先核对业务类型、数据行数和批次摘要，确认后用同一命令追加 `--apply --expect-digest "$PREVIEW_DIGEST"`。提交时需在操作员环境设置 ERP_URL 与受限 ERP_IMPORT_TOKEN。先登记 accounts，再登记 spend 与 wallets。在网站「消耗与余额」选择相应日期，核对当日、月累计、钱包余额与快照日期。完全相同的批次重投会返回重复回执。
+
+此流程用于指定范围的单次导入。来源若是飞书多维表格（Bitable），要另行核实表类型、字段和授权，再接入记录接口。签名群日报和员工私聊查询各自独立运行。
