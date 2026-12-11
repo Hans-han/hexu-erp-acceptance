@@ -1973,7 +1973,16 @@
             "session": []
           }
         ],
-        "parameters": []
+        "parameters": [
+          {
+            "name": "sku",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "post": {
         "summary": "/api/trade/stock",
@@ -3827,6 +3836,69 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/products/edit": {
+      "post": {
+        "summary": "按版本修改商品资料，保留 SKU 和修改记录",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "商品资料已更新，请重读并核对修改"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "sku",
+                  "name",
+                  "brand",
+                  "expected_revision"
+                ],
+                "properties": {
+                  "sku": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "brand": {
+                    "type": "string"
+                  },
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/products/notes": {

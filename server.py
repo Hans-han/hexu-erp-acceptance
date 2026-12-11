@@ -481,6 +481,8 @@ def application(environ, start_response):
     except Exception as e:
         if isinstance(e, ResponseError):
             status, msg = e.status, e.message
+        elif isinstance(e, products.EditConflict):
+            status, msg = 409, str(e)
         elif isinstance(e, ValueError):
             status, msg = 400, str(e) or "提交的内容无效"
         elif isinstance(e, LookupError):

@@ -47,6 +47,32 @@ class ProductTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call('/drafts', {'sku':'OAT-001','title':'不可引用','source_id':source['id']})
 
+    def test_catalog_edit_preserves_snapshots_and_rejects_stale_revision(self):
+        sku = 'TEA-001'
+        before = self.call('/detail', query={'sku':sku})
+        self.assertEqual(before['product']['revision'], 0)
+        self.assertEqual(before['changes'], [])
+        self.call('/drafts', {'sku':sku, 'title':'初稿'})
+        payload = {'sku':sku, 'expected_revision':0, 'name':'新茶', 'brand':'甲品牌', '_actor':'甲'}
+        result = self.call('/edit',payload)
+        self.assertEqual(result,{'sku':sku,'revision':1})
+        self.assertEqual(self.call('/edit',payload),result)
+        for attempted in (dict(payload,name='并发旧值'), dict(payload,_actor='乙')):
+            with self.assertRaises(products.EditConflict):
+                self.call('/edit',attempted)
+        with self.assertRaises(ValueError):
+            self.call('/edit',dict(payload,expected_revision=1,stock=99))
+        self.call('/drafts', {'sku':sku, 'title':'新版'})
+        detail = self.call('/detail', query={'sku':sku})
+        self.assertEqual([(d['snapshot']['product'],d['snapshot']['brand']) for d in detail['drafts']],
+                         [('新茶','甲品牌'),(before['product']['name'],'')])
+        self.assertEqual(len(detail['changes']),1)
+        change = detail['changes'][0]
+        self.assertEqual((change['actor'],change['old_name'],change['new_name'],change['old_brand'],change['new_brand']),
+                         ('甲',before['product']['name'],'新茶','','甲品牌'))
+        self.assertEqual(self.call('/list',query={'q':'甲品牌'})['rows'][0]['sku'],sku)
+        self.assertEqual(self.call('/edit',dict(payload,brand='',expected_revision=1))['revision'],2)
+
     def test_preserve_pptx_extract_text_and_picture(self):
         xml = '<a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:t>茉莉茶</a:t></a:r></a:p>'
         original = deck(xml, image=True)

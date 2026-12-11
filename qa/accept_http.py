@@ -171,7 +171,7 @@ def run_cases(http, password, token, day, mcp_token):
         active=get("/api/openapi.json")
         packaged=json.loads((ROOT/"openapi.json").read_text())
         return [active==packaged,len(active["paths"]),sum(len(ops) for ops in active["paths"].values())]
-    case("H07","运行时接口契约与发行包一致",[True,76,91],docs)
+    case("H07","运行时接口契约与发行包一致",[True,77,92],docs)
     sku="ACCEPT-T"
     get("/api/trade/groups",dict(code="M-G",name="导入验收",client="机器客户",brand="机器品牌",starts_on=day,ends_on=day,
         items=[dict(sku=sku,name="测试品",warehouse="代发仓",kind="代发",cost_cents=1500,supply_cents=2500)]))
@@ -216,6 +216,15 @@ def run_cases(http, password, token, day, mcp_token):
         detail=get("/api/products/detail?sku=ACCEPT-T")
         return [detail["sources"][0]["content"],get("/api/products/list?q=packing-note-29")["rows"][0]["sku"]]
     case("P01","保存 SKU 笔记后回读，并按笔记内容检索",["packing-note-29","ACCEPT-T"],product)
+    def edit_product():
+        path = "/api/products/detail?sku=ACCEPT-T"
+        revision = get(path)["product"]["revision"]
+        change = dict(sku="ACCEPT-T", name="改名验收商品", brand="更新品牌", expected_revision=revision)
+        get("/api/products/edit", change)
+        get("/api/products/edit", dict(change, name="过期修改"), expected=409)
+        detail = get(path)
+        return [detail["product"]["name"], detail["product"]["revision"]-revision, len(detail["changes"])]
+    case("P02","商品改名后拒绝覆盖旧版本，保留一次修订",["改名验收商品",1,1],edit_product)
     def quotas():
         get("/api/trade/quotas",dict(group_code="M-G",sku=sku,capacity=5))
         q=get("/api/trade/quotas")["rows"][0]
