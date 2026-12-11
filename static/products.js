@@ -168,6 +168,13 @@ export async function renderProducts(page,ui) {
   }
   function formHtml(){
     if(mode==='new') return '<form class="prod-entry form-grid" data-form="new"><label>SKU<input name="sku" maxlength="100" required></label><label>商品名称<input name="name" maxlength="160" required></label><label>品牌<input name="brand" maxlength="100"></label><button class="btn primary">创建商品</button></form>';
+    if(mode==='edit'){
+      const p=detail.product;
+      return '<form class="prod-entry form-grid" data-form="edit"><label>SKU<input name="sku" readonly value="'+e(p.sku)+'"></label>'+
+        '<input type="hidden" name="expected_revision" value="'+p.revision+'"><label>商品名称<input name="name" required maxlength="160" value="'+e(p.name)+'"></label>'+
+        '<label>品牌<input name="brand" maxlength="100" value="'+e(p.brand)+'"></label><div class="actions"><button class="btn primary">保存档案</button>'+
+        '<button class="btn secondary" type="button" data-action="reload-product">重新载入档案</button></div></form>';
+    }
     if(mode==='web-save' && webPreview) {
       const previews=webPreview.images.map((img,i)=>'<label class="prod-web-thumb"><input type="checkbox" name="img_'+i+'" checked><img src="data:'+e(img.mime)+';base64,'+e(img.base64)+'" alt=""><span>'+e(img.title)+'</span></label>').join('');
       return '<form class="prod-entry prod-form" data-form="web-save"><a target="_blank" rel="noopener noreferrer" href="'+e(safeURL(webPreview.url))+'">查看提取来源</a>'+
@@ -189,6 +196,10 @@ export async function renderProducts(page,ui) {
   function paint(){
     draftRendered=false;
     const p=detail?.product;
+    const history=detail?.changes?.length ? '<details class="prod-entry"><summary>最近修改记录（'+detail.changes.length+'）</summary>'+
+      detail.changes.map(change=>'<article><strong>V'+change.revision+' · '+e(eventTime(change.changed_at))+' · '+e(change.actor)+'</strong>'+
+        (change.old_name!==change.new_name?'<p>商品名称：'+e(change.old_name)+' → '+e(change.new_name)+'</p>':'')+
+        (change.old_brand!==change.new_brand?'<p>品牌：'+e(change.old_brand||'（空）')+' → '+e(change.new_brand||'（空）')+'</p>':'')+'</article>').join('')+'</details>' : '';
     frame.innerHTML='<div class="prod-searchbar"><form data-form="search" class="toolbar"><label class="prod-find"><span>搜索商品与资料</span><input type="search" name="q" maxlength="150" placeholder="商品名、SKU 或笔记关键词" value="'+e(search)+'"></label><button class="btn secondary">查询</button></form>'+
       (canWrite?'<button class="btn primary" type="button" data-mode="new">＋ 新建商品</button>':'')+'</div>'+
       '<p class="prod-feedback" role="status" hidden></p>'+(mode==='new'?formHtml():'')+
@@ -196,10 +207,12 @@ export async function renderProducts(page,ui) {
       (products.length?products.map(item=>'<button type="button" class="prod-item '+(selected===item.sku?'is-active':'')+'" data-sku="'+e(item.sku)+'"><strong>'+e(item.name)+'</strong><small>'+e(item.sku)+' · '+item.resources+' 份资料</small></button>').join(''):'<p class="empty">没有匹配商品</p>')+
       (offset?'<button class="btn secondary" data-page="prev">上一页</button>':'')+
       (nextOffset!=null?'<button class="btn secondary" data-page="next">下一页</button>':'')+'</aside>'+
-      '<section class="panel prod-detail">'+(p?'<div class="prod-detail-head"><div><small>'+e(p.sku)+(p.brand?' / '+e(p.brand):'')+'</small><h2>'+e(p.name)+'</h2></div></div>'+
+      '<section class="panel prod-detail">'+(p?'<div class="prod-detail-head"><div><small>'+e(p.sku)+(p.brand?' / '+e(p.brand):'')+'</small><h2>'+e(p.name)+'</h2></div>'+
+      (canWrite?'<button class="btn secondary" type="button" data-mode="edit">编辑档案</button>':'')+'</div>'+
+      (mode==='edit'?formHtml():'')+history+
       '<div class="prod-tabs"><button class="'+(section==='sources'?'is-active':'')+'" type="button" data-tab="sources">资料与笔记</button><button class="'+(section==='poster'?'is-active':'')+'" type="button" data-tab="poster">海报工作区</button></div>'+
       (section==='sources'?(canWrite?'<div class="prod-tools actions"><button class="btn secondary" type="button" data-mode="note">写笔记</button><button class="btn secondary" type="button" data-mode="link">添加网页资料</button><button class="btn secondary" type="button" data-mode="file">上传品牌资料</button></div>':'')+
-        (mode==='new'?'':formHtml())+'<div class="prod-sources">'+sourceCards(detail.sources)+'</div>':
+        (mode==='new'||mode==='edit'?'':formHtml())+'<div class="prod-sources">'+sourceCards(detail.sources)+'</div>':
         editor()+(detail.drafts.length?'<h3>已保存的海报</h3><div class="prod-versions">'+detail.drafts.map(d=>'<article><div><strong>'+e(d.snapshot.title)+'</strong><small>V'+d.version+' · '+e(trimmedDate(d.created))+(d.approved_at?' · 已定稿':' · 草稿')+'</small></div>'+(canWrite && !d.approved_at?'<button class="btn secondary" type="button" data-approve="'+d.id+'">确认定稿</button>':'')+'<button class="btn secondary" type="button" data-restore="'+d.id+'">继续编辑</button><button class="btn secondary" type="button" data-saved="'+d.id+'">下载版本 PNG</button></article>').join('')+'</div>':'')):
       '<p class="empty">选择或新建一个商品以管理资料。</p>')+'</section></div>';
     if(section==='poster' && p) { editorInfo(); renderPreview().catch(err=>status(err.message)); }
@@ -262,6 +275,9 @@ export async function renderProducts(page,ui) {
         const draft=byId(detail.drafts,button.dataset.saved), canvas=document.createElement('canvas');
         await draw(canvas,draft.snapshot,ui);await downloadCanvas(canvas,selected+'-V'+draft.version);
       }
+      else if(button.dataset.action==='reload-product'){
+        await fresh(); status('已载入当前档案');
+      }
       else if(button.dataset.action==='excerpt'){
         const form=q('[data-form="poster"]'), source=byId(detail.sources,form.elements.source_id.value);
         const excerpt=(source?.content || '').split(/\r?\n/).map(s=>s.trim()).filter(s=>s && !/^第 \d+ 页$/.test(s)).join(' ');
@@ -293,6 +309,9 @@ export async function renderProducts(page,ui) {
         webPreview=null;sourceAddress='';
       } else if(type==='new'){
         await post('/list',data);selected=data.sku.trim();search=selected;offset=0;section='sources';
+      } else if(type==='edit'){
+        const result=await post('/edit',{...data,expected_revision:Number(data.expected_revision)});
+        selected=result.sku;search=selected;offset=0;
       } else if(type==='file'){
         const file=form.elements.file.files[0]; if(!file)throw new Error('请选择文件');
         const limit=/\.pptx?$/i.test(file.name)?16:4;

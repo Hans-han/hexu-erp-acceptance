@@ -136,7 +136,7 @@ def spec():
     adjustment["oneOf"]=[{"properties":{"kind":{"enum":["reverse"]}},"required":["use_ref"]},
                          {"properties":{"kind":{"enum":["refund"]}},"required":["amount"]}]
     for name,params in {"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
-        "trade/groups":[],"trade/stock":[],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
+        "trade/groups":[],"trade/stock":["sku"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
         "jobs/template":["kind"],"supplier/overview":["brand","as_of","view","q","state","offset","limit"],"products/list":["q","offset","limit"],
         "audit":["user","before"],"trade/claims":["history","offset"],"ads/deposits":["date"],"ads/advances":["date"]}.items():
@@ -159,7 +159,7 @@ def spec():
         "ads": {"get": "overview policy-list allocation-history",
                 "post": "accounts spend wallets limits allocations policies confirmations repayments"},
         "supplier": {"get": "template bill candidates order export", "post": "import link"},
-        "products": {"get": "asset detail", "post": "list notes links assets drafts web-preview web-save approve"},
+        "products": {"get": "asset detail", "post": "list edit notes links assets drafts web-preview web-save approve"},
         "jobs": {"get": "reports/{id}/history", "post": "reports/{id}/retry import schedule"},
     }
     for module, methods in catalog.items():
@@ -174,6 +174,13 @@ def spec():
                     op["requestBody"] = {"required": True, "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
                                          "content": {"application/json": {"schema": {"type": "object"}}}}
                 paths.setdefault(route, {})[method] = op
+    edit = paths["/api/products/edit"]["post"]
+    edit["summary"] = "按版本修改商品资料，保留 SKU 和修改记录"
+    edit["requestBody"]["content"]["application/json"]["schema"] = {
+        "type": "object", "required": ["sku", "name", "brand", "expected_revision"],
+        "properties": {"sku": {"type":"string"}, "name": {"type":"string"},
+                       "brand": {"type":"string"}, "expected_revision":{"type":"integer","minimum":0}}}
+    edit["responses"]["409"] = {"description":"商品资料已更新，请重读并核对修改"}
     for name, method in (("dashboard", "get"), ("session", "get"), ("logout", "post"), ("openapi.json", "get")):
         op = operation(name)
         if name in ("dashboard", "logout"):

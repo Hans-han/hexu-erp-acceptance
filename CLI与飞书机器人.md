@@ -1,0 +1,43 @@
+# ERP 命令行与飞书机器人
+
+## 从上传到网页修订
+
+命令行安装在 ERP 源码目录，要求 Python 3.9 或以上。远程站点使用 HTTPS，本机演示可使用 HTTP。在一个终端运行 `python3 server.py --demo --port 8765`，另一个终端执行以下命令。
+
+```sh
+python3 erp_cli.py health
+python3 erp_cli.py --demo product-add --sku SAMPLE-01 --name 冷萃茶样品 --brand 山茶
+python3 erp_cli.py --demo product-get --sku SAMPLE-01
+```
+
+打开同一实例，在「商品资料」中找到 SAMPLE-01，点「编辑档案」，修改商品名称或品牌后保存。再运行最后一条命令，可在 `product.revision` 看到新版本，在 `changes` 看到修改人及前后值。网页保留原 SKU 和已生成的海报快照。商品资料的品牌字段与开团的结算品牌分别管理。
+
+正式站点通过 `ERP_URL` 指定。查询或商品建档使用 `--user` 或 `ERP_CLI_USER` 选择已有岗位账号并交互输入密码；自动化可从密钥管理器注入 `ERP_CLI_PASSWORD`。权限与网页登录一致。
+
+| 命令 | 用途 |
+|---|---|
+| `python3 erp_cli.py --user ops orders --query GR-001 --limit 50` | 查询订单，后续页沿用条件，把返回的 next_offset 传给 --offset |
+| `python3 erp_cli.py --user ops stock --sku SAMPLE-01` | 按 SKU 查看各仓及货主的实存、占用和可用 |
+| `python3 erp_cli.py import batch.json` | 上传业务批次，读取环境变量 ERP_IMPORT_TOKEN，可用短横线从标准输入读 JSON |
+| `python3 erp_cli.py bot` | 在配置好的机器人主机上持续监听飞书私聊 |
+
+批次使用 `{"kind":"orders","rows":[...]}` 结构。服务端须在 ERP_IMPORT_KINDS 中开放该类型，字段对应 [OpenAPI](openapi.json)。金额单位为整数分，订单和银行流水使用稳定的来源编号。上传失败可根据退出码及标准错误处理；成功会在标准输出返回 JSON 回执。商品建档与修订使用自己的岗位权限，批量导入走按类型授权的机器接口。
+
+## 在飞书私聊查询
+
+1. 在公司飞书应用启用机器人，为机器人配置长连接订阅 `im.message.receive_v1`，授予接收用户发给机器人的单聊消息、以应用身份回复消息的权限。按公司的应用发布流程使权限生效。机器人主机需能访问 ERP 和飞书，安装并配置官方 `lark-cli` 的应用身份。实现已用 1.0.98 的命令和事件结构核验。
+2. 在 ERP 给机器人建立独立的 `viewer` 账号。为机器人进程注入下列环境变量，启动 `python3 erp_cli.py bot`。机器人进程可部署在单独主机上，不需要挂载 ERP 业务数据库。
+3. 将允许访问公司内部数据的同事在**该飞书应用**下的 open_id 加入白名单。让其中一人在机器人单聊中发送 `帮助`、`库存 TEA-001`、`订单 DX-11002` 或 `商品 SAMPLE-01`，示例编号需替换为该 ERP 库内存在的值。回复订单行的 SKU、状态、数量，或仓库的实存/占用/可用，或商品名称、品牌和修订号。
+
+| 环境变量 | 设置 |
+|---|---|
+| ERP_URL | ERP 站点根地址 |
+| ERP_FEISHU_ERP_USER、ERP_FEISHU_ERP_PASSWORD | 独立只读账号及其密码 |
+| ERP_FEISHU_ALLOWED_OPEN_IDS | 逗号分隔的授权员工 open_id |
+| ERP_FEISHU_STATE | 可选。用于重启后识别已处理消息的 SQLite 文件，默认位于 ~/.local/state/hexu-erp/feishu-receipts.sqlite3 |
+
+群消息与未授权用户的消息会被跳过。机器人按原消息去重。回复未确认会用同一个幂等键再试一次；如仍未收到，用户可发送一条新查询。离线期间的事件补送需在目标飞书租户实际验收。定时群日报使用独立的 [Webhook 通道](NOTIFICATIONS.md)。
+
+## 数据使用范围
+
+当前权限面向同一公司的员工。真实账务上线前，应按来源单号核对一个完整已结算团和一个广告账期，覆盖退款、冲正、币值单位及期末余额；同时在目标主机完成峰值读写和异机恢复。建议把验收时允许的延迟、数据丢失窗口和恢复时限与实际测量值放在同一张表内。

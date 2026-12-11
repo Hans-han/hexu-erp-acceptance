@@ -24,6 +24,10 @@ MAX_TEXT = 24000
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS product_library (
         sku TEXT PRIMARY KEY, name TEXT NOT NULL, brand TEXT NOT NULL, updated TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS product_edits (
+        sku TEXT NOT NULL REFERENCES product_library(sku), revision INTEGER NOT NULL,
+        old_name TEXT NOT NULL, new_name TEXT NOT NULL, old_brand TEXT NOT NULL, new_brand TEXT NOT NULL,
+        actor TEXT NOT NULL, changed_at TEXT NOT NULL, PRIMARY KEY(sku,revision))""",
     """CREATE TABLE IF NOT EXISTS product_sources (
         id INTEGER PRIMARY KEY, sku TEXT NOT NULL REFERENCES product_library(sku),
         kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL DEFAULT '',
@@ -76,6 +80,35 @@ def require_product(db, sku):
     if not row:
         raise ValueError('请先建立该 SKU 的商品档案')
     return dict(row)
+
+
+class EditConflict(ValueError):
+    """A newer edit must be reviewed before changing the same product."""
+
+
+def edit_product(db, product, data):
+    if 'brand' not in data or set(data) - {'sku','name','brand','expected_revision','_actor'}:
+        raise ValueError('请仅提交商品名称、品牌、SKU 和原版本号')
+    name = field(data, 'name', 160, True)
+    brand = field(data, 'brand', 100)
+    actor = field(data, '_actor', 64, True)
+    expected = trade.integer(data.get('expected_revision'), '原版本号')
+    sku = product['sku']
+    last = db.execute('SELECT revision,actor FROM product_edits WHERE sku=? ORDER BY revision DESC LIMIT 1',
+                      (sku,)).fetchone()
+    revision = last['revision'] if last else 0
+    same = name == product['name'] and brand == product['brand']
+    if revision != expected:
+        if same and expected + 1 == revision and last['actor'] == actor:
+            return {'sku':sku,'revision':revision}
+        raise EditConflict('该档案已被修改，请重新载入档案后核对再保存')
+    if not same:
+        now = stamp()
+        revision += 1
+        db.execute('''INSERT INTO product_edits(sku,revision,old_name,new_name,old_brand,new_brand,actor,changed_at)
+                      VALUES(?,?,?,?,?,?,?,?)''', (sku,revision,product['name'],name,product['brand'],brand,actor,now))
+        db.execute('UPDATE product_library SET name=?,brand=?,updated=? WHERE sku=?',(name,brand,now,sku))
+    return {'sku':sku,'revision':revision}
 
 
 def add_source(db, sku, kind, title, content='', url='', mime='', blob=None):
@@ -411,19 +444,24 @@ def api(db, method, path, data, query, *, start_write=None):
         if not row:
             raise ValueError('文件不存在')
         return {'filename': row['title'], 'mime': row['mime'], 'base64': base64.b64encode(row['blob']).decode('ascii')}
-    if (method, path) not in {('GET', '/detail'), ('POST', '/notes'), ('POST', '/links'),
+    if (method, path) not in {('GET', '/detail'), ('POST', '/edit'), ('POST', '/notes'), ('POST', '/links'),
                               ('POST', '/assets'), ('POST', '/drafts'), ('POST','/web-preview'), ('POST','/web-save'), ('POST','/approve')}:
         raise ValueError('未知的商品资料操作')
     product = require_product(db, field(query if method == 'GET' else data, 'sku', 100, True))
     sku = product['sku']
+    if path == '/edit':
+        return edit_product(db, product, data)
     if method == 'GET':
+        changes = [dict(row) for row in db.execute('''SELECT revision,old_name,new_name,old_brand,new_brand,actor,changed_at
+                    FROM product_edits WHERE sku=? ORDER BY revision DESC LIMIT 20''',(sku,))]
+        product['revision'] = changes[0]['revision'] if changes else 0
         cols = ('s.id,s.kind,s.title,s.content,s.url,s.mime,s.created,COALESCE(length(s.blob),0) AS size,'
                 ' (SELECT i.page_id FROM product_web_images i WHERE i.image_id=s.id) AS page_id')
         rows = db.execute('SELECT ' + cols + ' FROM product_sources s WHERE sku=? ORDER BY id DESC', (sku,))
         drafts = db.execute('''SELECT d.id,d.version,d.snapshot,d.created,r.approved_at
             FROM product_drafts d LEFT JOIN product_draft_reviews r ON d.id=r.draft_id
             WHERE d.sku=? ORDER BY d.version DESC''', (sku,))
-        return {'product': product, 'sources': [dict(row) for row in rows],
+        return {'product': product, 'changes':changes, 'sources': [dict(row) for row in rows],
                 'drafts': [dict(row, snapshot=json.loads(row['snapshot'])) for row in drafts]}
     if path == '/approve':
         draft=entry_id(data.get('draft_id'))

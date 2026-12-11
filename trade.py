@@ -738,7 +738,7 @@ def api(db,method,path,data,query):
         if path=="/client-performance":
             return {"rows":client_performance(db)}
         if path=="/stock":
-            return {"rows":stocks(db)}
+            return {"rows":stocks(db, query.get("sku") or None)}
         if path=="/moves":
             return {"rows":rows(db,"SELECT * FROM tr_stock_moves ORDER BY id DESC")}
         if path=="/settlements":

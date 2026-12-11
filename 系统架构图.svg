@@ -1,0 +1,106 @@
+<svg aria-labelledby="title desc" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1000" width="1320" height="1000" role="img">
+  <title id="title">禾序 ERP 系统结构图</title>
+  <desc id="desc">网站、命令行、飞书私聊及 Workbench 经授权入口访问 ERP。单机 SQLite 保存业务数据。平台采集器、定时任务、日报通知与备份各有独立路径。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#647f83" />
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1320" height="1000" rx="0" fill="#f5f8f7" stroke="none" stroke-width="1.4" />
+  <rect x="0" y="0" width="1320" height="8" rx="0" fill="#217b72" stroke="none" stroke-width="1.4" />
+  <text x="48" y="66" fill="#173d44" font-size="39" font-weight="700" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">禾序 ERP 系统结构图</text>
+  <text x="49" y="101" fill="#49676d" font-size="19" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">单公司内部部署   /   用户入口、业务数据与外部交付</text>
+  <rect x="48" y="136" width="291" height="93" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
+  <text x="67" y="166" fill="#173d44" font-size="23" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">网站工作台</text>
+  <text x="67" y="194" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">运营、财务和管理员</text>
+  <text x="67" y="216" fill="#49676d" font-size="15" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">14 个业务页签</text>
+  <rect x="359" y="136" width="291" height="93" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
+  <text x="378" y="166" fill="#173d44" font-size="23" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">ERP CLI</text>
+  <text x="378" y="194" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">人员终端或自动化脚本</text>
+  <text x="378" y="216" fill="#49676d" font-size="15" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">erp_cli.py</text>
+  <rect x="670" y="136" width="291" height="93" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
+  <text x="689" y="166" fill="#173d44" font-size="23" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">飞书用户私聊</text>
+  <text x="689" y="194" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">内部授权用户</text>
+  <text x="689" y="216" fill="#49676d" font-size="15" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">仅接受白名单用户</text>
+  <rect x="981" y="136" width="291" height="93" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
+  <text x="1000" y="166" fill="#173d44" font-size="23" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">Workbench</text>
+  <text x="1000" y="194" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">工具调用客户端</text>
+  <text x="1000" y="216" fill="#49676d" font-size="15" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">MCP Streamable HTTP</text>
+  <path d="M 193 229 v 29" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="193,258 188,248 198,248" fill="#647f83" />
+  <path d="M 504 229 v 29" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="504,258 499,248 509,248" fill="#647f83" />
+  <path d="M 815 229 v 29" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="815,258 810,248 820,248" fill="#647f83" />
+  <path d="M 1126 229 v 29" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="1126,258 1121,248 1131,248" fill="#647f83" />
+  <rect x="48" y="260" width="291" height="93" rx="12" fill="#e9f3f1" stroke="#a7c9c4" stroke-width="1.4" />
+  <text x="67" y="290" fill="#126a64" font-size="21" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">网页会话</text>
+  <text x="67" y="318" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">登录身份与岗位校验</text>
+  <text x="67" y="340" fill="#49676d" font-size="16" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">写操作校验 CSRF</text>
+  <rect x="359" y="260" width="291" height="93" rx="12" fill="#e9f3f1" stroke="#a7c9c4" stroke-width="1.4" />
+  <text x="378" y="290" fill="#126a64" font-size="21" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">查询与机器导入</text>
+  <text x="378" y="318" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">查询使用账号会话</text>
+  <text x="378" y="340" fill="#49676d" font-size="16" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">批量导入使用专用令牌</text>
+  <rect x="670" y="260" width="291" height="93" rx="12" fill="#e9f3f1" stroke="#a7c9c4" stroke-width="1.4" />
+  <text x="689" y="290" fill="#126a64" font-size="21" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">交互机器人</text>
+  <text x="689" y="318" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">lark-cli 长连接收消息</text>
+  <text x="689" y="340" fill="#49676d" font-size="16" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">feishu_bot.py 以只读账号查询</text>
+  <rect x="981" y="260" width="291" height="93" rx="12" fill="#e9f3f1" stroke="#a7c9c4" stroke-width="1.4" />
+  <text x="1000" y="290" fill="#126a64" font-size="21" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">MCP 服务账号</text>
+  <text x="1000" y="318" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">绑定 ERP 岗位与令牌</text>
+  <text x="1000" y="340" fill="#49676d" font-size="16" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">写工具须另行启用</text>
+  <path d="M 193 353 v 36" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="193,389 188,379 198,379" fill="#647f83" />
+  <path d="M 504 353 v 36" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="504,389 499,379 509,379" fill="#647f83" />
+  <path d="M 815 353 v 36" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="815,389 810,379 820,379" fill="#647f83" />
+  <path d="M 1126 353 v 36" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="1126,389 1121,379 1131,379" fill="#647f83" />
+  <rect x="48" y="392" width="1224" height="66" rx="12" fill="#173e47" stroke="none" stroke-width="1.4" />
+  <text x="69" y="433" fill="white" font-size="26" font-weight="700" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">ERP 服务</text>
+  <text x="274" y="432" fill="#f1f7f7" font-size="20" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">/api/*  业务会话</text>
+  <text x="587" y="432" fill="#f1f7f7" font-size="20" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">/api/v1/import  机器导入</text>
+  <text x="1054" y="432" fill="#f1f7f7" font-size="20" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">/mcp  工具调用</text>
+  <path d="M 446 458 v 38" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="446,496 441,486 451,486" fill="#647f83" />
+  <rect x="48" y="498" width="794" height="137" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
+  <text x="70" y="536" fill="#173d44" font-size="25" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">业务处理</text>
+  <text x="70" y="572" fill="#173d44" font-size="19" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">分销、库存、认领与核销</text>
+  <text x="70" y="606" fill="#173d44" font-size="19" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">客户预存、退款与冲正</text>
+  <text x="421" y="572" fill="#173d44" font-size="19" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">广告消耗、钱包、垫款与返点</text>
+  <text x="421" y="606" fill="#173d44" font-size="19" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">品牌原单对账、商品与报表</text>
+  <rect x="932" y="498" width="340" height="137" rx="12" fill="#fff7e8" stroke="#dec6a5" stroke-width="1.4" />
+  <text x="954" y="536" fill="#986025" font-size="24" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">平台采集与文件</text>
+  <text x="954" y="571" fill="#173d44" font-size="18" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">吉客云、巨量与千川适配器</text>
+  <text x="954" y="605" fill="#173d44" font-size="18" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">标准化 CSV 投递目录</text>
+  <path d="M 1099 635 v 43" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="1099,678 1094,668 1104,668" fill="#647f83" />
+  <path d="M 932 553 H 883 V 734 H 846" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="846,734 856,729 856,739" fill="#647f83" />
+  <text x="961" y="662" fill="#49676d" font-size="15" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">文件入库</text>
+  <path d="M 448 635 v 44" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="448,679 443,669 453,669" fill="#647f83" />
+  <rect x="48" y="682" width="794" height="127" rx="12" fill="#e5f1ee" stroke="#97bdb7" stroke-width="1.4" />
+  <text x="70" y="724" fill="#126a64" font-size="26" font-weight="700" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">ERP 主数据库</text>
+  <text x="70" y="759" fill="#173d44" font-size="20" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">SQLite WAL  ·  单机持久卷</text>
+  <text x="70" y="788" fill="#49676d" font-size="18" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">订单与库存、财务流水、资料版本、报表、权限和审计</text>
+  <rect x="932" y="682" width="340" height="127" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
+  <text x="954" y="723" fill="#173d44" font-size="25" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">后台 worker</text>
+  <text x="954" y="757" fill="#173d44" font-size="18" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">导入文件、生成定时报表</text>
+  <text x="954" y="786" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">读取待发日报并记录回执</text>
+  <path d="M 932 786 H 846" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="846,786 856,781 856,791" fill="#647f83" />
+  <path d="M 448 809 v 44" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="448,853 443,843 453,843" fill="#647f83" />
+  <path d="M 1099 809 v 44" fill="none" stroke="#647f83" stroke-width="2" />
+  <polygon points="1099,853 1094,843 1104,843" fill="#647f83" />
+  <rect x="48" y="856" width="794" height="84" rx="12" fill="#fff" stroke="#b9ccce" stroke-width="1.4" />
+  <text x="70" y="888" fill="#173d44" font-size="22" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">在线备份与独立恢复</text>
+  <text x="70" y="918" fill="#49676d" font-size="18" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">dbtools.py 制作一致性快照，恢复到新路径并校验数据库。</text>
+  <rect x="932" y="856" width="340" height="84" rx="12" fill="#fff7e8" stroke="#dec6a5" stroke-width="1.4" />
+  <text x="954" y="888" fill="#986025" font-size="22" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">飞书内部群日报</text>
+  <text x="954" y="918" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">签名 webhook 发送与补发</text>
+  <text x="49" y="974" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">外部验收需另接真实租户、原始账单和目标飞书会话。页面与接口验收使用隔离测试库。</text>
+</svg>
