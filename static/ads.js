@@ -96,7 +96,7 @@ function formSpec(action, context, item, esc) {
   if (action === 'confirm') return { title:'登记实际返点',endpoint:'confirmations',fields:
     input('政策编号','policy_id',item.policy_id,esc,'text','readonly') +
     input('结算期间','period',item.period,esc,'text','readonly') +
-    input('核对日期','date',context.date,esc,'date','readonly') +
+    input('核对日期','date',context.date > item.period_end ? item.period_end : context.date,esc,'date','readonly') +
     moneyField('实结金额（元）','amount',item.actual == null ? '' : (item.actual/100).toFixed(2)),amounts:['amount'] };
   if (action === 'advance') return { title:'登记垫款',endpoint:'advances',fields:
     ref('垫款单号','ref') + pickClient + dateField('发生日','date',today) + dateField('约定回款日','due',today) +
@@ -184,7 +184,7 @@ function drawReport(result, ui) {
   const {esc} = ui;
   const cash = v => v == null ? '<span class="muted">待补</span>' : esc(ui.money(v));
   const customers = result.clients.map((c, idx) => [
-    esc(c.client),cash(c.spend),cash(c.month_spend),cash(c.average),cash(c.balance),
+    esc(c.client),cash(c.spend),cash(c.month_spend),cash(c.average)+(c.avg_days ? '（'+c.avg_days+' 天）' : ''),cash(c.balance)+(c.balance_date && !c.balance_fresh ? '<br>快照 '+esc(c.balance_date) : ''),
     c.days_left == null ? '—' : esc(String(c.days_left)),badge(c.status,esc),
     command('limits','设阈值',false,'data-row="'+idx+'"')]);
   const wallets = result.wallets.map((w,i) => {
@@ -196,7 +196,7 @@ function drawReport(result, ui) {
   });
   const accounts = result.accounts.map(a => [esc(a.account_id),esc(a.client),esc(a.product),esc(a.wallet_id),cash(a.spend)]);
   return stats([['当日消耗',cash(result.totals.spend)],['月累计消耗',cash(result.totals.month_spend)],['钱包可用余额',cash(result.totals.balance)]]) +
-    panel('客户消耗与预警','日均取近 7 个完整自然日，缺失数据标记为待补。',table(
+    panel('客户消耗与预警','日均取最近 7 天。开户不足 7 天按开户后天数计算，期间缺报则显示待补。',table(
       ['客户','当日消耗','本月累计','近 7 日日均','钱包余额','可投天数','状态','操作'],customers)) +
     panel('资金钱包','每个钱包计入合计一次。余额按所选截止日期前最后一次快照显示。',table(['钱包编号','关联客户','可用余额','分摊明细','快照时间（北京时间）'],wallets)) +
     panel('广告账户','',table(['账户编号','客户','投放产品','资金钱包','当日消耗'],accounts));
