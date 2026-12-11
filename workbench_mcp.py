@@ -6,6 +6,7 @@ import os
 import sqlite3
 
 import access
+import fulfillment
 import trade
 
 VERSION = "2025-06-18"
@@ -55,15 +56,13 @@ def execute(db, who, name, args):
         db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
                    (who["id"], "MCP " + name))
         return result
-    result = trade.api(db, method, "/" + endpoint, {}, args)
     if name == "get_stock":
-        return {"rows": [r for r in result["rows"] if r["sku"] == args["sku"]]}
+        return {"rows": trade.stocks(db, sku=args["sku"])}
+    if name == "list_pending_claims":
+        return fulfillment.pending_page(db, args.get("offset", 0))
+    result = trade.api(db, method, "/" + endpoint, {}, args)
     if name == "get_settlement":
         return {"rows": [r for r in result["rows"] if r["party"] == args["party"]]}
-    if name == "list_pending_claims":
-        offset = args.get("offset", 0)
-        rows = result["rows"]
-        return {"rows": rows[offset:offset+50], "next_offset": offset+50 if len(rows)>offset+50 else None}
     return result
 
 

@@ -149,6 +149,7 @@ def init(db):
         order_id INTEGER NOT NULL REFERENCES tr_orders(id), side TEXT NOT NULL,
         occurred_on TEXT NOT NULL, PRIMARY KEY(order_id,side)
     );
+    CREATE INDEX IF NOT EXISTS tr_items_stock_key ON tr_items(sku,warehouse,owner);
     CREATE INDEX IF NOT EXISTS tr_order_date ON tr_orders(ordered_on);
     CREATE TABLE IF NOT EXISTS tr_refunds(
         id INTEGER PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, order_id INTEGER NOT NULL REFERENCES tr_orders(id),
@@ -648,13 +649,18 @@ def client_performance(db):
     return sorted(clients.values(),key=lambda row:(-row["sales"],row["client"]))
 
 
-def stocks(db):
-    all_rows=rows(db,"""SELECT s.*,COALESCE((SELECT name FROM tr_items i WHERE i.sku=s.sku
-        AND i.warehouse=s.warehouse AND i.owner=s.owner LIMIT 1),s.sku) AS name,
+def stocks(db, sku=None):
+    # Bind the SKU in both places so a point read only aggregates that SKU's reservations.
+    reservation_filter = "AND sku=?" if sku is not None else ""
+    stock_filter = "WHERE s.sku=?" if sku is not None else ""
+    params = (sku, sku) if sku is not None else ()
+    all_rows=rows(db,f"""SELECT s.*,COALESCE((SELECT name FROM tr_items i WHERE i.sku=s.sku
+        AND i.warehouse=s.warehouse AND i.owner=s.owner ORDER BY i.rowid LIMIT 1),s.sku) AS name,
         CASE s.kind WHEN '自有' THEN COALESCE(r.reserved,0) ELSE 0 END AS reserved FROM tr_stock s
         LEFT JOIN (SELECT sku,warehouse,owner,SUM(qty) AS reserved FROM tr_orders WHERE rank=0
-        GROUP BY sku,warehouse,owner) r ON r.sku=s.sku AND r.warehouse=s.warehouse AND r.owner=s.owner
-        ORDER BY s.sku,s.warehouse,s.owner""")
+        {reservation_filter} GROUP BY sku,warehouse,owner) r
+        ON r.sku=s.sku AND r.warehouse=s.warehouse AND r.owner=s.owner
+        {stock_filter} ORDER BY s.sku,s.warehouse,s.owner""", params)
     for row in all_rows:
         row["available"]=None if row["on_hand"] is None else row["on_hand"]-row["reserved"]
     return all_rows
