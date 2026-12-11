@@ -16,7 +16,7 @@
   <text x="67" y="216" fill="#49676d" font-size="15" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">14 个业务页签</text>
   <rect x="359" y="136" width="291" height="93" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
   <text x="378" y="166" fill="#173d44" font-size="23" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">ERP CLI</text>
-  <text x="378" y="194" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">人员终端或自动化脚本</text>
+  <text x="378" y="194" fill="#49676d" font-size="17" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">人员终端、脚本与飞书表格</text>
   <text x="378" y="216" fill="#49676d" font-size="15" font-weight="400" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">erp_cli.py</text>
   <rect x="670" y="136" width="291" height="93" rx="12" fill="#ffffff" stroke="#b9ccce" stroke-width="1.4" />
   <text x="689" y="166" fill="#173d44" font-size="23" font-weight="650" font-family="Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">飞书用户私聊</text>
