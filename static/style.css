@@ -37,6 +37,10 @@ label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:560;
 .nav-search input:focus-visible{outline:0}
 .nav-search input::placeholder{color:#ccddd4}
 .nav-empty{padding:3px 10px 12px;color:#deebe3;font-size:12px}
+#module-nav{display:flex;align-items:center;gap:4px;padding:4px clamp(10px,2.55vw,44px);overflow-x:auto;background:var(--forest);color:white}
+#module-nav a{flex:none;padding:6px 13px;border-radius:4px;color:inherit;font-size:13px;text-decoration:none}
+#module-nav a:hover{background:#ffffff20}
+#module-nav a[aria-current]{background:#fff;color:var(--forest);font-weight:650}
 #workspace-tabs{
   position:relative;display:flex;align-items:stretch;gap:3px;max-width:100%;overflow-x:auto;
   padding:0 clamp(18px,2.55vw,44px);background:#fafcfb;border-bottom:1px solid var(--line);

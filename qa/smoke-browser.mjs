@@ -42,6 +42,16 @@ try {
     console.log('PASS '+key);
   }
 
+  await page.getByRole('tab',{name:'订单明细',exact:true}).click();
+  const search=page.getByRole('searchbox',{name:'搜索订单号、SKU、团号或客户'});
+  await search.fill('DX-41004');
+  await page.getByRole('tab',{name:'库存管理',exact:true}).click();
+  await page.getByRole('tabpanel',{name:'库存管理'}).getByText('库存明细',{exact:true}).waitFor();
+  await page.getByRole('tab',{name:'订单明细',exact:true}).click();
+  await search.waitFor();
+  assert.equal(await search.inputValue(),'DX-41004');
+  await page.getByRole('row').filter({hasText:'DX-41004'}).waitFor();
+
   await page.locator('nav [data-route="supplier"]').click();
   await page.locator('[data-results] [data-bill]').first().waitFor();
   const example = page.getByRole('button', {name:'YS-DEMO-002',exact:true});
