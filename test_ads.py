@@ -88,8 +88,18 @@ class AdvertisingTests(unittest.TestCase):
         self.add_account("B","乙","W2","2026-05-07")
         self.spend("B","2026-05-07",123)
         c=next(c for c in self.get("/report")["clients"] if c["client"]=="乙")
-        self.assertIsNone(c["average"])
+        self.assertEqual((c["average"], c["avg_days"]), (123, 1))
         self.assertEqual((c["month_spend"],c["missing_month_days"]),(123,0))
+
+    def test_short_history_and_stale_zero_balance_raise_warnings(self):
+        self.fill("A",500000,3)
+        self.post("/wallets",wallet_id="W1",date="2026-05-03",balance=150000)
+        row=self.get("/report","2026-05-03")["clients"][0]
+        self.assertEqual((row["avg_days"],row["average"],row["days_left"],row["status"]),
+                         (3,500000,0.3,"余额预警"))
+        self.post("/wallets",wallet_id="W1",date="2026-05-04",balance=0)
+        stale=self.get("/report","2026-05-05")["clients"][0]
+        self.assertEqual((stale["balance_fresh"],stale["average"],stale["status"]),(False,None,"余额预警"))
 
     def test_invalid_dates_amounts_ownership(self):
         for bad in ["2026-02-31","2026-2-3",None]:

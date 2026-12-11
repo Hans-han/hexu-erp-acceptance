@@ -101,7 +101,7 @@ def endpoint(environ):
         writing = method=="tools/call" and isinstance(call,str) and call in CATALOG and CATALOG[call][1]=="POST"
         db.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
         who = db.execute("""SELECT u.id,u.name,CASE WHEN u.role='editor' THEN COALESCE(j.job,u.role)
-            ELSE u.role END AS role FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE u.name=?""",
+            ELSE u.role END AS role FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE u.name=? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)""",
                          (username,)).fetchone()
         if not who:
             raise ResponseError(403, "MCP 的 ERP 账号不存在")

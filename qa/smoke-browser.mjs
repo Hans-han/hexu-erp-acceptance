@@ -9,7 +9,7 @@ const baseURL = new URL(process.env.ERP_QA_URL || 'http://127.0.0.1:8765').origi
 const initial = await fetch(baseURL + '/api/session').then(r => r.json());
 assert.equal(initial.demo, true, '本脚本需运行演示环境');
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(process.env.ERP_QA_CHROME ? {executablePath:process.env.ERP_QA_CHROME} : {});
 try {
   const ctx = await browser.newContext({baseURL, viewport:{width:1440,height:1000}});
   const page = await ctx.newPage();
@@ -31,6 +31,7 @@ try {
   for (const key of ['fulfillment','cashdesk','connections']) assert.ok(routes.includes(key));
   assert.equal(routes.length, 14);
 
+  console.log('PASS dashboard');
   for (const key of routes.filter(key => key !== 'dashboard')) {
     await page.locator('nav [data-route="' + key + '"]').click();
     await page.locator('nav [data-route="' + key + '"][aria-current="page"]').waitFor();
@@ -38,7 +39,18 @@ try {
     const text = (await page.locator('.module-root').innerText()).trim();
     assert.ok(text.length > 10, key + ' 页面没有业务内容');
     assert.equal(await page.locator('.module-root .error-state, .module-root .error-box, .module-root .error-panel').count(), 0, key);
+    console.log('PASS '+key);
   }
+
+  await page.getByRole('tab',{name:'订单明细',exact:true}).click();
+  const search=page.getByRole('searchbox',{name:'搜索订单号、SKU、团号或客户'});
+  await search.fill('DX-41004');
+  await page.getByRole('tab',{name:'库存管理',exact:true}).click();
+  await page.getByRole('tabpanel',{name:'库存管理'}).getByText('库存明细',{exact:true}).waitFor();
+  await page.getByRole('tab',{name:'订单明细',exact:true}).click();
+  await search.waitFor();
+  assert.equal(await search.inputValue(),'DX-41004');
+  await page.getByRole('row').filter({hasText:'DX-41004'}).waitFor();
 
   await page.locator('nav [data-route="supplier"]').click();
   await page.locator('[data-results] [data-bill]').first().waitFor();

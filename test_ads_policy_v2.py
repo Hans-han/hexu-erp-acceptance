@@ -71,7 +71,13 @@ class AdTermsTests(unittest.TestCase):
                          ("2026-03-30..2026-03-30", 999, 500, 50))
         self.assertEqual((by_id["CLIENT"]["raw_base"], by_id["CLIENT"]["estimated"]), (800, 80))
         self.assertEqual({(r["layer"],r["estimated"]) for r in rows["totals"]}, {("agency",50),("customer",80)})
-        self.assertEqual(len(self.get("/rebates", "2026-03-31")["rows"]), 1)
+        self.assertEqual(len(self.get("/rebates", "2026-03-31")["rows"]), 2)
+        def contracts(day):
+            return [r for r in self.get("/rebates",day)["rows"] if r["cycle"]=="contract"]
+        self.assertEqual(contracts("2026-06-01")[0]["estimated"], 50)
+        self.post("/confirmations", policy_id="PLATFORM", date=platform["period_end"], amount=49)
+        self.assertEqual(contracts("2026-05-29")[0]["difference"], -1)
+        self.assertEqual(contracts("2026-05-30"), [])
         with self.assertRaises(ValueError):
             self.policy("OTHER", layer="agency", account_ids=["B"])
         with self.assertRaises(ValueError):
@@ -139,7 +145,7 @@ class AdTermsTests(unittest.TestCase):
         rows = self.get("/report",day)
         self.assertEqual(rows["wallets"][0]["allocated"],{"乙":51,"甲":50})
         clients = {r["client"]:r for r in rows["clients"]}
-        self.assertEqual((clients["乙"]["status"],clients["甲"]["status"]),("余额预警","消耗待补"))
+        self.assertEqual((clients["乙"]["status"],clients["甲"]["status"]),("余额预警","暂无消耗"))
         self.assertEqual(sum(r["balance"] for r in clients.values()),rows["totals"]["balance"])
         amended = dict(config,shares={"甲":7000,"乙":3000},reference="补充确认")
         with self.assertRaises(ValueError): self.post("/allocations", **amended)

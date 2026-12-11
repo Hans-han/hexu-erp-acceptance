@@ -106,7 +106,8 @@ export async function renderTrade(page,ui) {
   const finances = page==='settlements';
   const tradePage = page==='orders';
   if (!(grouping||stockPage||finances||tradePage)) return;
-  let search='', side='ar';
+  const state=ui.tabState||{};
+  let search=state.search||'', side=state.side||'ar';
   let groups=[], orders=[], stock=[], ar=[], ap=[], refunds=[];
   const groupFilter=ui.params?.get('group')||ui.params?.get('group_code');
   if (grouping) groups=await getRows('/groups');
@@ -144,7 +145,7 @@ export async function renderTrade(page,ui) {
     paintList();
     let searchTimer;
     root.querySelector('[data-search]').oninput=e=>{
-      search=e.target.value;
+      state.search=search=e.target.value;
       clearTimeout(searchTimer);
       searchTimer=setTimeout(()=>{if(root.isConnected) paintList();},150);
     };
@@ -438,7 +439,7 @@ export async function renderTrade(page,ui) {
     if (key==='add-order') return newOrder();
     if (key==='order') return orderDetails(row);
     if (key==='party') return partyDetails(row);
-    if (key==='ar'||key==='ap') {side=key;search='';main();return;}
+    if (key==='ar'||key==='ap') {state.side=side=key;state.search=search='';main();return;}
     if (key==='stock') {
       modal('更新库存 · '+row.name,'<p class="tr-help">'+h(row.owner+' / '+row.warehouse)+'。'+
         (row.kind==='代发'?'登记品牌最新回传的可供量。':'登记本次实盘实物总数，待发占用将自动扣除。')+'</p><div class="form-grid">'+

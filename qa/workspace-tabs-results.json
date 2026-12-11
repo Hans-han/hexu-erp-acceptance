@@ -1,0 +1,938 @@
+{
+  "executed_at": "2026-12-11T17:54:07+08:00",
+  "transport": "tcp",
+  "database": "独立空库，正式模式",
+  "regression": 134,
+  "summary": {
+    "cases": 47,
+    "passed": 47,
+    "requests": 185,
+    "documented_operations_exercised": 91,
+    "documented_total": 91
+  },
+  "cases": [
+    {
+      "title": "健康检查",
+      "actual": "ok",
+      "expected": "ok",
+      "status": "PASS"
+    },
+    {
+      "title": "匿名访问内部仪表盘应被拒绝",
+      "actual": 401,
+      "expected": 401,
+      "status": "PASS"
+    },
+    {
+      "title": "登录并获取会话及写入校验字段",
+      "actual": [
+        true,
+        true,
+        true
+      ],
+      "expected": [
+        true,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "建立独立验收团",
+      "actual": "ACCEPT",
+      "expected": "ACCEPT",
+      "status": "PASS"
+    },
+    {
+      "title": "登记仓库实存 100 件，核对实存、占用、可用",
+      "actual": [
+        100,
+        0,
+        100
+      ],
+      "expected": [
+        100,
+        0,
+        100
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "待发订单预留全部 100 件",
+      "actual": [
+        100,
+        100,
+        0
+      ],
+      "expected": [
+        100,
+        100,
+        0
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "发货后实存、占用和可用均为零",
+      "actual": [
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        0,
+        0,
+        0
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "客户收款核销（分）",
+      "actual": [
+        20000,
+        20000,
+        0
+      ],
+      "expected": [
+        20000,
+        20000,
+        0
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "品牌付款核销（分）",
+      "actual": [
+        10000,
+        10000,
+        0
+      ],
+      "expected": [
+        10000,
+        10000,
+        0
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "缺少写入校验字段，库存仍为零",
+      "actual": [
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        0,
+        0,
+        0
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "按团导出并下载 Excel，核实单号",
+      "actual": [
+        "完成",
+        true,
+        true
+      ],
+      "expected": [
+        "完成",
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "运行时接口契约与发行包一致",
+      "actual": [
+        true,
+        76,
+        91
+      ],
+      "expected": [
+        true,
+        76,
+        91
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "accounts 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "spend 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "wallets 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "stock 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "orders 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "retail 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "refunds 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "payments 首次导入及重投去重",
+      "actual": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "expected": [
+        1,
+        false,
+        true,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "导入两件、退一件并收款后回读订单",
+      "actual": [
+        3950,
+        2500,
+        1000,
+        1500,
+        1
+      ],
+      "expected": [
+        3950,
+        2500,
+        1000,
+        1500,
+        1
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "批内第二条无效，第一条也不入账",
+      "actual": 0,
+      "expected": 0,
+      "status": "PASS"
+    },
+    {
+      "title": "广告账户日消耗、月累计、钱包与预警",
+      "actual": [
+        12000,
+        12000,
+        50000,
+        "余额预警"
+      ],
+      "expected": [
+        12000,
+        12000,
+        50000,
+        "余额预警"
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "70 元预存核销 40 元广告垫款，回读两本账（分）",
+      "actual": [
+        3000,
+        0
+      ],
+      "expected": [
+        3000,
+        0
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "保存 SKU 笔记后回读，并按笔记内容检索",
+      "actual": [
+        "packing-note-29",
+        "ACCEPT-T"
+      ],
+      "expected": [
+        "packing-note-29",
+        "ACCEPT-T"
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "代发团配额扣除已接件数，退货未实际补库存",
+      "actual": [
+        5,
+        3
+      ],
+      "expected": [
+        5,
+        3
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "重复保存同一分团账期任务只产生一个计划",
+      "actual": [
+        1,
+        7,
+        "09:15"
+      ],
+      "expected": [
+        1,
+        7,
+        "09:15"
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "机器接口配置可见，未联调的平台显示无运行记录",
+      "actual": [
+        true,
+        [
+          "accounts",
+          "orders",
+          "payments",
+          "refunds",
+          "retail",
+          "spend",
+          "stock",
+          "wallets"
+        ],
+        true
+      ],
+      "expected": [
+        true,
+        [
+          "accounts",
+          "orders",
+          "payments",
+          "refunds",
+          "retail",
+          "spend",
+          "stock",
+          "wallets"
+        ],
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "无效机器凭证被拒，原账户数不变",
+      "actual": 1,
+      "expected": 1,
+      "status": "PASS"
+    },
+    {
+      "title": "MCP 握手和初始化通知",
+      "actual": [
+        "hexu-erp",
+        "2025-06-18"
+      ],
+      "expected": [
+        "hexu-erp",
+        "2025-06-18"
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "运营账号可发现四个只读与两个管理工具",
+      "actual": 6,
+      "expected": 6,
+      "status": "PASS"
+    },
+    {
+      "title": "通过 MCP 查询已核销订单的收款金额（分）",
+      "actual": 20000,
+      "expected": 20000,
+      "status": "PASS"
+    },
+    {
+      "title": "通过 MCP 更改团配额，并从原 ERP 接口核实",
+      "actual": 6,
+      "expected": 6,
+      "status": "PASS"
+    },
+    {
+      "title": "只读岗位看不到写工具，直接调用也不能改变业务数据",
+      "actual": [
+        4,
+        true,
+        6
+      ],
+      "expected": [
+        4,
+        true,
+        6
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "关闭写入后运营岗位仅有读权限",
+      "actual": [
+        4,
+        true
+      ],
+      "expected": [
+        4,
+        true
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "机器导入凭证不能用于 MCP",
+      "actual": 401,
+      "expected": 401,
+      "status": "PASS"
+    },
+    {
+      "title": "通过 MCP 回读往来余额（分）",
+      "actual": 0,
+      "expected": 0,
+      "status": "PASS"
+    },
+    {
+      "title": "按 SKU 分别核对自仓和代发仓库存",
+      "actual": [
+        [
+          "代发仓",
+          50
+        ],
+        [
+          "测试仓",
+          0
+        ]
+      ],
+      "expected": [
+        [
+          "代发仓",
+          50
+        ],
+        [
+          "测试仓",
+          0
+        ]
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "待认领样本归团，重复提交后核对经办人",
+      "actual": [
+        [
+          "M-G"
+        ],
+        false,
+        true,
+        "wb-ops"
+      ],
+      "expected": [
+        [
+          "M-G"
+        ],
+        false,
+        true,
+        "wb-ops"
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "退出后会话失效",
+      "actual": false,
+      "expected": false,
+      "status": "PASS"
+    },
+    {
+      "title": "三种分配撤销、重复冲正、余额退款与超退回滚",
+      "actual": [
+        150,
+        0
+      ],
+      "expected": [
+        150,
+        0
+      ],
+      "status": "PASS"
+    },
+    {
+      "title": "离职停用、旧会话与 MCP、改密及按人查审计",
+      "actual": true,
+      "expected": true,
+      "status": "PASS"
+    },
+    {
+      "title": "报表导入、生成、历史版本、下载任务重试及人工核对后 worker 只补发一次",
+      "actual": "已送达",
+      "expected": "已送达",
+      "status": "PASS"
+    },
+    {
+      "title": "广告账户、钱包分配比例、政策、实结与预警",
+      "actual": 4000,
+      "expected": 4000,
+      "status": "PASS"
+    },
+    {
+      "title": "素材上传下载、网页预览和保存、海报审核",
+      "actual": true,
+      "expected": true,
+      "status": "PASS"
+    },
+    {
+      "title": "品牌原单导入、候选单、关联、来源与导出",
+      "actual": "AP01",
+      "expected": "AP01",
+      "status": "PASS"
+    },
+    {
+      "title": "团期、买赠、实付、退货、撤销误发、归团和各账簿",
+      "actual": 1,
+      "expected": 1,
+      "status": "PASS"
+    }
+  ],
+  "operations": {
+    "GET /api/dashboard": [
+      401,
+      200
+    ],
+    "POST /api/login": [
+      200,
+      200,
+      200,
+      200,
+      401,
+      401
+    ],
+    "POST /api/trade/groups": [
+      200,
+      200,
+      200
+    ],
+    "POST /api/trade/stock": [
+      200,
+      403
+    ],
+    "GET /api/trade/stock": [
+      200,
+      200,
+      200,
+      200
+    ],
+    "POST /api/trade/orders": [
+      200,
+      200,
+      200
+    ],
+    "POST /api/trade/status": [
+      200
+    ],
+    "POST /api/trade/payments": [
+      200,
+      200
+    ],
+    "GET /api/trade/settlements": [
+      200,
+      200
+    ],
+    "POST /api/jobs/generate": [
+      200,
+      200
+    ],
+    "GET /api/jobs/reports/{id}/download": [
+      200
+    ],
+    "GET /api/openapi.json": [
+      200
+    ],
+    "POST /api/v1/import": [
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      400,
+      401
+    ],
+    "GET /api/trade/orders": [
+      200,
+      200,
+      200,
+      200,
+      200,
+      200
+    ],
+    "GET /api/ads/report": [
+      200
+    ],
+    "POST /api/ads/advances": [
+      200,
+      200
+    ],
+    "POST /api/ads/deposits": [
+      200,
+      200
+    ],
+    "POST /api/ads/deposit-applications": [
+      200,
+      200,
+      200,
+      200
+    ],
+    "GET /api/ads/deposits": [
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200
+    ],
+    "GET /api/ads/advances": [
+      200,
+      200
+    ],
+    "POST /api/products/list": [
+      200,
+      200
+    ],
+    "POST /api/products/notes": [
+      200
+    ],
+    "GET /api/products/detail": [
+      200,
+      200
+    ],
+    "GET /api/products/list": [
+      200
+    ],
+    "POST /api/trade/quotas": [
+      200
+    ],
+    "GET /api/trade/quotas": [
+      200,
+      200,
+      200
+    ],
+    "POST /api/jobs/group-schedules": [
+      200,
+      200
+    ],
+    "GET /api/jobs/group-schedules": [
+      200
+    ],
+    "GET /api/integrations": [
+      200,
+      200
+    ],
+    "GET /api/ads/accounts": [
+      200
+    ],
+    "GET /api/trade/claims": [
+      200,
+      200
+    ],
+    "POST /api/logout": [
+      200
+    ],
+    "GET /api/session": [
+      200,
+      200
+    ],
+    "POST /api/ads/deposit-adjustments": [
+      200,
+      200,
+      400,
+      200,
+      200,
+      400,
+      200,
+      200,
+      400,
+      200,
+      200,
+      400
+    ],
+    "POST /api/ads/repayments": [
+      200
+    ],
+    "POST /api/staff/credentials": [
+      200,
+      200
+    ],
+    "POST /api/staff": [
+      200
+    ],
+    "GET /api/audit": [
+      403,
+      200
+    ],
+    "POST /api/staff/status": [
+      200,
+      200,
+      200,
+      200
+    ],
+    "GET /api/staff": [
+      200
+    ],
+    "POST /api/jobs/schedule": [
+      200
+    ],
+    "GET /api/jobs/template": [
+      200
+    ],
+    "POST /api/jobs/import": [
+      200
+    ],
+    "GET /api/jobs/reports/{id}/history": [
+      200
+    ],
+    "POST /api/jobs/reports/{id}/retry": [
+      200
+    ],
+    "POST /api/notifications/resolve": [
+      200,
+      400
+    ],
+    "POST /api/ads/accounts": [
+      200
+    ],
+    "POST /api/ads/spend": [
+      200
+    ],
+    "POST /api/ads/wallets": [
+      200
+    ],
+    "POST /api/ads/limits": [
+      200
+    ],
+    "POST /api/ads/allocations": [
+      200
+    ],
+    "POST /api/ads/policies": [
+      200
+    ],
+    "POST /api/ads/confirmations": [
+      200
+    ],
+    "GET /api/ads/rebates": [
+      200
+    ],
+    "GET /api/ads/policy-list": [
+      200
+    ],
+    "GET /api/ads/overview": [
+      200
+    ],
+    "GET /api/ads/allocation-history": [
+      200
+    ],
+    "POST /api/products/assets": [
+      200
+    ],
+    "GET /api/products/asset": [
+      200
+    ],
+    "POST /api/products/links": [
+      200
+    ],
+    "POST /api/products/web-preview": [
+      200
+    ],
+    "POST /api/products/web-save": [
+      200
+    ],
+    "POST /api/products/drafts": [
+      200
+    ],
+    "POST /api/products/approve": [
+      200
+    ],
+    "GET /api/supplier/template": [
+      200
+    ],
+    "POST /api/supplier/import": [
+      200
+    ],
+    "GET /api/supplier/candidates": [
+      200
+    ],
+    "POST /api/supplier/link": [
+      200
+    ],
+    "GET /api/supplier/bill": [
+      200
+    ],
+    "GET /api/supplier/export": [
+      200
+    ],
+    "GET /api/supplier/overview": [
+      200
+    ],
+    "GET /api/supplier/order": [
+      200
+    ],
+    "POST /api/trade/items": [
+      200
+    ],
+    "POST /api/trade/window": [
+      200
+    ],
+    "POST /api/trade/rules": [
+      200
+    ],
+    "POST /api/trade/order-time": [
+      200
+    ],
+    "POST /api/trade/retail-price": [
+      200
+    ],
+    "GET /api/trade/order-mechanisms": [
+      200
+    ],
+    "POST /api/trade/gifts": [
+      200
+    ],
+    "POST /api/trade/refunds": [
+      200
+    ],
+    "POST /api/trade/dispatch-reversals": [
+      200
+    ],
+    "POST /api/trade/claims": [
+      200
+    ],
+    "GET /api/trade/groups": [
+      200
+    ],
+    "GET /api/trade/moves": [
+      200
+    ],
+    "GET /api/trade/payments": [
+      200
+    ],
+    "GET /api/trade/refunds": [
+      200
+    ],
+    "GET /api/trade/dispatch-reversals": [
+      200
+    ],
+    "GET /api/trade/client-performance": [
+      200
+    ],
+    "GET /api/trade/overview": [
+      200
+    ],
+    "GET /api/jobs/state": [
+      200
+    ],
+    "GET /api/trade/rules": [
+      200
+    ]
+  },
+  "chrome": [
+    "经营总览默认显示订单、库存、应收应付页签",
+    "输入 DX-41004 后切到库存页签，读取 COF-001 可用 445 件",
+    "切回订单页签，搜索词和 DX-41004 订单行保留"
+  ]
+}

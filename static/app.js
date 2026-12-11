@@ -41,6 +41,7 @@ let toastTimer;
 let routeFocus = false;
 // Only the active session owns these page addresses, which can include business IDs.
 let openPages = [];
+const lastSectionPage = new Map();
 let compactRows = true;
 let tableObserver;
 const num = new Intl.NumberFormat('zh-CN');
@@ -91,6 +92,7 @@ function drawError(root,error,retry){
 function login(note=''){
   revision++;
   openPages=[];
+  lastSectionPage.clear();
   tableObserver?.disconnect();
   app.classList.remove('nav-open');
   document.title='登录 · 禾序 ERP';
@@ -122,7 +124,7 @@ function shell(){
   const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
   app.setAttribute('aria-busy','false');
   restoreDensity();
-  app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><div id="workspace-tabs" aria-label="最近打开的页面"></div><main id="main" tabindex="-1"></main></div>';
+  app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
   watchTables(document.body);
   const search=app.querySelector('.nav-search input');
   function filterMenu(){
@@ -208,14 +210,24 @@ function updateDensity(){
 function renderPageTabs(page){
   const host=app.querySelector('#workspace-tabs');
   const address=location.hash || '#dashboard';
-  if(!openPages.length)openPages=[{page:'dashboard',address:'#dashboard'}];
+  if(!openPages.length)openPages=['dashboard','orders','inventory','settlements'].map(key=>({page:key,address:'#'+key,state:{}}));
+  const section=sections.find(([,items])=>items.some(([key])=>key===page))[0];
+  lastSectionPage.set(section,page);
+  const modules=app.querySelector('#module-nav');
+  modules.innerHTML=sections.map(([name,items])=>{
+    const target=lastSectionPage.get(name)||items[0][0];
+    const address=openPages.find(item=>item.page===target)?.address||'#'+target;
+    return '<a href="'+esc(address)+'"'+(name===section?' aria-current="true"':'')+'>'+esc(name)+'</a>';
+  }).join('');
   const current=openPages.find(item=>item.page===page);
-  if(current)current.address=address;
-  else openPages.push({page,address});
+  if(current){
+    if(current.address!==address)current.state={};
+    current.address=address;
+  }else openPages.push({page,address,state:{}});
   host.innerHTML=openPages.map(item=>{
     const active=item.page===page;
     const label=pageNames[item.page];
-    return '<div class="workspace-tab'+(active?' selected':'')+'"><a href="'+esc(item.address)+'"'
+    return '<div class="workspace-tab'+(active?' selected':'')+'"><a role="tab" id="tab-'+item.page+'" aria-controls="work-panel" aria-selected="'+active+'" tabindex="'+(active?0:-1)+'" href="'+esc(item.address)+'"'
       +(active?' aria-current="page"':'')+'>'+icon(item.page,14)+esc(label)+'</a>'
       +(item.page==='dashboard'?'':'<button type="button" data-close-page="'+esc(item.page)+'" aria-label="关闭'+esc(label)+'页面">'+icon('close',12)+'</button>')+'</div>';
   }).join('');
@@ -223,9 +235,20 @@ function renderPageTabs(page){
     const pos=openPages.findIndex(item=>item.page===button.dataset.closePage);
     if(pos<1)return;
     const active=openPages[pos].page===page;
-    openPages.splice(pos,1);
+    const [removed]=openPages.splice(pos,1);
+    for(const [name,key] of lastSectionPage)if(key===removed.page)lastSectionPage.delete(name);
     if(active)location.hash=openPages[Math.max(0,pos-1)].address;
     else renderPageTabs(page);
+  };
+  host.onkeydown=event=>{
+    if(!event.target.matches('[role=tab]'))return;
+    const tabs=[...host.querySelectorAll('[role=tab]')];
+    const index=tabs.indexOf(event.target);
+    const next={ArrowLeft:(index+tabs.length-1)%tabs.length,ArrowRight:(index+1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
+    if(next===undefined)return;
+    event.preventDefault();
+    tabs[next].focus();
+    // Manual activation lets a user scan labels before fetching a new page.
   };
   const tab=host.querySelector('.selected');
   if(tab){
@@ -255,9 +278,9 @@ async function display(){
   app.querySelector('#crumb-current').textContent=pageNames[page];
   app.querySelector('#crumb-section').textContent=sections.find(([,items])=>items.some(([key])=>key===page))[0];
   renderPageTabs(page);
-  main.innerHTML='<div class="page-heading"><div><h1>'+esc(pageNames[page])+'</h1>'+(page==='dashboard'?'<p class="heading-meta"></p>':'')+'</div>'+(page==='dashboard'?'<a class="btn utility-button" href="#jobs">'+icon('jobs',16)+' 数据与任务</a>':'')+'</div><div class="module-root"><div class="loading-row">正在读取数据…</div></div>';
+  main.innerHTML='<div class="page-heading"><div><h1>'+esc(pageNames[page])+'</h1>'+(page==='dashboard'?'<p class="heading-meta"></p>':'')+'</div>'+(page==='dashboard'?'<a class="btn utility-button" href="#jobs">'+icon('jobs',16)+' 数据与任务</a>':'')+'</div><div id="work-panel" role="tabpanel" aria-labelledby="tab-'+page+'" class="module-root"><div class="loading-row">正在读取数据…</div></div>';
   const root=main.querySelector('.module-root');
-  const ui={root,api,esc,money,toast,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
+  const ui={root,api,esc,money,toast,tabState:openPages.find(item=>item.page===page).state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
     if(page==='dashboard'){
