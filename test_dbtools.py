@@ -40,6 +40,50 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dbtools.restore(io.BytesIO(buf.getvalue()), restored)
 
+    def assert_schema_rejected(self, pattern):
+        output = io.BytesIO()
+        with self.assertRaisesRegex(ValueError, pattern):
+            dbtools.backup(self.live, output)
+        self.assertEqual(output.getvalue(), b"")
+        target = self.path / "incomplete.sqlite3"
+        with self.live.open("rb") as raw, self.assertRaisesRegex(ValueError, pattern):
+            dbtools.restore(raw, target)
+        self.assertFalse(target.exists())
+
+    def test_missing_business_table_rejected_before_publication(self):
+        with contextlib.closing(sqlite3.connect(self.live)) as db, db:
+            db.execute("DROP TABLE job_imports")
+        self.assert_schema_rejected("job_imports")
+
+    def test_missing_business_column_rejected_before_publication(self):
+        with contextlib.closing(sqlite3.connect(self.live)) as db, db:
+            db.execute("ALTER TABLE tr_stock_moves RENAME COLUMN ending TO incomplete")
+        self.assert_schema_rejected("tr_stock_moves.*ending")
+
+    def test_existing_deposit_views_require_the_adjustment_ledger(self):
+        with contextlib.closing(sqlite3.connect(self.live)) as db, db:
+            db.execute("DROP TABLE deposit_adjustments")
+        self.assert_schema_rejected("deposit_adjustments")
+
+    def test_invalid_business_foreign_key_rejected(self):
+        with contextlib.closing(sqlite3.connect(self.live)) as db, db:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("INSERT INTO tr_payments(voucher,order_id,amount) VALUES(?,?,?)", ("unknown",-1,1))
+        self.assert_schema_rejected("外键")
+
+    def test_backup_and_restore_before_product_revision_tables(self):
+        with contextlib.closing(sqlite3.connect(self.live)) as db, db:
+            db.execute("DROP TABLE product_edits")
+            original = db.execute("SELECT COUNT(*),SUM(qty) FROM tr_orders").fetchone()
+        output = io.BytesIO()
+        dbtools.backup(self.live, output)
+        target = self.path / "legacy.sqlite3"
+        output.seek(0)
+        dbtools.restore(output, target)
+        with contextlib.closing(sqlite3.connect(target)) as db:
+            self.assertEqual(original, db.execute("SELECT COUNT(*),SUM(qty) FROM tr_orders").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='product_edits'").fetchone())
+
     def test_corrupt_input_does_not_publish_output(self):
         output = self.path / "broken.sqlite3"
         with self.assertRaises((ValueError, sqlite3.DatabaseError)):

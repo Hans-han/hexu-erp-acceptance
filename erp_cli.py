@@ -153,6 +153,7 @@ def main(argv=None):
     auth.add_argument("--demo", action="store_true", help="使用本机演示账号")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("bot", help="启动飞书机器人，使用独立只读账号和飞书授权")
+    sub.add_parser("bot-check", help="检查只读账号及飞书机器人配置，输出分项 JSON 结果")
     sub.add_parser("health", help="检查 ERP 健康状态")
     orders = sub.add_parser("orders", help="按条件分页查询订单")
     for key, text in (("query", "关键词"), ("group", "团号"), ("order-no", "订单号"), ("sku", "商品编码")):
@@ -168,9 +169,12 @@ def main(argv=None):
     sub.add_parser("import", help="以机器接口令牌导入一个业务批次").add_argument("file", help="含 kind、rows 的 JSON 文件，- 表示标准输入")
     try:
         args = parser.parse_args(argv)
-        if args.command == "bot":
+        if args.command in ("bot", "bot-check"):
             if args.url is not None or args.user is not None or args.demo:
                 parser.error("bot 使用 ERP_URL 和 ERP_FEISHU_ERP_USER、ERP_FEISHU_ERP_PASSWORD 独立授权")
+            if args.command == "bot-check":
+                from lark_preflight import main as check_main
+                return check_main()
             from feishu_bot import main as bot_main
             return bot_main([])
         if args.command == "import" and (args.user is not None or args.demo):
