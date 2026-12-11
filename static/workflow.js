@@ -1,3 +1,4 @@
+import {columnClasses} from './table-columns.js';
 // Pilot workflows share the ERP's session, error handling and transaction endpoints.
 export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
   const {api,esc,root,role,money}=ui;
@@ -5,7 +6,7 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
   const finance=['admin','editor','finance'].includes(role);
   const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
   const panel=(name,html)=>'<section class="panel"><div class="panel-head"><h2>'+esc(name)+'</h2></div>'+html+'</section>';
-  const table=(headers,rows)=>rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v??'—')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p class="muted">暂无记录</p>';
+  const table=(headers,rows)=>{const classes=columnClasses(headers); return rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map((h,i)=>'<th'+classes[i]+'>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>'<td'+classes[i]+'>'+esc(v??'—')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p class="muted">暂无记录</p>';};
   const select=(key,label,options)=>'<label>'+esc(label)+'<select required name="'+key+'">'+options.map(([id,name])=>'<option value="'+esc(id)+'">'+esc(name)+'</option>').join('')+'</select></label>';
   const input=(key,label,type='text',value='',attrs='required')=>'<label>'+esc(label)+'<input name="'+key+'" type="'+type+'" value="'+esc(value)+'" '+attrs+'></label>';
   const form=(path,fields,title)=>'<form class="stack" data-path="'+path+'"><div class="form-grid">'+fields+'</div><div><button class="btn primary">'+esc(title)+'</button></div><span role="status" aria-live="polite"></span></form>';

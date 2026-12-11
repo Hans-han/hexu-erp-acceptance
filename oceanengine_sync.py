@@ -13,6 +13,7 @@ import os
 import re
 import sys
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -40,7 +41,7 @@ def fetch(agent, token, account_ids, day):
             raw = resp.read(4*1024*1024+1)
             if len(raw)>4*1024*1024:
                 raise ValueError("方舟响应过大")
-        return json.loads(raw)
+        return json.loads(raw, parse_float=Decimal)
     try:
         try:
             return read(request)
@@ -62,7 +63,24 @@ def bind_ids(config):
     return ids
 
 
-def collect(agent,token,ids,day,eligible_field,fetcher=fetch):
+def amount(value, unit):
+    if unit not in ("fen", "yuan") or isinstance(value, bool):
+        raise ValueError("请确认金额字段单位为元或分")
+    try:
+        num = Decimal(str(value))
+        if not num.is_finite() or not 0 <= num <= 10**13 or num.as_tuple().exponent < -16:
+            raise ValueError
+        cents = num * (100 if unit == "yuan" else 1)
+        if cents != cents.to_integral_value() or cents > 10**13:
+            raise ValueError
+        return int(cents)
+    except (ValueError, InvalidOperation):
+        raise ValueError("金额缺失、越界或无法精确换算为人民币分") from None
+
+
+def collect(agent,token,ids,day,eligible_field,fetcher=fetch,*,unit="fen",allow_zero_missing=False):
+    if unit not in ("fen","yuan") or type(allow_zero_missing) is not bool:
+        raise ValueError("请确认金额单位和缺数补零设置")
     if not re.fullmatch(r"[1-9][0-9]{0,18}",agent):
         raise ValueError("代理商 ID 无效")
     if not token or len(token)>5000 or any(ord(c)<32 or ord(c)>126 for c in token):
@@ -76,13 +94,15 @@ def collect(agent,token,ids,day,eligible_field,fetcher=fetch):
         # Query explicit account IDs in small groups so a single page covers all requested accounts.
         chunk = ids[offset:offset+100]
         result = fetcher(agent,token,chunk,day)
-        if not isinstance(result,dict) or result.get("code")!=0:
+        if not isinstance(result,dict) or type(result.get("code")) is not int or result["code"]!=0:
             code = result.get("code") if isinstance(result,dict) else None
             raise ValueError("方舟拒绝查询，返回码 %s。请检查令牌有效期和代理商报表权限" % code)
         body = result.get("data")
         records = body.get("data") if isinstance(body,dict) else None
         if not isinstance(records,list):
             raise ValueError("方舟数据结构与竞价报表不一致")
+        if body.get("has_more") or (body.get("page_info") or {}).get("total_page",1)>1:
+            raise ValueError("方舟返回了未读取的后续页，本批保留原值")
         received = set()
         for record in records:
             if not isinstance(record,dict):
@@ -90,13 +110,16 @@ def collect(agent,token,ids,day,eligible_field,fetcher=fetch):
             account_id = str(record.get("advertiser_id",""))
             if account_id not in chunk or account_id in received or str(record.get("agent_id",agent))!=agent:
                 raise ValueError("方舟返回了重复、未请求的账户，或代理商不匹配")
-            spend, eligible = record.get("stat_cost"), record.get(eligible_field)
-            if type(spend)!=int or type(eligible)!=int or not 0<=eligible<=spend:
+            spend = amount(record.get("stat_cost"),unit)
+            eligible = amount(record.get(eligible_field),unit)
+            if eligible>spend:
                 raise ValueError("账户 %s 消耗字段不完整或单位与整数分不匹配" % account_id)
             received.add(account_id)
             rows.append((account_id,day,spend,eligible))
-        if received!=set(chunk):
+        missing = set(chunk)-received
+        if missing and not allow_zero_missing:
             raise ValueError("方舟未返回以下账户，本批保留原值："+"、".join(sorted(set(chunk)-received)))
+        rows.extend((account_id,day,0,0) for account_id in missing)
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
     writer.writerow(jobs.FIELDS["spend"])
@@ -153,7 +176,8 @@ def main():
         if not set(ids)<=accounts:
             raise ValueError("请先在 ERP 登记全部投放账户、起始日期及其钱包归属")
         raw = collect(os.getenv("ERP_OCEAN_AGENT_ID",""),token,ids,config.day,
-                      os.getenv("ERP_OCEAN_ELIGIBLE_FIELD",""))
+                      os.getenv("ERP_OCEAN_ELIGIBLE_FIELD",""),unit=os.getenv("ERP_OCEAN_UNIT","fen"),
+                      allow_zero_missing=os.getenv("ERP_OCEAN_ZERO_MISSING")=="1")
         result = apply_snapshot(db,raw,config.day,config.apply)
         print(json.dumps(result,ensure_ascii=False))
 

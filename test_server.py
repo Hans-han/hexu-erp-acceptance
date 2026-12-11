@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import secrets
 import tempfile
 import unittest
 import zipfile
@@ -16,16 +17,25 @@ from wsgiref.util import setup_testing_defaults
 import server
 
 
+def set_demo_fixture_password():
+    password = secrets.token_urlsafe(24)
+    with contextlib.closing(server.connect()) as db, db:
+        db.execute("UPDATE erp_users SET password_hash=? WHERE name='demo'", (server.hash_password(password),))
+    return password
+
+
 class Browser:
     def __init__(self):
         self.sid = self.csrf = ""
 
-    def call(self, path, body=None, *, csrf=True, origin=None, bearer=None):
+    def call(self, path, body=None, *, csrf=True, origin=None, bearer=None, peer="127.0.0.1", forwarded=None, host="erp.example.test"):
         env = {}
         setup_testing_defaults(env)
         env["PATH_INFO"], _, env["QUERY_STRING"] = path.partition("?")
-        env["HTTP_HOST"] = "erp.example.test"
-        env["REMOTE_ADDR"] = "127.0.0.1"
+        env["HTTP_HOST"] = host
+        env["REMOTE_ADDR"] = peer
+        if forwarded:
+            env["HTTP_X_FORWARDED_FOR"] = forwarded
         if bearer is not None:
             env["HTTP_AUTHORIZATION"]="Bearer "+bearer
         if self.sid:
@@ -60,11 +70,19 @@ class ServerSuite(unittest.TestCase):
         self.addCleanup(env.stop)
         server.initialize()
         self.b = Browser()
+        self.demo_password = set_demo_fixture_password()
 
     def login(self):
-        self.assertEqual(self.b.call("/api/login", {"username":"demo","password":"DemoERP-2026!"})[0], 200)
+        self.assertEqual(self.b.call("/api/login", {"username":"demo","password":self.demo_password})[0], 200)
+
+    def test_demo_quick_login_is_confined_to_local_demo(self):
+        self.assertEqual(self.b.call("/api/login", {"demo":True},host="localhost")[1]["username"], "demo")
+        self.assertEqual(self.b.call("/api/login", {"demo":True,"username":"other"},host="localhost")[0],400)
+        for route in ({"host":"localhost","peer":"192.0.2.8"},{"host":"localhost","forwarded":"192.0.2.8"},{"host":"erp.example.test"}):
+            self.assertEqual(self.b.call("/api/login", {"demo":True}, **route)[0],400)
 
     def test_login_verification_leaves_writer_free_and_rechecks_password(self):
+        replacement = secrets.token_urlsafe(24)
         original_matches = server.matches
 
         def rotate_during_check(password, encoded):
@@ -72,15 +90,15 @@ class ServerSuite(unittest.TestCase):
             with contextlib.closing(server.connect()) as other, other:
                 other.execute("PRAGMA busy_timeout=0")
                 other.execute("UPDATE erp_users SET password_hash=? WHERE name='demo'",
-                              (server.hash_password("Replacement-Test-Only"),))
+                              (server.hash_password(replacement),))
             return valid
 
         with patch.object(server, "matches", side_effect=rotate_during_check):
-            status, _ = self.b.call("/api/login", {"username":"demo", "password":"DemoERP-2026!"})
+            status, _ = self.b.call("/api/login", {"username":"demo", "password":self.demo_password})
         self.assertEqual(status, 401)
         with contextlib.closing(server.connect()) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM erp_sessions").fetchone()[0], 0)
-        self.assertEqual(self.b.call("/api/login", {"username":"demo", "password":"Replacement-Test-Only"})[0], 200)
+        self.assertEqual(self.b.call("/api/login", {"username":"demo", "password":replacement})[0], 200)
 
     def test_session_access_controls(self):
         self.assertEqual(self.b.call("/api/dashboard")[0],401)
@@ -93,6 +111,33 @@ class ServerSuite(unittest.TestCase):
         self.assertEqual(self.b.call("/api/products", {"sku":"new"},origin="https://other.example.test")[0],403)
         self.assertEqual(self.b.call("/api/logout", {})[0],200)
         self.assertEqual(self.b.call("/api/dashboard")[0],401)
+
+    def test_proxy_identity_and_static_revalidation(self):
+        env={"REMOTE_ADDR":"127.0.0.1","HTTP_X_FORWARDED_FOR":"192.0.2.3, 192.0.2.9"}
+        with patch.dict(os.environ,{"ERP_TRUSTED_PROXY":"127.0.0.1"}):
+            self.assertEqual(server.login_peer(env),"192.0.2.9")
+            self.assertEqual(server.login_peer(dict(env,REMOTE_ADDR="192.0.2.5")),"192.0.2.5")
+            self.assertEqual(server.login_peer(dict(env,HTTP_X_FORWARDED_FOR="unknown")),"127.0.0.1")
+        static={"PATH_INFO":"/static/app.js","REQUEST_METHOD":"GET"}
+        status,body,_,headers=server.route(static)
+        self.assertEqual(status,200)
+        self.assertTrue(body)
+        tag=dict(headers)["ETag"]
+        self.assertEqual(server.route(dict(static,HTTP_IF_NONE_MATCH=tag))[:2],(304,b""))
+
+    def test_report_packing_allows_another_writer(self):
+        self.login()
+        original=server.jobs.xlsx
+        def pack(*args):
+            with contextlib.closing(server.connect()) as other, other:
+                other.execute("PRAGMA busy_timeout=0")
+                other.execute("BEGIN IMMEDIATE")
+            return original(*args)
+        body=dict(kind="orders",start="2026-01-01",end="2026-12-31",request_id="audit-lock-test")
+        with patch.object(server.jobs,"xlsx",side_effect=pack):
+            status,report=self.b.call("/api/jobs/generate",body)
+        self.assertEqual((status,report["state"]),(200,"完成"))
+        self.assertEqual(self.b.call("/api/jobs/generate",body)[1]["id"],report["id"])
 
     def test_viewer_and_static_route(self):
         with contextlib.closing(server.connect()) as db, db:
@@ -116,12 +161,14 @@ class ServerSuite(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 server.initialize()
             self.assertEqual(self.b.call("/healthz")[0],503)
+        production_password = secrets.token_urlsafe(24)
         with patch.dict(os.environ, {"ERP_DEMO":"0","ERP_DB":str(Path(self.root.name)/"production.sqlite3"),
-                                    "ERP_ADMIN_USER":"alice","ERP_ADMIN_PASSWORD":"sample-long-password"}):
+                                    "ERP_ADMIN_USER":"alice","ERP_ADMIN_PASSWORD":production_password}):
             server.initialize()
             self.assertFalse(self.b.call("/api/session")[1]["demo"])
-            self.assertEqual(self.b.call("/api/login", {"username":"demo","password":"DemoERP-2026!"})[0],401)
-            self.assertEqual(self.b.call("/api/login", {"username":"alice","password":"sample-long-password"})[0],200)
+            self.assertEqual(self.b.call("/api/login", {"demo": True},host="localhost")[0],400)
+            self.assertEqual(self.b.call("/api/login", {"username":"demo","password":self.demo_password})[0],401)
+            self.assertEqual(self.b.call("/api/login", {"username":"alice","password":production_password})[0],200)
             view = self.b.call("/api/dashboard")[1]
             self.assertEqual(view["trade"]["order_count"],0)
 

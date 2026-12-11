@@ -1,3 +1,4 @@
+import {columnClasses} from './table-columns.js';
 function saveFile(name, blob) {
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a'); a.href=url; a.download=name; a.click();
@@ -8,21 +9,30 @@ export async function renderSupplier(page,ui) {
   if(page!=='supplier') return;
   const {root,api,esc,money,toast}=ui;
   let brand=ui.params?.get('brand')||'', date=ui.params?.get('as_of')||'', tab='bills', state='', search='', data;
+  let offset=0, pending, timer;
   const canEdit=['admin','editor','finance'].includes(ui.role);
-  const get=(path,params={})=>{const qs=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==''&&v!=null));return api('/api/supplier/'+path+(qs.toString()?'?'+qs:''));};
+  const get=(path,params={},options={})=>{const qs=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==''&&v!=null));return api('/api/supplier/'+path+(qs.toString()?'?'+qs:''),options);};
   const post=(path,body)=>api('/api/supplier/'+path,{method:'POST',body});
   const cash=v=>'<span class="num">'+(v==null?'—':esc(money(v)))+'</span>';
   const val=v=>v==null||v===''?'—':esc(String(v));
   const btn=(act,label,extra='')=>'<button type="button" class="btn '+extra+'" data-act="'+esc(act)+'">'+esc(label)+'</button>';
   const ref=(type,id,text)=>'<button type="button" class="action-link" data-'+type+'="'+esc(String(id))+'">'+val(text)+'</button>';
   const badge=s=>'<span class="badge '+(['一致','有效','自动关联','人工关联'].includes(s)?'good':'warn')+'">'+val(s)+'</span>';
-  const table=(labels,rows)=>'<div class="table-wrap"><table><thead><tr>'+labels.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(rows.length?'':'<p class="muted">当前条件下没有记录</p>')+'</div>';
+  const table=(labels,rows)=>{const classes=columnClasses(labels); return '<div class="table-wrap"><table><thead><tr>'+labels.map((x,i)=>'<th'+classes[i]+'>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((x,i)=>'<td'+classes[i]+'>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(rows.length?'':'<p class="muted">当前条件下没有记录</p>')+'</div>';};
   const safe=fn=>async e=>{try{await fn(e);}catch(err){toast(err.message||'读取失败');}};
   const criteria=()=>({brand,as_of:date||undefined});
   async function reload() {
-    data=await get('overview',criteria());
-    if (!root.isConnected) return;
+    pending?.abort();
+    const req=new AbortController();
+    pending=req;
+    let page;
+    try {page=await get('overview',{...criteria(),view:tab,q:search,state,offset},{signal:req.signal});}
+    catch(err){if(err.name==='AbortError') return;throw err;}
+    if (!root.isConnected || req!==pending) return;
+    const focused=document.activeElement===root.querySelector('[data-search]');
+    data=page;
     draw();
+    if(focused) root.querySelector('[data-search]').focus();
   }
   function selectSource(button) {
     const row=button.closest('tr');
@@ -38,23 +48,25 @@ export async function renderSupplier(page,ui) {
   }
   function body() {
     const out=root.querySelector('[data-results]');
-    const term=search.trim().toLowerCase();
-    const matches=values=>!term||values.some(x=>String(x??'').toLowerCase().includes(term));
     let html;
     if(tab==='bills') {
-      const rows=data.bills.filter(b=>(!state||b.status===state)&&matches([b.brand,b.bill,b.kind]));
+      const rows=data.rows;
       html=table(['品牌原单号','品牌','原单口径','单据日期','版本','原单应付','原单未付','状态'],rows.map(b=>[ref('bill',b.id,b.bill),val(b.brand),val(b.kind),val(b.bill_on),val(b.revision),cash(b.amount),cash(b.unpaid),badge(b.status)]));
     }else if(tab==='orders') {
-      const rows=data.orders.filter(o=>(!state||o.state===state)&&matches([o.brand,o.order_no,o.sku,o.item_name,o.group_name]));
+      const rows=data.rows;
       html=table(['订单号 / 行','品牌','SKU','已关联原单行','原单应付','ERP应付','发生差额','ERP已付','核对结果'],rows.map(o=>[ref('order',o.id,o.order_no+' / '+o.line_no),val(o.brand),val(o.sku),val(o.source_lines),cash(o.source),cash(o.accrued),cash(o.delta),cash(o.paid),badge(o.state)]));
     }else if(tab==='unmatched') {
-      const rows=data.unmatched.filter(l=>matches([l.bill,l.order_no,l.order_source,l.sku,l.brand]));
+      const rows=data.rows;
       html=table(['原单号 / 行','品牌','来源销售订单','来源行号','SKU','原单行金额','关联'],rows.map(l=>[ref('bill',l.doc_id,l.bill+' / '+l.line_id),val(l.brand),val(l.order_no||l.order_source),val(l.order_line),val(l.sku),cash(l.amount),canEdit?linkButton(l):badge('待关联')]));
     }else {
-      const rows=data.summary.filter(b=>matches([b.brand]));
+      const rows=data.rows;
       html=table(['品牌','原单应付','ERP应付','发生差额','ERP已付','ERP未付','原单未付','平台余额','余额截至日','同日余额差额'],rows.map(b=>[val(b.brand),cash(b.source),cash(b.accrued),cash(b.difference),cash(b.paid),cash(b.outstanding),cash(b.unpaid),cash(b.balance),val(b.balance_date),cash(b.balance_difference)]));
     }
-    out.innerHTML=html;
+    out.innerHTML=html+(offset?btn('prev','上一页'):'')+(data.next_offset!=null?btn('next','下一页'):'');
+    for(const b of out.querySelectorAll('[data-act]')) b.onclick=safe(async()=>{
+      offset=b.dataset.act==='prev'?Math.max(0,offset-50):data.next_offset;
+      await reload();
+    });
     bind(out);
   }
   function linkButton(l) {
@@ -62,16 +74,16 @@ export async function renderSupplier(page,ui) {
   }
   function draw() {
     const sum=k=>data.summary.reduce((a,b)=>a+b[k],0);
-    const stats=[['原单应付发生额',cash(sum('source'))],['ERP 应付发生额',cash(sum('accrued'))],['发生差额',cash(sum('difference'))],['待关联原单行',val(data.unmatched.length)]];
+    const stats=[['原单应付发生额',cash(sum('source'))],['ERP 应付发生额',cash(sum('accrued'))],['发生差额',cash(sum('difference'))],['待关联原单行',val(data.unmatched_count)]];
     const tabs=[['bills','原始账单'],['orders','逐单核对'],['unmatched','待关联行'],['summary','品牌余额']];
     const states=tab==='bills'?['有效','作废']:tab==='orders'?['一致','有差额','缺原单','待确认应付']:[];
     root.innerHTML='<div class="module-root"><div class="stats-grid">'+stats.map(([s,n])=>'<div class="stat"><span class="muted">'+esc(s)+'</span><strong>'+n+'</strong></div>').join('')+'</div><section class="panel"><div class="panel-head"><h3>品牌原账对账</h3><div class="actions">'+(canEdit?btn('import','导入原账','primary'):'')+btn('export','导出对账表')+'</div></div><div class="toolbar"><label>品牌 <select data-brand><option value="">全部品牌</option>'+data.brands.map(b=>'<option '+(b===brand?'selected ':'')+'value="'+esc(b)+'">'+esc(b)+'</option>').join('')+'</select></label><label>截至 <input type="date" data-date value="'+esc(date||data.as_of)+'"></label></div><div class="tabs" role="group" aria-label="对账视图">'+tabs.map(([k,n])=>'<button class="btn '+(k===tab?'primary':'')+'" data-tab="'+k+'" aria-pressed="'+(k===tab)+'">'+esc(n)+'</button>').join('')+'</div><div class="toolbar"><input type="search" aria-label="搜索当前列表" placeholder="搜索单号、品牌或 SKU" data-search value="'+esc(search)+'">'+(states.length?'<select data-state aria-label="状态"><option value="">全部状态</option>'+states.map(s=>'<option '+(s===state?'selected':'')+'>'+s+'</option>').join('')+'</select>':'')+'</div><div data-results></div></section></div>';
-    root.querySelector('[data-brand]').onchange=safe(async e=>{brand=e.target.value;await reload();});
-    root.querySelector('[data-date]').onchange=safe(async e=>{date=e.target.value;await reload();});
-    root.querySelector('[data-search]').oninput=e=>{search=e.target.value;body();};
+    root.querySelector('[data-brand]').onchange=safe(async e=>{brand=e.target.value;offset=0;await reload();});
+    root.querySelector('[data-date]').onchange=safe(async e=>{date=e.target.value;offset=0;await reload();});
+    root.querySelector('[data-search]').oninput=e=>{search=e.target.value;offset=0;pending?.abort();clearTimeout(timer);timer=setTimeout(safe(reload),250);};
     const statesEl=root.querySelector('[data-state]');
-    if(statesEl) statesEl.onchange=e=>{state=e.target.value;body();};
-    root.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>{tab=el.dataset.tab;state='';search='';draw();});
+    if(statesEl) statesEl.onchange=safe(async e=>{state=e.target.value;offset=0;await reload();});
+    root.querySelectorAll('[data-tab]').forEach(el=>el.onclick=safe(async()=>{tab=el.dataset.tab;offset=0;state='';search='';await reload();}));
     root.querySelector('[data-act="export"]').onclick=safe(async()=>{const f=await get('export',criteria());saveFile(f.filename,new Blob([Uint8Array.from(atob(f.base64),c=>c.charCodeAt(0))],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));});
     const imp=root.querySelector('[data-act="import"]');if(imp) imp.onclick=importForm;
     body();

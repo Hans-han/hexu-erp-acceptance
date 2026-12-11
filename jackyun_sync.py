@@ -24,6 +24,10 @@ class SyncError(ValueError):
     """Message contains only operator-safe metadata; never an upstream payload."""
 
 
+class PageChanged(SyncError):
+    """The bounded source window needs to be read again from page zero."""
+
+
 def id_text(value):
     if isinstance(value, bool) or not isinstance(value, (str, int)) or not str(value).strip():
         raise SyncError('缺少稳定的源编号或映射值')
@@ -210,6 +214,15 @@ def collect(config, start, end, page_size, fetch):
     lower,upper=date_time(start),date_time(end)
     if upper<lower or not 1<=page_size<=500:
         raise SyncError('时间窗口或每页条数无效')
+    for attempt in range(3):
+        try:
+            return collect_pages(config,start,end,page_size,fetch,lower,upper)
+        except PageChanged:
+            if attempt == 2:
+                raise
+
+
+def collect_pages(config,start,end,page_size,fetch,lower,upper):
     page=0
     records=set()
     rows=[]
@@ -225,8 +238,10 @@ def collect(config, start, end, page_size, fetch):
             raise SyncError('上游返回业务错误，请核对方法权限、窗口与参数')
         count=whole(field(payload,keys['total']))
         orders=field(payload,keys['orders'])
-        if count>MAX_ORDERS or (expected is not None and count!=expected):
-            raise SyncError('来源分页总数超限或采集时发生变化，请缩短并重跑窗口')
+        if count>MAX_ORDERS:
+            raise SyncError('来源分页总数超限，请缩短窗口')
+        if expected is not None and count!=expected:
+            raise PageChanged('来源总数持续变化，请缩短窗口重跑')
         expected=count
         if not isinstance(orders,list) or len(orders)>page_size:
             raise SyncError('订单列表响应与分页契约不符')

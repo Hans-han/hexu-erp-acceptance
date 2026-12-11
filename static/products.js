@@ -117,6 +117,7 @@ export async function renderProducts(page,ui) {
   const frame=document.createElement('div');
   frame.className='prod-module stack';root.replaceChildren(frame);
   let products=[], selected='', detail=null, groupRows=[], section='sources', mode='', viewDraft=null, search='', run=0;
+  let offset=0, nextOffset=null;
   let groupError=false, pending=false, draftRendered=false, webPreview=null, sourceAddress='';
   const canWrite=['admin','editor','operations'].includes(ui.role);
   const q = sel => frame.querySelector(sel);
@@ -129,9 +130,10 @@ export async function renderProducts(page,ui) {
   };
   const fresh = async (keep=true) => {
     const token=++run;
-    const listing=await get('/list',{q:search});
+    const listing=await get('/list',{q:search,offset});
     if(token!==run || !frame.isConnected) return;
     products=listing.rows;
+    nextOffset=listing.next_offset;
     if(!keep || !products.some(p=>p.sku===selected)) selected=products[0]?.sku || '';
     const newDetail=selected ? await get('/detail',{sku:selected}) : null;
     if(token!==run || !frame.isConnected) return;
@@ -191,7 +193,9 @@ export async function renderProducts(page,ui) {
       (canWrite?'<button class="btn primary" type="button" data-mode="new">＋ 新建商品</button>':'')+'</div>'+
       '<p class="prod-feedback" role="status" hidden></p>'+(mode==='new'?formHtml():'')+
       '<div class="prod-layout"><aside class="panel prod-list"><h3>商品档案 <small>'+products.length+'</small></h3>'+
-      (products.length?products.map(item=>'<button type="button" class="prod-item '+(selected===item.sku?'is-active':'')+'" data-sku="'+e(item.sku)+'"><strong>'+e(item.name)+'</strong><small>'+e(item.sku)+' · '+item.resources+' 份资料</small></button>').join(''):'<p class="empty">没有匹配商品</p>')+'</aside>'+
+      (products.length?products.map(item=>'<button type="button" class="prod-item '+(selected===item.sku?'is-active':'')+'" data-sku="'+e(item.sku)+'"><strong>'+e(item.name)+'</strong><small>'+e(item.sku)+' · '+item.resources+' 份资料</small></button>').join(''):'<p class="empty">没有匹配商品</p>')+
+      (offset?'<button class="btn secondary" data-page="prev">上一页</button>':'')+
+      (nextOffset!=null?'<button class="btn secondary" data-page="next">下一页</button>':'')+'</aside>'+
       '<section class="panel prod-detail">'+(p?'<div class="prod-detail-head"><div><small>'+e(p.sku)+(p.brand?' / '+e(p.brand):'')+'</small><h2>'+e(p.name)+'</h2></div></div>'+
       '<div class="prod-tabs"><button class="'+(section==='sources'?'is-active':'')+'" type="button" data-tab="sources">资料与笔记</button><button class="'+(section==='poster'?'is-active':'')+'" type="button" data-tab="poster">海报工作区</button></div>'+
       (section==='sources'?(canWrite?'<div class="prod-tools actions"><button class="btn secondary" type="button" data-mode="note">写笔记</button><button class="btn secondary" type="button" data-mode="link">添加网页资料</button><button class="btn secondary" type="button" data-mode="file">上传品牌资料</button></div>':'')+
@@ -242,7 +246,8 @@ export async function renderProducts(page,ui) {
     const button=ev.target.closest('button');
     if(!button || pending) return;
     try{
-      if(button.dataset.sku){ selected=button.dataset.sku;mode='';webPreview=null;sourceAddress='';viewDraft=null;await fresh(); }
+      if(button.dataset.page){offset=button.dataset.page==='next'?nextOffset:Math.max(0,offset-50);mode='';viewDraft=null;webPreview=null;await fresh(false);}
+      else if(button.dataset.sku){ selected=button.dataset.sku;mode='';webPreview=null;sourceAddress='';viewDraft=null;await fresh(); }
       else if(button.dataset.tab){ section=button.dataset.tab;mode=''; viewDraft=null;paint(); }
       else if(button.dataset.mode){
         sourceAddress=q('[data-form="web-read"] [name="url"]')?.value || sourceAddress;
@@ -276,7 +281,7 @@ export async function renderProducts(page,ui) {
     pending=true;const button=form.querySelector('button:not([type="button"])');
     if(button)button.disabled=true;
     try{
-      if(type==='search'){search=data.q.trim();mode='';viewDraft=null;await fresh(false);return;}
+      if(type==='search'){search=data.q.trim();offset=0;mode='';viewDraft=null;await fresh(false);return;}
       if(type==='web-read'){
         sourceAddress=data.url;status('正在读取公开网页…');
         webPreview=await post('/web-preview',{sku:selected,url:data.url,include_images:form.elements.include_images.checked});
@@ -287,7 +292,7 @@ export async function renderProducts(page,ui) {
         await post('/web-save',{sku:selected,title:data.title,content:data.content,url:webPreview.url,requested_url:webPreview.requested_url,images});
         webPreview=null;sourceAddress='';
       } else if(type==='new'){
-        await post('/list',data);selected=data.sku.trim();search='';section='sources';
+        await post('/list',data);selected=data.sku.trim();search=selected;offset=0;section='sources';
       } else if(type==='file'){
         const file=form.elements.file.files[0]; if(!file)throw new Error('请选择文件');
         const limit=/\.pptx?$/i.test(file.name)?16:4;

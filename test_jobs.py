@@ -333,6 +333,20 @@ class JobsTests(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM job_imports").fetchone()[0],3)
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM job_feed_failures").fetchone()[0],0)
 
+    def test_fangzhou_units_and_explicit_missing_zero(self):
+        def fetch(*args):
+            return {"code":0,"data":{"data":[{"advertiser_id":100,"stat_cost":"500.25","cash_cost":"12.34"}]}}
+        args=("9","token",["100","200"],"2026-02-01","cash_cost",fetch)
+        with self.assertRaises(ValueError):
+            oceanengine_sync.collect(*args,unit="yuan")
+        parsed=list(csv.DictReader(io.StringIO(oceanengine_sync.collect(*args,unit="yuan",allow_zero_missing=True))))
+        self.assertEqual([(r["spend"],r["eligible"]) for r in parsed],[("50025","1234"),("0","0")])
+        with self.assertRaises(ValueError):
+            oceanengine_sync.collect(*args,allow_zero_missing=True)
+        partial=lambda *a: {"code":0,"data":{"data":[],"has_more":True}}
+        with self.assertRaises(ValueError):
+            oceanengine_sync.collect(*args[:-1],partial,allow_zero_missing=True)
+
     def test_native_connector_explicit_account_scope_and_metric(self):
         def fetch(agent,token,ids,day):
             return {"code":0,"data":{"data":[{"agent_id":9,"advertiser_id":100,"stat_cost":230,"cash_cost":190}]}}

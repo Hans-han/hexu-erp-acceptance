@@ -39,6 +39,7 @@ services:
     <<: *app
     environment:
       <<: *environment
+      ERP_TRUSTED_PROXY: proxy
       ERP_IMPORT_TOKEN: ${ERP_IMPORT_TOKEN:-}
       ERP_MCP_TOKEN: ${ERP_MCP_TOKEN:-}
       ERP_MCP_USER: ${ERP_MCP_USER:-}

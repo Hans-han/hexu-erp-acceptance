@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import jobs
 import server
-from test_server import Browser
+from test_server import Browser, set_demo_fixture_password
 
 
 class PilotWorkflowTests(unittest.TestCase):
@@ -24,7 +24,8 @@ class PilotWorkflowTests(unittest.TestCase):
         self.addCleanup(env.stop)
         server.initialize()
         self.b=Browser()
-        self.assertEqual(self.b.call("/api/login",{"username":"demo","password":"DemoERP-2026!"})[0],200)
+        self.demo_password=set_demo_fixture_password()
+        self.assertEqual(self.b.call("/api/login",{"username":"demo","password":self.demo_password})[0],200)
         self.day=jobs.now().date().isoformat()
 
     def post(self,path,data):
@@ -228,11 +229,11 @@ class PilotWorkflowTests(unittest.TestCase):
             db.execute("INSERT INTO erp_users(name,password_hash,role) SELECT 'clerk',password_hash,'editor' FROM erp_users WHERE name='demo'")
         self.post("staff",dict(username="clerk",role="operations"))
         clerk=Browser()
-        self.assertEqual(clerk.call("/api/login",dict(username="clerk",password="DemoERP-2026!"))[1]["role"],"operations")
+        self.assertEqual(clerk.call("/api/login",dict(username="clerk",password=self.demo_password))[1]["role"],"operations")
         for path,body in [("trade/payments",{}),("jobs/import",{"kind":"payments"}),("ads/deposits",{}),("staff",{})]:
             self.assertEqual(clerk.call("/api/"+path,body)[0],403)
         self.assertEqual(clerk.call("/api/trade/claims")[0],200)
         self.post("staff",dict(username="clerk",role="finance"))
         self.assertEqual(clerk.call("/api/trade/claims")[0],401)
-        self.assertEqual(clerk.call("/api/login",dict(username="clerk",password="DemoERP-2026!"))[1]["role"],"finance")
+        self.assertEqual(clerk.call("/api/login",dict(username="clerk",password=self.demo_password))[1]["role"],"finance")
         self.assertEqual(clerk.call("/api/trade/quotas",{})[0],403)

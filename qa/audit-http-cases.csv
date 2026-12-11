@@ -1,0 +1,48 @@
+﻿编号,用例,来源,结果,预期,实际,HTTP请求数
+H01,健康检查,本项目接口契约,PASS,"""ok""","""ok""",1
+H02,匿名访问内部仪表盘应被拒绝,本项目接口契约,PASS,401,401,1
+H03,登录并获取会话及写入校验字段,本项目接口契约,PASS,"[true, true, true]","[true, true, true]",1
+H04,建立独立验收团,本项目接口契约,PASS,"""ACCEPT""","""ACCEPT""",1
+O01,登记仓库实存 100 件，核对实存、占用、可用,https://github.com/odoo/odoo/blob/089ea3e3188ca030945a33043bb1f94867ff88dd/addons/stock/tests/test_move.py#L80-L114,PASS,"[100, 0, 100]","[100, 0, 100]",2
+O02,待发订单预留全部 100 件,https://github.com/odoo/odoo/blob/089ea3e3188ca030945a33043bb1f94867ff88dd/addons/stock/tests/test_move.py#L210-L256,PASS,"[100, 100, 0]","[100, 100, 0]",2
+O03,发货后实存、占用和可用均为零,https://github.com/odoo/odoo/blob/089ea3e3188ca030945a33043bb1f94867ff88dd/addons/stock/tests/test_move.py#L210-L256,PASS,"[0, 0, 0]","[0, 0, 0]",2
+E01,客户收款核销（分）,https://github.com/frappe/erpnext/blob/835041c951e2b8e33c6c8c7362a16b704d6232ec/erpnext/accounts/doctype/payment_entry/test_payment_entry.py#L846-L874,PASS,"[20000, 20000, 0]","[20000, 20000, 0]",2
+E02,品牌付款核销（分）,https://github.com/frappe/erpnext/blob/835041c951e2b8e33c6c8c7362a16b704d6232ec/erpnext/accounts/doctype/payment_entry/test_payment_entry.py#L819-L845,PASS,"[10000, 10000, 0]","[10000, 10000, 0]",2
+H05,缺少写入校验字段，库存仍为零,本项目接口契约,PASS,"[0, 0, 0]","[0, 0, 0]",2
+H06,按团导出并下载 Excel，核实单号,本项目接口契约,PASS,"[""完成"", true, true]","[""完成"", true, true]",2
+H07,运行时接口契约与发行包一致,本项目接口契约,PASS,"[true, 76, 91]","[true, 76, 91]",1
+M01,accounts 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+M02,spend 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+M03,wallets 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+M04,stock 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+M05,orders 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+M06,retail 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+M07,refunds 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+M08,payments 首次导入及重投去重,本项目接口契约,PASS,"[1, false, true, true]","[1, false, true, true]",2
+H08,导入两件、退一件并收款后回读订单,本项目接口契约,PASS,"[3950, 2500, 1000, 1500, 1]","[3950, 2500, 1000, 1500, 1]",1
+H09,批内第二条无效，第一条也不入账,本项目接口契约,PASS,0,0,2
+A01,广告账户日消耗、月累计、钱包与预警,本项目接口契约,PASS,"[12000, 12000, 50000, ""余额预警""]","[12000, 12000, 50000, ""余额预警""]",1
+A02,70 元预存核销 40 元广告垫款，回读两本账（分）,本项目接口契约,PASS,"[3000, 0]","[3000, 0]",5
+P01,保存 SKU 笔记后回读，并按笔记内容检索,本项目接口契约,PASS,"[""packing-note-29"", ""ACCEPT-T""]","[""packing-note-29"", ""ACCEPT-T""]",4
+T01,代发团配额扣除已接件数，退货未实际补库存,本项目接口契约,PASS,"[5, 3]","[5, 3]",2
+J01,重复保存同一分团账期任务只产生一个计划,本项目接口契约,PASS,"[1, 7, ""09:15""]","[1, 7, ""09:15""]",3
+I01,机器接口配置可见，未联调的平台显示无运行记录,本项目接口契约,PASS,"[true, [""accounts"", ""orders"", ""payments"", ""refunds"", ""retail"", ""spend"", ""stock"", ""wallets""], true]","[true, [""accounts"", ""orders"", ""payments"", ""refunds"", ""retail"", ""spend"", ""stock"", ""wallets""], true]",1
+I02,无效机器凭证被拒，原账户数不变,本项目接口契约,PASS,1,1,2
+W01,MCP 握手和初始化通知,本项目接口契约,PASS,"[""hexu-erp"", ""2025-06-18""]","[""hexu-erp"", ""2025-06-18""]",2
+W02,运营账号可发现四个只读与两个管理工具,本项目接口契约,PASS,6,6,1
+W03,通过 MCP 查询已核销订单的收款金额（分）,本项目接口契约,PASS,20000,20000,1
+W04,通过 MCP 更改团配额，并从原 ERP 接口核实,本项目接口契约,PASS,6,6,2
+W05,只读岗位看不到写工具，直接调用也不能改变业务数据,本项目接口契约,PASS,"[4, true, 6]","[4, true, 6]",3
+W06,关闭写入后运营岗位仅有读权限,本项目接口契约,PASS,"[4, true]","[4, true]",2
+W07,机器导入凭证不能用于 MCP,本项目接口契约,PASS,401,401,1
+W08,通过 MCP 回读往来余额（分）,本项目接口契约,PASS,0,0,1
+W09,按 SKU 分别核对自仓和代发仓库存,本项目接口契约,PASS,"[[""代发仓"", 50], [""测试仓"", 0]]","[[""代发仓"", 50], [""测试仓"", 0]]",1
+W10,待认领样本归团，重复提交后核对经办人,本项目接口契约,PASS,"[[""M-G""], false, true, ""wb-ops""]","[[""M-G""], false, true, ""wb-ops""]",4
+H10,退出后会话失效,本项目接口契约,PASS,false,false,2
+P01,三种分配撤销、重复冲正、余额退款与超退回滚,本项目接口契约,PASS,"[150, 0]","[150, 0]",29
+P02,离职停用、旧会话与 MCP、改密及按人查审计,本项目接口契约,PASS,true,true,16
+P03,报表导入、生成、历史版本、下载任务重试及人工核对后 worker 只补发一次,本项目接口契约,PASS,"""已送达""","""已送达""",9
+P04,广告账户、钱包分配比例、政策、实结与预警,本项目接口契约,PASS,4000,4000,11
+P05,素材上传下载、网页预览和保存、海报审核,本项目接口契约,PASS,true,true,9
+P06,品牌原单导入、候选单、关联、来源与导出,本项目接口契约,PASS,"""AP01""","""AP01""",8
+P07,团期、买赠、实付、退货、撤销误发、归团和各账簿,本项目接口契约,PASS,1,1,23

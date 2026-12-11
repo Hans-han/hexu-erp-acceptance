@@ -2,7 +2,7 @@
 import argparse
 import contextlib
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -15,7 +15,7 @@ from urllib.request import Request, build_opener
 import ads
 import jobs
 from wallet_sync import NoRedirect, field, numeric_id
-from oceanengine_sync import claim_spend_source
+from oceanengine_sync import amount, claim_spend_source
 
 ENDPOINTS = {
     "qianchuan_spend": "https://api.oceanengine.com/open_api/v1.0/qianchuan/report/advertiser/get/",
@@ -40,21 +40,6 @@ def fetch(endpoint, token, params):
     if len(body) > 4*1024*1024:
         raise ValueError("巨量响应超过尺寸限制")
     return json.loads(body, parse_float=Decimal)
-
-
-def amount(value, unit):
-    if unit not in ("fen", "yuan") or isinstance(value, bool):
-        raise ValueError("请确认金额字段单位为元或分")
-    try:
-        num = Decimal(str(value))
-        if not num.is_finite() or not 0 <= num <= 10**13 or num.as_tuple().exponent < -16:
-            raise ValueError
-        cents = num * (100 if unit == "yuan" else 1)
-        if cents != cents.to_integral_value() or cents > 10**13:
-            raise ValueError
-        return int(cents)
-    except (ValueError, InvalidOperation):
-        raise ValueError("金额缺失、越界或无法精确换算为人民币分") from None
 
 
 def collect(config, mode, token, day=None, fetcher=fetch, clock=jobs.now):

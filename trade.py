@@ -150,6 +150,7 @@ def init(db):
         occurred_on TEXT NOT NULL, PRIMARY KEY(order_id,side)
     );
     CREATE INDEX IF NOT EXISTS tr_items_stock_key ON tr_items(sku,warehouse,owner);
+    CREATE INDEX IF NOT EXISTS tr_orders_group_date ON tr_orders(group_code,ordered_on,id);
     CREATE INDEX IF NOT EXISTS tr_order_date ON tr_orders(ordered_on);
     CREATE TABLE IF NOT EXISTS tr_refunds(
         id INTEGER PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, order_id INTEGER NOT NULL REFERENCES tr_orders(id),
@@ -561,21 +562,37 @@ def enter_payment(db,data,internal=False):
     return {"duplicate":False,"amount":sum(records.values())}
 
 
-def list_orders(db,query):
-    filters=[]
-    args=[]
-    for field in ("group_code","client","brand","sku","order_no","status"):
+def list_orders(db, query, limit=None, offset=0):
+    filters = []
+    args = []
+    for field in ("group_code", "client", "brand", "sku", "order_no", "status"):
         if query.get(field):
-            filters.append(field+"=?")
+            table = "g" if field in ("client", "brand") else "o"
+            filters.append(f"{table}.{field}=?")
             args.append(query[field])
-    for key,expr in (("start","ordered_on>=?"),("end","ordered_on<=?")):
+    for key, expr in (("start","o.ordered_on>=?"),("end","o.ordered_on<=?")):
         if query.get(key):
             filters.append(expr)
             args.append(date_value(query[key],"查询日期"))
-    where=" WHERE "+" AND ".join(filters) if filters else ""
-    return rows(db,"""SELECT * FROM (SELECT o.*,(SELECT ref FROM tr_dispatch_errors e WHERE e.order_id=o.id) AS dispatch_reversal,p.ordered_at,p.role AS line_role,p.state AS mechanism_state,
-        r.version AS mechanism_version,r.summary AS mechanism_summary FROM tr_lines o
-        JOIN tr_promo_orders p ON p.order_id=o.id LEFT JOIN tr_rules r ON r.id=p.rule_id)"""+where+" ORDER BY ordered_on DESC,id DESC",args)
+    if query.get("q"):
+        search = text_field(query, "q", "搜索词")
+        columns = ("o.order_no", "o.sku", "o.group_code", "g.client", "g.brand")
+        filters.append("(" + " OR ".join(f"instr(lower({col}),lower(?))>0" for col in columns) + ")")
+        args.extend([search] * len(columns))
+    where = " WHERE " + " AND ".join(filters) if filters else ""
+    page = ""
+    if limit is not None:
+        page = " LIMIT ? OFFSET ?"
+        args.extend([limit,offset])
+    return rows(db, f"""WITH wanted(id) AS (
+            SELECT o.id FROM tr_orders o JOIN tr_groups g ON g.code=o.group_code
+            JOIN tr_promo_orders promo ON promo.order_id=o.id {where}
+            ORDER BY o.ordered_on DESC,o.id DESC {page})
+        SELECT line.*,e.ref AS dispatch_reversal,p.ordered_at,p.role AS line_role,
+            p.state AS mechanism_state,r.version AS mechanism_version,r.summary AS mechanism_summary
+        FROM ({SCOPED_LINES}) line JOIN tr_promo_orders p ON p.order_id=line.id
+        LEFT JOIN tr_rules r ON r.id=p.rule_id LEFT JOIN tr_dispatch_errors e ON e.order_id=line.id
+        ORDER BY line.ordered_on DESC,line.id DESC""", args)
 
 
 def group_summary(db):
@@ -712,7 +729,10 @@ def api(db,method,path,data,query):
         if path=="/overview":
             return overview(db)
         if path=="/orders":
-            return {"rows":list_orders(db,query)}
+            limit = integer(query.get("limit",50),"每页行数",1,200)
+            offset = integer(query.get("offset",0),"偏移量")
+            page = list_orders(db,query,limit+1,offset)
+            return {"rows":page[:limit],"next_offset":offset+limit if len(page)>limit else None}
         if path=="/groups":
             return {"rows":groups(db)}
         if path=="/client-performance":
@@ -724,8 +744,11 @@ def api(db,method,path,data,query):
         if path=="/settlements":
             return {"rows":settlement(db,query.get("side","ar"))}
         if path=="/refunds":
+            order_id = query.get("order_id")
+            where = " WHERE r.order_id=?" if order_id is not None else ""
+            args = [integer(order_id,"订单行号",1)] if where else []
             return {"rows":rows(db,"""SELECT r.*,o.order_no,o.line_no,o.sku FROM tr_refunds r JOIN tr_orders o
-                ON o.id=r.order_id ORDER BY r.occurred_on DESC,r.id DESC""")}
+                ON o.id=r.order_id""" + where + " ORDER BY r.occurred_on DESC,r.id DESC",args)}
         if path=="/payments":
             return {"rows":rows(db,"""SELECT v.ref,v.side,v.party,v.paid_on,p.amount,p.order_id,o.order_no,o.line_no
                 FROM tr_vouchers v JOIN tr_payments p ON v.ref=p.voucher JOIN tr_orders o ON o.id=p.order_id

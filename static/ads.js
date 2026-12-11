@@ -1,3 +1,4 @@
+import {columnClasses} from './table-columns.js';
 // Monetary inputs are parsed as decimal text before conversion to integer fen.
 const titles = { ads: '广告日报', rebates: '返点核算', advances: '垫款与回款' };
 
@@ -12,8 +13,9 @@ function shanghaiDate(offset = 0) {
 }
 
 function table(headers, rows, empty = '暂无记录') {
-  return '<div class="table-wrap"><table><thead><tr>' + headers.map(h => '<th>' + h + '</th>').join('') +
-    '</tr></thead><tbody>' + (rows.length ? rows.map(r => '<tr>' + r.map(v => '<td>' + v + '</td>').join('') + '</tr>').join('') :
+  const classes=columnClasses(headers);
+  return '<div class="table-wrap"><table><thead><tr>' + headers.map((h,i) => '<th'+classes[i]+'>' + h + '</th>').join('') +
+    '</tr></thead><tbody>' + (rows.length ? rows.map(r => '<tr>' + r.map((v,i) => '<td'+classes[i]+'>' + v + '</td>').join('') + '</tr>').join('') :
     '<tr><td class="empty" colspan="' + headers.length + '">' + empty + '</td></tr>') + '</tbody></table></div>';
 }
 
@@ -222,12 +224,13 @@ function drawRebates(result, ui) {
       terms,base,cash(r.estimated)+'<br><span class="muted">'+esc(r.decision)+'</span>',cash(r.actual),
       r.difference==null?'—':cash(r.difference),command('confirm','登记实结',false,'data-row="'+idx+'"')];
   });
-  const totals = result.totals.map(r=>[esc(r.client),layer(r.layer),esc(r.period),cash(r.estimated)]);
+  const totals = result.totals.map(r=>[esc(r.client),layer(r.layer),esc(r.period),cash(r.estimated),
+    cash(r.lower_bound_estimated)]);
   const versions = result.versions.map((v,i)=>[
     esc(v.name),esc(v.policy_id)+' · V'+v.version_no,esc(v.client),layer(v.layer),cycle[v.cycle],
     esc(v.start_date+' 至 '+v.effective_end),esc(v.previous_id||'—'),
     v.next_start?'—':command('version','建新版本',false,'data-row="'+i+'"')]);
-  return panel('各客户返点','按结算期间和返点方向分别汇总。',table(['客户','方向','结算期间','预估返点'],totals,'当期暂无政策'))+
+  return panel('各客户返点','按结算期间和返点方向分别汇总。',table(['客户','方向','结算期间','预估返点','据已报消耗可确认的下限'],totals,'当期暂无政策'))+
     panel('政策试算明细','金额来自所选日期及以前已报的消耗，缺报的期间显示待核。',table(
     ['政策版本','客户 / 方向','结算期间','计算规则','计提基数','计入金额','实际返点','期末差额','操作'],rows,'当期暂无生效政策'))+
     panel('政策版本','按生效日期保存条款和历史版本。',table(['名称','编号','客户','方向','周期','有效期','前版','操作'],versions));

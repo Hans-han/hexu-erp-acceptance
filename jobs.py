@@ -459,7 +459,7 @@ def report_data(db, kind, start, end, balance_cutoff=None, party=None):
     if kind in ("customer","brand"):
         return party_statement(db,kind,party,start,end)
     if kind == "orders":
-        records = trade.api(db,"GET","/orders",{},{"start": start,"end": end,"group_code":party})["rows"]
+        records = trade.list_orders(db,{"start": start,"end": end,"group_code":party})
         for row in records:
             row["open_ar_cents"]=row["ar_cents"]-row["received_cents"]
             row["line_role"]={"sale":"销售","gift":"赠品"}.get(row.get("line_role"),row.get("line_role"))
@@ -521,7 +521,7 @@ def revise_dirty(db, moment, limit=12):
     return revised
 
 
-def generate(db, kind, start, end, key=None, balance_cutoff=None, party=None):
+def generate(db, kind, start, end, key=None, balance_cutoff=None, party=None, *, start_write=None, retry_id=None):
     if kind not in ("orders","ads","customer","brand"):
         raise ValueError("未知报表")
     if parse_day(end) < parse_day(start):
@@ -538,26 +538,45 @@ def generate(db, kind, start, end, key=None, balance_cutoff=None, party=None):
     if kind == "ads":
         start = end
     stamp = now().isoformat(timespec="seconds")
-    existing = db.execute("SELECT id,state,start_day,end_day FROM job_reports WHERE key=?", (key,)).fetchone() if key else None
+    def existing_report():
+        if retry_id is not None:
+            return db.execute("SELECT id,state,start_day,end_day FROM job_reports WHERE id=?",(retry_id,)).fetchone()
+        if key:
+            return db.execute("SELECT id,state,start_day,end_day FROM job_reports WHERE key=?",(key,)).fetchone()
+    existing = existing_report()
     if existing and existing["state"] == "完成":
         return existing["id"]
     if existing:
-        report_id = existing["id"]
         start, end = existing["start_day"], existing["end_day"]
-        db.execute("UPDATE job_reports SET attempts=attempts+1,stamp=? WHERE id=?", (stamp,report_id))
+    issue = key[4:] if kind=="ads" and key and re.fullmatch(r"ads:\d{4}-\d{2}-\d{2}",key) else None
+    error = None
+    try:
+        blob,count = report_data(db,kind,start,end,balance_cutoff,party)
+        digest = content_hash(blob) if issue else None
+    except Exception as err:
+        error = str(err)[:300]
+    if start_write:
+        start_write()
+        existing = existing_report()
+        if existing and existing["state"] == "完成":
+            return existing["id"]
+    if existing:
+        report_id = existing["id"]
+        db.execute("UPDATE job_reports SET key=COALESCE(key,?),attempts=attempts+1,stamp=? WHERE id=?",
+                   (key,stamp,report_id))
     else:
         rec = db.execute("INSERT INTO job_reports(kind,start_day,end_day,key,state,stamp,party) VALUES(?,?,?,?,?,?,?)",
                          (kind,start,end,key,"生成中",stamp,party))
         report_id = rec.lastrowid
-    try:
-        blob,count = report_data(db,kind,start,end,balance_cutoff,party)
-    except Exception as err:
-        db.execute("UPDATE job_reports SET state='失败',reason=?,payload=NULL WHERE id=?",
-                   (str(err)[:300],report_id))
+    if error is not None:
+        db.execute("UPDATE job_reports SET state='失败',reason=?,payload=NULL WHERE id=?",(error,report_id))
     else:
-        issue = key[4:] if kind=="ads" and key and re.fullmatch(r"ads:\d{4}-\d{2}-\d{2}",key) else None
         db.execute("""UPDATE job_reports SET state='完成',reason='',count=?,payload=?,issue_day=?,content_hash=?
-            WHERE id=?""",(count,blob,issue,content_hash(blob) if issue else None,report_id))
+            WHERE id=?""",(count,blob,issue,digest,report_id))
+        if issue and start_write:
+            # Corrections committed during the read snapshot must reach the daily revision worker.
+            db.execute("INSERT OR IGNORE INTO job_report_dirty(report_id,reason) VALUES(?,?)",
+                       (report_id,"重试后核对日报"))
     return report_id
 
 
@@ -675,7 +694,7 @@ def state(db):
             "feed_configured":bool(os.getenv("ERP_FEED_DIR")),"today":now().date().isoformat()}
 
 
-def api(db, method, path, data, query):
+def api(db, method, path, data, query, *, start_write=None):
     if method == "GET":
         if path in ("/","/state",""):
             return state(db)
@@ -712,9 +731,8 @@ def api(db, method, path, data, query):
             if row["state"]=="完成":
                 return {"id":row["id"],"state":"完成","reason":""}
             key = row["key"] or "retry:%s" % row["id"]
-            db.execute("UPDATE job_reports SET key=? WHERE id=?", (key,row["id"]))
             cutoff = key[4:] if re.fullmatch(r"ads:\d{4}-\d{2}-\d{2}",key) else None
-            rid = generate(db,row["kind"],row["start_day"],row["end_day"],key,cutoff,row["party"])
+            rid = generate(db,row["kind"],row["start_day"],row["end_day"],key,cutoff,row["party"],start_write=start_write,retry_id=row["id"])
             state_row = db.execute("SELECT id,state,reason FROM job_reports WHERE id=?", (rid,)).fetchone()
             return dict(state_row)
         if path == "/import":
@@ -728,7 +746,7 @@ def api(db, method, path, data, query):
             if kind=="orders" and data.get("group_code"):
                 data=dict(data,party=data["group_code"])
             key = ("manual:%s:%s:%s:%s:%s" % (kind,data.get("party") or "",start,data.get("end"),key)) if key else None
-            rid = generate(db, kind, start, data.get("end"), key, party=data.get("party"))
+            rid = generate(db, kind, start, data.get("end"), key, party=data.get("party"),start_write=start_write)
             rec = db.execute("SELECT state,reason FROM job_reports WHERE id=?", (rid,)).fetchone()
             return {"id":rid,**dict(rec)}
         if path == "/group-schedules":

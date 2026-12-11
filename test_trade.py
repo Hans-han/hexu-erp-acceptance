@@ -26,6 +26,21 @@ class DistributionTest(unittest.TestCase):
     def get(self,path,**query):
         return trade.api(self.db,"GET",path,{},query)
 
+    def test_order_pages_filter_before_limit_and_export_every_line(self):
+        import jobs
+        for i in range(63):
+            self.post("/orders",dict(self.order,source_id=str(i),order_no=f"Ord-{i}"))
+        first=self.get("/orders")
+        second=self.get("/orders",offset=str(first["next_offset"]))
+        self.assertEqual((len(first["rows"]),len(second["rows"]),second["next_offset"]),(50,13,None))
+        ids=[r["id"] for r in first["rows"]+second["rows"]]
+        self.assertEqual(ids,sorted(set(ids),reverse=True))
+        matches=self.get("/orders",q="ord-1",limit=3)
+        self.assertEqual([r["order_no"] for r in matches["rows"]],["Ord-19","Ord-18","Ord-17"])
+        self.assertEqual(jobs.report_data(self.db,"orders","2026-11-01","2026-11-30")[1],63)
+        with self.assertRaises(ValueError):
+            self.get("/orders",limit=201)
+
     def test_maximum_allocation_uses_bounded_ledger_queries(self):
         allocations = []
         for i in range(1000):

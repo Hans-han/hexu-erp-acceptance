@@ -16,6 +16,7 @@ import zlib
 
 import product_ppt
 import product_web
+import trade
 
 MAX_IMAGE = 4 * 1024 * 1024
 MAX_FILE = 16 * 1024 * 1024
@@ -245,7 +246,7 @@ def image_type(blob):
     return mime
 
 
-def upload(db, data, sku):
+def upload(db, data, sku, start_write=None):
     title = field(data, 'filename', 160, True)
     deck_file=title.lower().endswith(('.pptx','.ppt'))
     limit=MAX_FILE if deck_file else MAX_IMAGE
@@ -256,14 +257,14 @@ def upload(db, data, sku):
         raise ValueError('文件内容编码无效') from exc
     if not raw or len(raw)>limit:
         raise ValueError('演示文稿上限为 16 MiB，独立图片上限为 4 MiB')
+    images = []
     if title.lower().endswith('.ppt'):
-        return add_source(db, sku, 'ppt', title, product_ppt.slides_text(raw),
-                          mime='application/vnd.ms-powerpoint', blob=raw)
-    if title.lower().endswith('.pptx'):
+        kind, mime, content = 'ppt', 'application/vnd.ms-powerpoint', product_ppt.slides_text(raw)
+    elif title.lower().endswith('.pptx'):
         mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-        result = add_source(db, sku, 'pptx', title, slides_text(raw), mime=mime, blob=raw)
+        kind, content = 'pptx', slides_text(raw)
         # Import a bounded selection of the original deck's images as optional poster assets.
-        count = total = 0
+        total = 0
         with zipfile.ZipFile(io.BytesIO(raw)) as deck:
             for info in deck.infolist():
                 match = re.fullmatch(r'ppt/media/([a-zA-Z0-9_.-]{1,80}\.(?:png|jpe?g))', info.filename, re.I)
@@ -274,14 +275,21 @@ def upload(db, data, sku):
                     image_mime = image_type(media)
                 except (ValueError, zipfile.BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError):
                     continue
-                add_source(db, sku, 'image', title[:72] + ' · ' + match[1], mime=image_mime, blob=media)
-                count += 1
+                images.append((title[:72] + ' · ' + match[1],image_mime,media))
                 total += info.file_size
-                if count == 8:
+                if len(images) == 8:
                     break
-        result['imported_images'] = count
-        return result
-    return add_source(db, sku, 'image', title, mime=image_type(raw), blob=raw)
+    else:
+        kind, mime, content = 'image', image_type(raw), ''
+    if start_write:
+        start_write()
+        require_product(db,sku)
+    result = add_source(db,sku,kind,title,content,mime=mime,blob=raw)
+    for label, image_mime, image in images:
+        add_source(db,sku,'image',label,mime=image_mime,blob=image)
+    if kind == 'pptx':
+        result['imported_images'] = len(images)
+    return result
 
 
 def save_web(db, sku, data):
@@ -376,16 +384,19 @@ def create_draft(db, data, product):
     return {'id': cur.lastrowid, 'version': version, 'snapshot': snapshot}
 
 
-def api(db, method, path, data, query):
+def api(db, method, path, data, query, *, start_write=None):
     path = path.rstrip('/') or '/'
     if method == 'GET' and path in {'/', '/list'}:
         term = field(query, 'q', 150)
+        offset = trade.integer(query.get("offset",0),"偏移量")
+        limit = trade.integer(query.get("limit",50),"每页行数",1,200)
         rows = db.execute("""SELECT p.*, (SELECT count(*) FROM product_sources s WHERE s.sku=p.sku) AS resources,
                 (SELECT count(*) FROM product_drafts d WHERE d.sku=p.sku) AS drafts
-                FROM product_library p WHERE instr(lower(p.sku || ' ' || p.name || ' ' || p.brand),lower(?))>0
+                FROM product_library p WHERE ?='' OR instr(lower(p.sku || ' ' || p.name || ' ' || p.brand),lower(?))>0
                 OR EXISTS (SELECT 1 FROM product_sources s WHERE s.sku=p.sku
-                AND instr(lower(s.title || ' ' || s.content),lower(?))>0) ORDER BY p.sku""", (term, term))
-        return {'rows': [dict(row) for row in rows]}
+                AND instr(lower(s.title || ' ' || s.content),lower(?))>0) ORDER BY p.sku LIMIT ? OFFSET ?""", (term,term,term,limit+1,offset))
+        page = [dict(row) for row in rows]
+        return {'rows':page[:limit], 'next_offset':offset+limit if len(page)>limit else None}
     if method == 'POST' and path in {'/', '/list'}:
         sku, name = field(data, 'sku', 100, True), field(data, 'name', 160, True)
         brand = field(data, 'brand', 100)
@@ -421,11 +432,13 @@ def api(db, method, path, data, query):
         db.execute('INSERT OR IGNORE INTO product_draft_reviews VALUES(?,?)',(draft,stamp()))
         return {'approved':True}
     if path == '/web-preview':
+        if start_write:
+            db.commit()  # Release the read snapshot before fetching remote content.
         return product_web.preview(field(data,'url',2048,True),data.get('include_images',True),image_type)
     if path == '/web-save':
         return save_web(db,sku,data)
     if path == '/assets':
-        return upload(db, data, sku)
+        return upload(db, data, sku, start_write)
     if path == '/drafts':
         return create_draft(db, data, product)
     title = field(data, 'title', 160, True)
