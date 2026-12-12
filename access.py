@@ -12,6 +12,8 @@ FINANCE = {
 
 
 def permits(role, path, data):
+    if path=="/api/center":
+        return role=="admin"
     if path=="/api/finance-control":
         return role in ("admin","finance")
     if path.startswith("/api/staff") or path=="/api/notifications/resolve":

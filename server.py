@@ -31,6 +31,7 @@ import party_registry
 import finance_control
 import workbench_mcp
 import integration_api
+import center
 import ads
 import jobs
 import products
@@ -164,6 +165,7 @@ def initialize():
                 db.execute("INSERT INTO erp_settings VALUES('demo_seeded','1')")
             elif demo_mode():
                 supplier.seed(db)  # An existing v1 demo already contains its sample orders.
+        center.init(db)
         audit_log.init(db)
         path.chmod(0o600)
 
@@ -457,6 +459,12 @@ def route(environ):
                 value=portal.read(db,who["id"],query)
             elif path=="/api/portal":
                 raise ResponseError(403,"请使用客户账号")
+            elif path=="/api/center" and method=="GET":
+                value=center.status(db,who["role"]=="admin",demo_mode())
+            elif path=="/api/center" and method=="POST":
+                if who["role"]!="admin" or demo_mode():
+                    raise ResponseError(403,"仅正式环境管理员可以管理连接")
+                value=center.submit(db,data,environ)
             elif path=="/api/trace" and method=="GET":
                 if who["role"]!="admin":
                     raise ResponseError(403,"仅管理员可读取操作日志")
@@ -585,6 +593,12 @@ def route(environ):
             db.commit()
             audit_log.event(db,environ,"ok",value)
         result = json_bytes(value)
+    retired=environ.pop('center.retire',None)
+    if retired:
+        try:
+            retired.unlink(missing_ok=True)
+        except OSError:
+            logging.warning('旧授权已解除绑定，需要运维清理未引用的凭证文件')
     return 200, result, "application/json", headers
 
 

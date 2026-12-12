@@ -27,7 +27,7 @@ CHECKS = {
     'balance>=0', "mode IN ('flat','progressive')", 'value>=0', 'id=1',
     'checker IS NULL OR checker != maker',
 }
-PREDICATES = {'rank=0', 'assigned_group IS NULL', "kind='ads' AND origin_id IS NULL", "state='pending'"}
+PREDICATES = {"state IN ('queued','running')", 'rank=0', 'assigned_group IS NULL', "kind='ads' AND origin_id IS NULL", "state='pending'"}
 
 
 def ident(name):

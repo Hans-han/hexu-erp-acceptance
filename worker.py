@@ -3,6 +3,10 @@ import argparse
 import logging
 import os
 import report_wakeup
+import threading
+import time
+import contextlib
+import center
 import jobs
 import notifications
 import server
@@ -30,12 +34,32 @@ def tick():
         db.close()
 
 
+def collect_loop(once=False):
+    while True:
+        try:
+            with contextlib.closing(server.connect()) as db:
+                while center.process_one(db):
+                    pass
+        except Exception:
+            if once:
+                raise
+            logging.error("平台采集任务异常，等待下轮检查")
+        if once:
+            return
+        time.sleep(4)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="处理一次到期任务并退出")
     options = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     server.initialize()
+    if not server.demo_mode():
+        if options.once:
+            collect_loop(once=True)
+        else:
+            threading.Thread(target=collect_loop,daemon=True,name="platform-collector").start()
     while True:
         try:
             ids = tick()

@@ -1,0 +1,345 @@
+// Non-secret examples only. Credentials live in password controls, never in tab state.
+const endpoint='/api/center';
+const templates={
+  jackyun:{mapping:{
+    tenant:"replace-with-stable-tenant-code",
+    response:{"code":"code","success":"200","orders":"result.data.trades","total":"result.data.totalResults","cursor":"result.data.scrollId"},
+    order:{"id":"tradeId","number":"tradeNo","time":"tradeTime","modified":"gmtModified","status":"tradeStatus","shop":"shopId","group":"tradeOrderColumnExt.customizeTradeColumn1","warehouse":"warehouseCode","lines":"goodsDetail","deleted":"isDelete"},
+    line:{"id":"subTradeId","sku":"goodsNo","qty":"sellCount"},
+    groups:{"EXAMPLE_SHOP_ID":{"EXAMPLE_SOURCE_CAMPAIGN":"EXAMPLE_ERP_GROUP"}},
+    warehouses:{"EXAMPLE_WAREHOUSE_CODE":"EXAMPLE_ERP_WAREHOUSE"},
+    statuses:{"EXAMPLE_PENDING_STATUS_ID":"待发货","EXAMPLE_SHIPPED_STATUS_ID":"已发货"},
+    status_dates:{"EXAMPLE_PENDING_STATUS_ID":"tradeTime","EXAMPLE_SHIPPED_STATUS_ID":"consignTime"},
+    currency:{"order_field":"chargeCurrencyCode"},
+    prices:{"retail":{"mode":"line_total","field":"customerTotal","allow_missing":true},"supply":{"mode":"group_contract"},"cost":{"mode":"group_contract"}},
+  }},
+  stock:{mapping:{
+    tenant:"演示租户",
+    response:{"code":"code","success":0,"records":"data.rows","warehouseCode":"warehouseCode","skuBarcode":"skuBarcode","available":"availableQuantity"},
+    items:[{"warehouseCode":"REMOTE-A","skuBarcode":"SAMPLE-001","sku":"DEMO-SKU","warehouse":"示例代发仓","owner":"示例品牌"}],
+  }},
+  supplier:{mapping:{
+    tenant:"与销售同步相同的账套标识",
+    sources:[{"mode":"balances","method":"fin-fbs.unitbalance.get","unit":"yuan","sign":1,"currency":{"fixed":"CNY"},"scope":{"REPLACE_DIRECTION_FIELD":["REPLACE_AP_VALUE"]},"brands":{"REPLACE_SUPPLIER_ID":"ERP中的品牌名称"},"request":{"end":"REPLACE_END_DATE_PARAM","page":"REPLACE_PAGE_PARAM","size":"REPLACE_SIZE_PARAM","date_format":"date","first_page":1,"fixed":{"REPLACE_SCOPE_PARAM":"REPLACE_AP_VALUE"}},"response":{"code":"REPLACE_CODE_PATH","success":"REPLACE_SUCCESS_VALUE","total":"REPLACE_TOTAL_PATH","records":"REPLACE_ROWS_PATH"},"fields":{"brand":"REPLACE_SUPPLIER_ID_PATH","balance":"REPLACE_ENDING_PAYABLE_BALANCE_PATH"},"as_of_source":"requested_end","revision_source":"requested_end"}],
+  }},
+  spend:{agent_id:'',account_ids:[''],eligible_field:'cash_cost',unit:'fen'},
+  qianchuan_spend:{
+    accounts:[{id:'',product:'巨量千川',balance_endpoint:'qianchuan'}],
+    qianchuan_spend:{records:'list',fields:['stat_cost'],spend:'stat_cost',eligible:'stat_cost',unit:'yuan',filtering:{}}
+  },
+  account_balance:{
+    accounts:[{id:'',product:'巨量千川',wallet:'',balance_endpoint:'qianchuan'}],
+    qianchuan_balance:{records:'.',balance:'balance',unit:'yuan'},
+    advertiser_balance:{records:'.',balance:'balance',unit:'yuan'}
+  },
+  wallet:{account_id:'',account_type:'AGENT',wallets:{'平台钱包编号':'ERP 钱包编号'},
+    mapping:{records:'list',wallet_id:'id',available_balance:'funds.available',unit:'yuan'}}
+};
+const platforms=[
+  {name:'吉客云',channels:['jackyun','stock','supplier']},
+  {name:'巨量引擎与千川',channels:['spend','qianchuan_spend','account_balance','wallet']}
+];
+const realtime=new Set(['stock','account_balance','wallet']);
+const spend=new Set(['spend','qianchuan_spend']);
+const labels={
+  agent_id:'代理商 ID',account_ids:'广告账户 ID',account_id:'账户 ID',account_type:'账户类型',wallets:'钱包编号对应关系',
+  wallet:'ERP 钱包编号',wallet_id:'钱包编号字段',available_balance:'可用余额字段',eligible_field:'合格消耗字段',
+  accounts:'广告账户',id:'编号',product:'广告产品',balance_endpoint:'余额接口',qianchuan_spend:'千川消耗字段',
+  qianchuan_balance:'千川余额字段',advertiser_balance:'巨量广告余额字段',balance:'余额字段',unit:'金额单位',
+  records:'明细列表路径',fields:'字段',spend:'消耗字段',eligible:'合格消耗字段',filtering:'筛选条件',
+  tenant:'账套标识',response:'响应字段',order:'销售订单',line:'商品明细',statuses:'订单状态映射',groups:'店铺与团号映射',
+  warehouses:'仓库映射',status_dates:'状态日期映射',currency:'币种',prices:'结算口径',items:'库存对应关系',
+  warehouseCode:'平台仓库编号',skuBarcode:'平台条码',sku:'ERP 商品编码',warehouse:'ERP 仓库',owner:'货主',
+  sources:'应付数据源',method:'平台方法',brands:'品牌映射',request:'请求字段',scope:'数据范围',mapping:'平台字段映射',
+  available:'可用数量',code:'响应码',success:'成功值',total:'总条数',orders:'订单列表',cursor:'翻页游标',
+  number:'单号',modified:'修改时间',time:'业务时间',status:'状态',shop:'店铺',group:'活动编号',lines:'订单行',
+  deleted:'删除标记',qty:'数量',order_field:'订单币种',retail:'消费者成交价',supply:'下游供货价',cost:'品牌成本',
+  mode:'取值方式',field:'来源字段',allow_missing:'允许缺失',sign:'方向系数',fixed:'固定参数',page:'页码',
+  size:'每页数量',date_format:'日期格式',first_page:'首个页码',end:'截止日期',brand:'品牌',as_of_source:'余额日期来源',
+  revision_source:'修订来源'
+};
+const intervals=[[0,'关闭定时'],[15,'每 15 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每 24 小时']];
+const actions={test:'测试连接',preview:'预览',sync:'同步',schedule:'定时设置',save:'保存配置',clear:'清除配置'};
+const states={queued:'排队中',running:'运行中',success:'成功',failed:'失败'};
+const stamp=value=>value?new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
+const dayBefore=date=>new Date(Date.parse(date+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+const disabled=flag=>flag?' disabled':'';
+const clone=data=>JSON.parse(JSON.stringify(data));
+
+// Input paths are indices into a private table, never expressions evaluated from user keys.
+function fieldEditor(config,esc){
+  const fields=[],arrays=[];
+  function render(value,parent,key,path){
+    const label=Object.hasOwn(labels,key)?labels[key]:key;
+    const title=typeof key==='number'?'第 '+(key+1)+' 项':esc(label);
+    const caption=typeof key==='number'?'':'<small>'+esc(key)+'</small>';
+    const list=Array.isArray(value);
+    const object=value!==null && typeof value==='object';
+    if(object && Object.keys(value).length && !['wallets','groups','warehouses','statuses','status_dates','brands','scope','fixed'].includes(key)){
+      const index=arrays.length;
+      if(list)arrays.push(value);
+      const entries=Object.entries(value).map(([name,item])=>render(item,value,list?Number(name):name,[...path,name])).join('');
+      const controls=list?'<div class="cc-inline"><button type="button" data-array="'+index+'" data-delta="1">增加一项</button>'+
+        '<button type="button" data-array="'+index+'" data-delta="-1"'+disabled(value.length<2)+'>移除末项</button></div>':'';
+      return '<details class="cc-group"'+(path.length<2||list?' open':'')+'><summary>'+title+caption+'</summary>'+
+        '<div class="cc-fields">'+entries+'</div>'+controls+'</details>';
+    }
+    const id=fields.length;
+    const type=object||value===null?'json':typeof value;
+    fields.push({parent,key,type,path:path.join('.')});
+    const options=type==='boolean'?[[true,'是'],[false,'否']]:key==='unit'?[['yuan','元'],['fen','分']]:
+      key==='eligible_field'?[['cash_cost','现金消耗 cash_cost'],['stat_cost','总消耗 stat_cost']]:
+      key==='account_type'?[['AGENT','代理商 AGENT'],['AD','广告主 AD'],['QIANCHUAN','千川 QIANCHUAN'],['LOCAL','本地 LOCAL']]:
+      key==='balance_endpoint'?[['qianchuan','巨量千川'],['advertiser','巨量广告']]:null;
+    let input;
+    if(options && options.some(([v])=>v===value)){
+      input='<select data-field="'+id+'">'+options.map(([v,name])=>'<option value="'+v+'"'+(v===value?' selected':'')+'>'+name+'</option>').join('')+'</select>';
+    }else if(type==='json'){
+      input='<textarea data-field="'+id+'" spellcheck="false" rows="4">'+esc(JSON.stringify(value,null,2))+'</textarea>';
+    }else{
+      input='<input data-field="'+id+'" type="'+(type==='number'?'number':'text')+'" value="'+esc(value)+'" autocomplete="off">';
+    }
+    return '<label class="'+(type==='json'?'cc-wide':'')+'"><span>'+title+caption+'</span>'+input+'</label>';
+  }
+  const html=Object.entries(config).filter(([key])=>key!=='channel')
+    .map(([key,value])=>render(value,config,key,[key])).join('');
+  function read(form){
+    for(const el of form.querySelectorAll('[data-field]')){
+      const {parent,key,type,path}=fields[el.dataset.field];
+      const raw=el.value.trim();
+      if(type==='json'){
+        try{parent[key]=JSON.parse(raw);}catch{el.focus();throw Error(path+' 的 JSON 格式无效');}
+      }else if(type==='boolean')parent[key]=raw==='true';
+      else if(type==='number'){
+        if(!raw||!Number.isFinite(Number(raw)))throw Error(path+' 需要数值');
+        parent[key]=Number(raw);
+      }else parent[key]=raw;
+    }
+    return config;
+  }
+  return {html,arrays,read};
+}
+
+export async function renderCenter(ui){
+  const {api,esc:e,role,root,signal,tabState={}}=ui;
+  const get=()=>api(endpoint,{signal});
+  let model=await get();
+  if(signal?.aborted)return;
+  const editable=role==='admin'&&!model.demo;
+  const channels=()=>model.channels.filter(r=>platforms.some(p=>p.channels.includes(r.channel)));
+  if(!channels().length){root.innerHTML='<p class="empty">没有可用的连接通道。</p>';return;}
+  let selected=channels().find(c=>c.channel===(ui.params?.get('channel')||tabState.channel))?.channel||channels()[0].channel;
+  let dirty=false,advanced=false,editor,config,version,submitting=false,timer,requestId=0;
+  const current=()=>channels().find(c=>c.channel===selected);
+  const choices=p=>p.channels.map(key=>channels().find(c=>c.channel===key)).filter(Boolean);
+  const isJack=()=>platforms[0].channels.includes(selected);
+  const dateDefault=()=>spend.has(selected)?dayBefore(model.today):model.today;
+  const q=sel=>root.querySelector(sel);
+  const notice=(msg,error=false)=>{
+    const output=q('.cc-notice');
+    if(output){output.textContent=msg;output.classList.toggle('cc-error',error);}
+    if(error)ui.toast(msg,'error');
+  };
+  const gated=()=>!editable||submitting||current().busy||dirty||version!==current().version||!current().configured;
+  const canSync=day=>current().preview_days?.includes(day);
+  const safeDay=day=>realtime.has(selected)?model.today:day;
+  const runs=()=>model.runs.filter(r=>r.channel===selected);
+  const stateName=c=>c.busy?'运行中':!c.configured?'未配置':c.interval?'定时运行':c.previewed?'已预览':'待预览';
+  function choose(channel){
+    if(channel===selected||submitting)return;
+    if(dirty&&!confirm('放弃本通道未保存的修改并切换？'))return;
+    selected=channel;tabState.channel=channel;paint();
+  }
+  function drawFields(){
+    editor=fieldEditor(config,e);
+    q('[data-editor]').innerHTML=advanced?
+      '<label class="cc-raw">配置 JSON（不含凭证）<textarea rows="14" spellcheck="false">'+e(JSON.stringify(config,null,2))+'</textarea></label>':
+      '<div class="cc-fields">'+editor.html+'</div>';
+    q('[data-toggle]').textContent=advanced?'返回字段编辑':'高级 JSON';
+  }
+  function readFields(){
+    if(advanced){
+      let value;
+      try{value=JSON.parse(q('.cc-raw textarea').value);}
+      catch{throw Error('请检查配置 JSON 的括号、引号和逗号');}
+      if(!value || value.channel!==selected)throw Error('配置的 channel 必须为 '+selected);
+      config=value;
+    }else config=editor.read(q('[data-editor]'));
+    return config;
+  }
+  function credential(){
+    if(isJack()){
+      const app_key=q('[name=app_key]').value.trim();
+      const app_secret=q('[name=app_secret]').value.trim();
+      if(Boolean(app_key)!==Boolean(app_secret))throw Error('应用 Key 和 Secret 需要同时填写');
+      return app_key?JSON.stringify({app_key,app_secret}):'';
+    }
+    return q('[name=token]').value.trim();
+  }
+  function applyGates(){
+    if(!editable)return;
+    const blocked=gated(), c=current(), stale=version!==c.version;
+    const day=q('[name=day]').value;
+    const badDay=!day||day>dateDefault();
+    q('[data-op=test]').disabled=blocked||badDay;
+    q('[data-op=preview]').disabled=blocked||badDay;
+    q('[data-op=sync]').disabled=blocked||badDay||!canSync(day);
+    q('[data-op=schedule]').disabled=blocked||(!c.previewed&&q('[name=interval]').value!=='0');
+    q('[data-op=save]').disabled=submitting||c.busy||stale;
+    q('[data-op=clear]').disabled=submitting||!c.configured||c.busy||stale;
+    q('.cc-hint').textContent=stale?'配置已变更，请重新载入后核对。':dirty?'修改尚未保存，保存后需重新预览。':
+      c.busy?'任务运行中，下方记录将自动更新。':!c.configured?'请先保存通道配置。':
+      canSync(day)?'所选日期预览通过，可同步入库。':'请先预览所选日期，核对结果后再同步。';
+    for(const b of root.querySelectorAll('[data-retry]')){
+      const r=runs().find(item=>String(item.id)===b.dataset.retry);
+      b.disabled=blocked||!r||(r.action==='sync'&&!canSync(safeDay(r.day)));
+    }
+  }
+  function update(){
+    const c=current(), history=runs();
+    const host=q('.cc-log');
+    q('.cc-status').textContent=stateName(c);
+    q('.cc-version').textContent='配置版本 '+c.version+' · '+(c.interval?'每 '+c.interval+' 分钟':'定时已关');
+    host.innerHTML=history.length?'<div class="table-wrap"><table><thead><tr><th>任务 / 发起时间（北京）</th>'+
+      '<th>操作 / 业务日</th><th>经办人</th><th>状态</th><th>结果</th><th>结束时间（北京）</th><th>操作</th></tr></thead><tbody>'+
+      history.map(r=>{
+        const retry=editable&&r.state==='failed'&&['test','preview','sync'].includes(r.action);
+        return '<tr><td>#'+e(r.id)+'<small>'+e(stamp(r.created_at))+'</small></td><td>'+e(actions[r.action]||r.action)+
+          '<small>'+e(r.day||'—')+'</small></td><td>'+e(r.actor)+'</td><td><strong data-state="'+e(r.state)+'">'+e(states[r.state]||r.state)+
+          '</strong></td><td class="cc-result">'+e(r.message||'—')+'</td><td>'+e(stamp(r.finished_at))+'</td><td>'+
+          (retry?'<button type="button" data-retry="'+e(r.id)+'">重试</button>':'—')+'</td></tr>';
+      }).join('')+'</tbody></table></div>':'<p class="cc-empty">最近 50 条任务中暂无此通道记录。</p>';
+    applyGates();
+  }
+  function paint(){
+    dirty=false;advanced=false;
+    const c=current(),platform=platforms.find(p=>p.channels.includes(selected));
+    const live=realtime.has(selected);
+    version=c.version;
+    config=clone(c.config||{channel:selected,...templates[selected]});
+    const status=c.has_secret?'已配置，留空沿用原凭证':isJack()?'留空使用服务端 jky-cli 授权':'请填写平台访问令牌';
+    const secretInput=(name,label)=>'<label>'+label+'<input name="'+name+'" type="password" autocomplete="new-password" placeholder="不回显已保存凭证"></label>';
+    root.innerHTML='<div class="cc-home"><div class="cc-nav"><nav aria-label="接入平台">'+platforms.filter(p=>choices(p).length).map(p=>
+      '<button type="button" data-channel="'+e(choices(p)[0].channel)+'" aria-pressed="'+(platform===p)+'">'+e(p.name)+
+      '<span>'+choices(p).filter(item=>item.configured).length+' / '+choices(p).length+'</span></button>').join('')+'</nav>'+
+      '<div class="cc-inline"><button type="button" data-reload>重新载入</button></div></div>'+
+      '<nav class="cc-channels" aria-label="业务通道">'+choices(platform).map(item=>'<button type="button" data-channel="'+e(item.channel)+
+      '" aria-pressed="'+(selected===item.channel)+'"><i class="'+(item.configured?'cc-linked':'')+'"></i>'+e(item.name)+'</button>').join('')+'</nav>'+
+      '<div class="cc-summary"><h2>'+e(c.name)+'</h2><span class="cc-status"></span><span class="cc-version"></span></div>'+
+      '<p class="cc-notice" role="status" aria-live="polite"></p>'+
+      (editable?'<div class="cc-grid"><section class="cc-card cc-config"><div class="cc-between"><h3>授权与字段映射</h3>'+
+      '<button type="button" data-toggle>高级 JSON</button></div><p>'+status+'</p><div class="cc-fields cc-secret">'+
+      (isJack()?secretInput('app_key','应用 Key')+secretInput('app_secret','应用 Secret'):'<div class="cc-wide">'+secretInput('token','访问令牌 Access Token')+'</div>')+
+      '</div><p>凭证仅填在授权栏。请用真实账套、平台编号和字段替换示例。</p>'+
+      '<div data-editor></div><div class="cc-between cc-bottom"><button type="button" data-op="clear">清除配置</button>'+
+      '<button type="button" class="primary" data-op="save">保存配置</button></div></section>'+
+      '<div class="cc-side"><section class="cc-card"><div class="cc-between"><h3>手动任务</h3><button type="button" data-op="test">测试连接</button></div>'+
+      '<label>'+(live?'实时采集日':'业务日期 · 支持单日补采')+'<input type="date" name="day" max="'+e(dateDefault())+'" value="'+e(dateDefault())+'"'+disabled(live)+'></label>'+
+      '<p>'+(live?'只采集当前快照，无法回补历史。':spend.has(selected)?'消耗默认取北京时间昨日。':'按北京时间选择采集日期。')+'</p>'+
+      '<div class="cc-pair"><button type="button" data-op="preview">预览数据</button><button type="button" class="primary" data-op="sync">立即同步</button></div>'+
+      '<p class="cc-hint" role="status"></p></section>'+
+      '<section class="cc-card"><h3>定时同步</h3><label>执行间隔<select name="interval">'+intervals.map(([v,text])=>
+      '<option value="'+v+'"'+(c.interval===v?' selected':'')+'>'+text+'</option>').join('')+'</select></label>'+
+      '<p>订单和应付每天先复核昨日，再采集今日。消耗取昨日，余额和库存取实时快照。修改配置后需重新预览并开启。</p>'+
+      '<button type="button" data-op="schedule">应用定时设置</button></section></div></div>':
+      '<p class="cc-readonly">'+(model.demo?'演示环境仅展示状态和历史，不连接真实平台。':'当前岗位仅可查看通道状态与任务记录。')+'</p>')+
+      '<section class="cc-card"><div class="cc-between"><h3>运行记录</h3><small>按通道筛选最近 50 条任务</small></div><div class="cc-log"></div></section></div>';
+    if(editable)drawFields();
+    update();
+  }
+
+  function schedulePoll(){
+    clearTimeout(timer);
+    if(!signal?.aborted&&model.channels.some(c=>c.busy))
+      timer=setTimeout(()=>reload(false).catch(err=>{
+        if(!signal?.aborted){notice('任务状态更新失败：'+err.message,true);schedulePoll();}
+      }),3000);
+  }
+  async function reload(reset){
+    const id=++requestId;
+    const latest=await get();
+    if(signal?.aborted||requestId!==id)return;
+    model=latest;
+    if(reset)paint();else update();
+    schedulePoll();
+  }
+  async function submit(action,retry){
+    if(!editable||submitting||current().busy||version!==current().version)return;
+    const c=current();
+    const data={action,channel:selected,version};
+    const reset=['save','clear','schedule'].includes(action);
+    if(action==='save'){
+      data.config=readFields();data.secret=credential();data.interval=0;
+      if(c.interval&&!confirm('保存会关闭本通道定时任务，需要重新预览并开启。继续保存？'))return;
+    }else if(action==='clear'){
+      if(!confirm('清除「'+c.name+'」配置及凭证并停止定时任务？此操作无法撤销。'))return;
+    }else if(gated())return;
+    else if(action==='schedule'){
+      data.interval=Number(q('[name=interval]').value);
+      if(data.interval&&!confirm('确认每 '+data.interval+' 分钟自动同步「'+c.name+'」并入库？'))return;
+    }else{
+      data.day=safeDay(retry?.day||q('[name=day]').value);
+      if(!data.day||data.day>dateDefault())throw Error('请选择有效的业务日期');
+      if(action==='sync'&&!canSync(data.day))throw Error('该日期尚未预览，请先预览');
+      if((retry||action==='sync')&&!confirm((retry?'使用当前配置重试任务 #'+retry.id+'。':'')+
+        '确认对「'+c.name+'」执行'+actions[action]+'（'+data.day+'）'+(action==='sync'?'并写入 ERP':'')+'？'))return;
+    }
+    submitting=true;requestId++;clearTimeout(timer);
+    const controls=root.querySelectorAll('.cc-home :is(input,select,textarea,button):not(:disabled)');
+    controls.forEach(el=>el.disabled=true);
+    notice('正在提交…');
+    try{
+      const result=await api(endpoint,{method:'POST',body:data});
+      if(signal?.aborted)return;
+      if(reset)for(const item of root.querySelectorAll('.cc-secret input'))item.value='';
+      try{await reload(reset);}
+      catch{
+        // Do not silently repeat a POST if only the following status read failed.
+        if(!signal?.aborted)notice('已提交，状态暂不可用。请重新载入核对任务。',true);
+        return;
+      }
+      if(!signal?.aborted)notice(reset?'已'+actions[action]:'任务 #'+result.id+' 已提交，请在运行记录核对结果。');
+    }finally{
+      submitting=false;
+      controls.forEach(el=>el.disabled=false);
+      if(!signal?.aborted){applyGates();schedulePoll();}
+    }
+  }
+  root.oninput=ev=>{
+    if(ev.target.closest('.cc-config'))dirty=true;
+    applyGates();
+  };
+  root.onchange=()=>applyGates();
+  root.onclick=async ev=>{
+    const button=ev.target.closest('button');
+    if(!button||submitting||button.disabled)return;
+    const d=button.dataset;
+    try{
+      if(d.channel){
+        if(button.closest('.cc-nav')&&button.getAttribute('aria-pressed')==='true')return;
+        choose(d.channel);
+      }else if('reload' in d){
+        if(!dirty||confirm('重新载入会放弃未保存的修改，是否继续？'))await reload(true);
+      }else if(editable){
+        if('toggle' in d){
+          readFields();advanced=!advanced;drawFields();
+        }else if('array' in d){
+          readFields();
+          const list=editor.arrays[Number(d.array)];
+          if(d.delta==='1')list.push(typeof list[0]==='object'?clone(list[0]):'');
+          else if(list.length>1)list.pop();
+          dirty=true;drawFields();applyGates();
+        }else if(d.op)await submit(d.op);
+        else if(d.retry){
+          const run=runs().find(r=>String(r.id)===d.retry);
+          if(run?.state==='failed')await submit(run.action,run);
+        }
+      }
+    }catch(error){if(!signal?.aborted)notice(error.message,true);}
+  };
+  signal?.addEventListener('abort',()=>{
+    clearTimeout(timer);
+    for(const item of root.querySelectorAll('.cc-secret input'))item.value='';
+  },{once:true});
+  paint();schedulePoll();
+}

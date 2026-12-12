@@ -1,0 +1,88 @@
+/* Platform settings are isolated from employee and customer account forms. */
+#app .cc-home {
+  --cc-stroke:#dbe6e0;
+  --cc-light:#f4f8f6;
+  --cc-gap:clamp(14px,1.6vw,22px);
+  display:grid;grid-template-columns:minmax(0,1fr);gap:16px;
+  color:#172f2a;font-size:14px;
+}
+#app .cc-home :is(.cc-inline,.cc-between,.cc-nav,nav,.cc-summary,.cc-pair) {
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+}
+#app .cc-home :is(.cc-between,.cc-nav) {justify-content:space-between}
+#app .cc-home .cc-nav {border-bottom:1px solid var(--cc-stroke);align-items:flex-end;gap:12px}
+#app .cc-home .cc-nav .cc-inline {margin-bottom:7px}
+#app .cc-home .cc-nav nav {gap:20px}
+#app .cc-home .cc-nav nav button {
+  border:0;border-radius:0;border-bottom:3px solid transparent;padding:10px 0 13px;
+  font-weight:600;font-size:15px;color:var(--muted);background:transparent;
+}
+#app .cc-home .cc-nav nav button[aria-pressed=true] {color:var(--forest);border-color:var(--forest)}
+#app .cc-home .cc-nav nav span {font-size:12px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+#app .cc-home .cc-channels button {border-color:var(--cc-stroke);background:white;padding:8px 12px;border-radius:7px}
+#app .cc-home .cc-channels button[aria-pressed=true] {color:#125346;background:#e1f1e9;border-color:#85b7a6}
+#app .cc-home .cc-channels i {width:7px;height:7px;background:#a8b5af;border-radius:50%;flex:none}
+#app .cc-home .cc-channels i.cc-linked {background:#17805e}
+#app .cc-home .cc-summary {gap:11px;margin-top:5px}
+#app .cc-home .cc-status {font-size:12px;padding:3px 8px;background:#e0ede6;color:#135f4c;border-radius:5px}
+#app .cc-home :is(.cc-version,small,p) {font-size:12px;line-height:1.65;color:#526a63;font-weight:400}
+#app .cc-home .cc-version {margin-left:auto}
+#app .cc-home .cc-notice:empty {display:none}
+#app .cc-home :is(.cc-notice,.cc-readonly) {color:#15594d;background:#e3f4eb;border-radius:8px;padding:11px 15px;font-size:13px;overflow-wrap:anywhere}
+#app .cc-home .cc-error {color:#8b3823;background:#fff0e7}
+#app .cc-home .cc-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(275px,30%);align-items:start;gap:16px}
+#app .cc-home .cc-card {
+  min-width:0;border:1px solid var(--cc-stroke);border-radius:12px;padding:var(--cc-gap);
+  background:#fff;box-shadow:0 2px 6px #133b3005;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;
+}
+#app .cc-home .cc-side {display:grid;min-width:0;gap:16px;align-content:start}
+#app .cc-home .cc-side .cc-hint {padding:10px 12px;background:var(--cc-light);border-radius:6px}
+#app .cc-home .cc-pair button {flex:1}
+#app .cc-home .cc-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px;align-items:start}
+#app .cc-home :is(.cc-wide,details) {grid-column:1/-1;min-width:0}
+#app .cc-home details.cc-group {background:white;border-color:var(--cc-stroke);padding:11px 13px;border-radius:8px}
+#app .cc-home summary {font-size:13px;overflow-wrap:anywhere;color:#22463e}
+#app .cc-home summary small,#app .cc-home label span small {margin-left:6px;color:#647d75;font:11px ui-monospace,monospace}
+#app .cc-home details .cc-inline {margin-top:12px}
+#app .cc-home label {font-size:13px;display:grid;min-width:0;gap:6px;line-height:1.5;color:#2e4841;overflow-wrap:anywhere}
+#app .cc-home :is(input,textarea,select) {width:100%;min-width:0;max-width:100%;border:1px solid #cddbd4;border-radius:6px;background:#fff;padding:9px 10px;font-size:13px;line-height:1.45;color:var(--ink)}
+#app .cc-home :is(input,select) {height:39px}
+#app .cc-home :is(input,select):disabled {background:#f4f6f5;color:#536966}
+#app .cc-home textarea {font:12px/1.6 ui-monospace,monospace;resize:vertical;background:#fafcfb}
+#app .cc-home .cc-raw textarea {min-height:320px}
+#app .cc-home .cc-secret {background:var(--cc-light);border-radius:8px;padding:14px}
+#app .cc-home [data-editor] {max-height:55vh;min-height:45px;overflow:auto;padding:5px;scrollbar-width:thin}
+#app .cc-home .cc-bottom {padding-top:15px;border-top:1px solid var(--cc-stroke)}
+#app .cc-home [data-op=clear] {color:#9f3e2b;border-color:#e9cfc4}
+#app .cc-home .cc-empty {text-align:center;padding-block:20px}
+#app .cc-home .cc-log {min-width:0}
+#app .cc-home .cc-log .table-wrap {margin:0;max-height:460px}
+#app .cc-home .cc-log :is(td,th) {white-space:nowrap;padding:10px}
+#app .cc-home .cc-log small {display:block}
+#app .cc-home .cc-log .cc-result {white-space:normal;min-width:190px;max-width:430px;overflow-wrap:anywhere}
+#app .cc-home .cc-log strong {font-weight:570;color:#865d10}
+#app .cc-home [data-state=success] {color:#0d7250}
+#app .cc-home [data-state=failed] {color:#af4029}
+@media(max-width:1110px) {
+  #app .cc-home .cc-grid {grid-template-columns:minmax(0,1fr)}
+  #app .cc-home .cc-side {grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+}
+@media(max-width:670px) {
+  #app .cc-home .cc-nav {display:grid;gap:6px}
+  #app .cc-home .cc-nav nav {gap:16px}
+  #app .cc-home .cc-nav nav button {font-size:14px;gap:5px}
+  #app .cc-home .cc-channels {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #app .cc-home .cc-channels button {font-size:12px;min-height:42px;padding:6px}
+  #app .cc-home .cc-version {flex-basis:100%}
+  #app .cc-home :is(.cc-side,.cc-fields) {grid-template-columns:minmax(0,1fr)}
+  #app .cc-home details.cc-group {padding:9px}
+  #app .cc-home .cc-log :is(.table-wrap,table,tbody) {display:block;max-height:none;overflow:visible}
+  #app .cc-home .cc-log thead {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  #app .cc-home .cc-log tbody tr {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;border-top:1px solid var(--cc-stroke);padding:12px 0}
+  #app .cc-home .cc-log tbody td:nth-child(n) {padding:0;border:none;white-space:normal;min-width:0;overflow-wrap:anywhere}
+  #app .cc-home .cc-log td:nth-child(even) {text-align:right}
+  #app .cc-home .cc-log td.cc-result {grid-column:1/-1}
+  #app .cc-home .cc-log td:nth-child(6) {text-align:left;color:#637870;font-size:12px}
+  #app .cc-home .cc-log td:nth-child(6)::before {content:"结束 "}
+  #app .cc-home .cc-log td:last-child {text-align:right}
+}

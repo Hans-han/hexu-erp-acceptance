@@ -91,7 +91,7 @@ class HTTP:
                 self.cookie = reply.getheader("Set-Cookie").split(";",1)[0]
             if isinstance(result,dict) and result.get("csrf"):
                 self.csrf = result["csrf"]
-            request_data = ({"username":payload["username"], "password":"[redacted]"} if path=="/api/login" else {k:("[redacted]" if k=="password" else v) for k,v in payload.items()} if isinstance(payload,dict) else payload)
+            request_data = ({"username":payload["username"], "password":"[redacted]"} if path=="/api/login" else {k:("[redacted]" if k in ("password","secret","config") else v) for k,v in payload.items()} if isinstance(payload,dict) else payload)
             entry = {"method":method,"path":path,"request_json":request_data,"expected_status":expected,
                      "actual_status":reply.status,"elapsed_ms":round(1000*(time.monotonic()-start),1)}
             if isinstance(result,dict) and "error" in result:

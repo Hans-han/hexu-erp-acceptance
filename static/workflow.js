@@ -53,7 +53,7 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
         select('deposit_ref','退还未分配余额',ledger.rows.filter(r=>r.remaining>0).map(r=>[r.ref,r.ref+' · '+money(r.remaining)]))+amount()+reason,'登记已退款'):'')));
   }else{
     const info=await api('/api/integrations');
-    parts.push(panel('平台采集',table(['来源','最近执行状态','上次成功','同步进度'],info.sources.map(r=>[r.name,r.state,r.last_success,r.watermark]))),
+    parts.push(panel('平台采集','<p><a class="text-link" href="#center">打开平台连接中心 →</a></p>'+table(['来源','最近执行状态','上次成功','同步进度'],info.sources.map(r=>[r.name,r.state,r.last_success,r.watermark]))),
       panel('飞书日报',esc(info.notifications.state)),
       panel('机器对接','<p>'+esc(info.machine_import?'已配置机器凭证。允许类型：'+info.kinds.join('、'):'机器凭证尚未配置')+'</p><a href="/api/openapi.json" target="_blank" rel="noopener">打开 OpenAPI 接口定义</a>'));
     if(role==='admin'){

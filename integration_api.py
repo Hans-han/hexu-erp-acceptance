@@ -94,6 +94,19 @@ def assign_role(db,data,admin_id):
 def status(db):
     exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_sync_state'").fetchone()
     observed={r["provider"]:dict(r) for r in db.execute("SELECT provider,state,watermark,last_attempt,last_success FROM native_sync_state")} if exists else {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_runs'").fetchone():
+        for key in SOURCES:
+            run=db.execute("""SELECT state,created_at FROM platform_runs WHERE channel=?
+                            AND action='sync' ORDER BY id DESC LIMIT 1""",(key,)).fetchone()
+            if not run:
+                continue
+            previous=observed.setdefault(key,dict(watermark=None,last_success=None))
+            if run['created_at'] >= (previous.get('last_attempt') or ''):
+                previous.update(state=run['state'],last_attempt=run['created_at'])
+            done=db.execute("""SELECT day,finished_at FROM platform_runs WHERE channel=? AND action='sync'
+                                AND state='success' ORDER BY id DESC LIMIT 1""",(key,)).fetchone()
+            if done and done['finished_at'] >= (previous['last_success'] or ''):
+                previous.update(last_success=done['finished_at'],watermark='最近同步日 '+done['day'])
     return {"sources":[{"provider":k,"name":v,**observed.get(k,{"state":"无运行记录"})} for k,v in SOURCES.items()],
             "notifications":notifications.status(db),"machine_import":len(os.getenv("ERP_IMPORT_TOKEN",""))>=32,
             "kinds":sorted(set(os.getenv("ERP_IMPORT_KINDS","").split(",")) & set(jobs.FIELDS))}

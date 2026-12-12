@@ -31,12 +31,13 @@ const mark = '<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><
 symbols.board='<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M8.5 4v16M15.5 4v16"/>';
 symbols.fulfillment=symbols.check;
 symbols.connections=symbols.user;
+symbols.center='<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M10 6h7v5m-3 7H7v-5"/>';
 symbols.cashdesk=symbols.cash;
 const sections = [
   ['工作台',[['dashboard','经营总览'],['board','作业看板']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
   ['广告业务',[['ads','消耗与余额'],['rebates','返点核算'],['advances','垫款回款'],['cashdesk','客户预存']]],
-  ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['connections','接口与岗位']]],
+  ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位']]],
 ];
 const pageNames = Object.fromEntries(sections.flatMap(s=>s[1]));
 let session = {};
@@ -285,7 +286,10 @@ async function display(){
   const ui={root,signal:pageController.signal,api,esc,money,toast,tabState:openPages.find(item=>item.page===page).state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
-    if(page==='board'){
+    if(page==='center'){
+      const {renderCenter}=await import('./center.js');
+      if(version===revision)await renderCenter(ui);
+    }else if(page==='board'){
       const pin=document.createElement('button');
       pin.className='btn';
       const update=()=>{
