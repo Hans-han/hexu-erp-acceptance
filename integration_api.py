@@ -25,7 +25,7 @@ def authorize_feed(environ):
         raise ResponseError(401,"机器凭证无效")
 
 
-def ingest(db,data):
+def prepare(data):
     from server import ResponseError
     kind=data.get("kind")
     jobs.check_kind(kind)
@@ -64,7 +64,14 @@ def ingest(db,data):
         writer.writerow(values)
         cleaned={k:str(v).strip() if v is not None else "" for k,v in values.items()}
         normalized.append((line,jobs.normalize_row(kind,cleaned,line)))
-    return jobs.import_batch(db,kind,normalized,digest.hexdigest(),"机器 API / v1",actor="机器 API / v1",
+    return kind,normalized,digest.hexdigest()
+
+
+def ingest(db,data,prepared=None):
+    kind,normalized,digest=prepared or prepare(data)
+    return jobs.import_batch(db,kind,normalized,digest,"机器 API / v1",actor="机器 API / v1",
+                             guard=prepared is not None,preview=data.get("preview") is True,
+                             preview_token=data.get("preview_token"),
                              revision_id=data.get("revision_id"),revision_reason=data.get("revision_reason"))
 
 
@@ -93,6 +100,8 @@ def status(db):
 
 
 def spec():
+    preview_fields={"preview":{"type":"boolean","description":"仅读取业务版本，返回 preview_token，不入账"},
+        "preview_token":{"type":"string","description":"提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"}}
     revision_fields={
         "revision_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{8,100}$","description":"仅 spend 修订，与 revision_reason 成对填写。同编号同内容重试幂等。"},
         "revision_reason":{"type":"string","minLength":1,"maxLength":200,"description":"修订原因"}}
@@ -106,6 +115,7 @@ def spec():
         variants.append({"type":"object","required":["kind","rows"],"properties":{
             "kind":{"type":"string","enum":[kind]},"rows":{"type":"array","minItems":1,
             "maxItems":jobs.ROW_LIMIT,"items":row}}})
+        variants[-1]["properties"].update(preview_fields)
         if kind=="spend":
             variants[-1]["properties"].update(revision_fields)
     def operation(title):
@@ -160,7 +170,7 @@ def spec():
     adjustment["properties"]["amount"]={"type":"integer","minimum":1,"description":"退款金额（分）"}
     adjustment["oneOf"]=[{"properties":{"kind":{"enum":["reverse"]}},"required":["use_ref"]},
                          {"properties":{"kind":{"enum":["refund"]}},"required":["amount"]}]
-    for name,params in {"portal":["start","end","offset","download"],"finance-control":["id"],
+    for name,params in {"trace":["user","start","end","q","result","before","export"],"portal":["start","end","offset","download"],"finance-control":["id"],
         "parties":["kind","q","id","offset","limit"],"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
         "trade/groups":[],"trade/stock":["sku"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
@@ -205,6 +215,11 @@ def spec():
                 paths.setdefault(route, {})[method] = op
     paths["/api/ads/policies"]["post"]["description"]="pooled_clients 为含归属客户的合并客户名数组，metric 指定非金额考核指标。"
     paths["/api/ads/confirmations"]["post"]["description"]="指标填报传 metric_value、metric_reference、date，整数累计值须提供依据。"
+    paths["/api/trace"]["get"]["description"]="仅管理员。起止日期均为北京时间。export=csv 分页返回 csv、count、next_before。"
+    for route in ("spend","wallets"):
+        op=paths["/api/ads/"+route]["post"]
+        op["description"]="修改现有数据必须传所选业务日的 expected_version，版本冲突返回 409。新增默认版本 0。"
+        op["requestBody"]["content"]["application/json"]["schema"]["properties"]={"expected_version":{"type":"integer","minimum":0}}
     edit = paths["/api/products/edit"]["post"]
     edit["summary"] = "按版本修改商品资料，保留 SKU 和修改记录"
     edit["requestBody"]["content"]["application/json"]["schema"] = {
@@ -221,13 +236,13 @@ def spec():
     manual["requestBody"]["content"]["application/json"]["schema"]={
         "type":"object","required":["kind","text"],"properties":{
             "kind":{"type":"string","enum":list(jobs.FIELDS)},"text":{"type":"string"},
-            "filename":{"type":"string"},"review_only":{"type":"boolean","description":"必须进入待复核，否则拒绝"},**revision_fields}}
+            "filename":{"type":"string"},"review_only":{"type":"boolean","description":"必须进入待复核，否则拒绝"},**revision_fields,**preview_fields}}
     for op in (machine,manual):
         op["responses"]["200"]["content"]={"application/json":{"schema":{"type":"object","properties":{
-            "id":{"type":"integer"},"count":{"type":"integer","description":"文件数据行数，包含跳过行"},
+            "preview_token":{"type":"string"},"conflicts":{"type":"integer"},"examples":{"type":"array","items":{"type":"string"}},"id":{"type":"integer"},"count":{"type":"integer","description":"文件数据行数，包含跳过行"},
             "duplicate":{"type":"boolean"},"summary":{"type":"object","description":"按行统计。冲突或失败整批回滚并返回错误。",
                 "properties":{name:{"type":"integer","minimum":0} for name in
                               ("inserted","updated","duplicate","stale","conflict","failed")}}}}}}
-    return {"openapi":"3.0.3","info":{"title":"禾序 ERP 机器导入及试点业务接口","version":"1.0.0"},
+    return {"x-import-preview":True,"openapi":"3.0.3","info":{"title":"禾序 ERP 机器导入及试点业务接口","version":"1.0.0"},
             "paths":paths,"components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"},
             "session":{"type":"apiKey","in":"cookie","name":"erp_sid"},"csrf":{"type":"apiKey","in":"header","name":"X-CSRF-Token"}}}}

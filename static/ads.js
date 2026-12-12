@@ -41,7 +41,7 @@ function select(label, name, options, esc, chosen) {
 function formSpec(action, context, item, esc) {
   const accounts = context.accounts;
   const clients = [...new Set(accounts.map(a => a.client))];
-  const wallets = [...new Set(accounts.map(a => a.wallet_id))];
+  const wallets = context.wallets?.map(w=>w.wallet_id) || [...new Set(accounts.map(a => a.wallet_id))];
   const productChoices = [['*', '全部产品'], ...[...new Set(accounts.map(a => a.product))].map(p => [p,p])];
   const pickClient = select('客户', 'client', clients.map(c => [c,c]), esc, item.client);
   const ref = (s, n) => input(s, n, '', esc, 'text', 'required maxlength="160"');
@@ -119,9 +119,54 @@ function formSpec(action, context, item, esc) {
   throw new Error('未知操作');
 }
 
+// Pin a version when the operator selects a key and day, never at submission.
+function pinRecordVersion(form, action, context, ui) {
+  const wallet = action==='wallet';
+  const key = wallet ? 'wallet_id' : 'account_id';
+  const collection = wallet ? 'wallets' : 'accounts';
+  const initialDay = wallet ? context.balance_date : context.date;
+  const status = document.createElement('p');
+  status.setAttribute('role','status');
+  form.querySelector('.form-grid').after(status);
+  const save = form.querySelector('[type="submit"]');
+  const idField = form.elements.namedItem(key);
+  const dayField = form.elements.namedItem('date');
+  let serial=0, pinned=null;
+  async function refresh() {
+    const request = ++serial;
+    const day = dayField.value;
+    const id = idField.value;
+    pinned = null;
+    save.disabled = true;
+    status.textContent = '正在核对原记录…';
+    try {
+      if (!day || !id) throw new Error('请核对编号和日期');
+      const result = day===initialDay ? context :
+        await ui.api('/api/ads/report?'+new URLSearchParams({date:day,balance_date:day}));
+      if (request!==serial) return;
+      const row = result[collection].find(r=>r[key]===id);
+      if (!Number.isSafeInteger(row?.version)) throw new Error('该日期尚未启用，或无法确认版本，请核对后重试');
+      const amount = wallet ? (row.date===day ? row.balance : null) : row.spend;
+      status.textContent = (amount==null ? '本日暂无记录' : '原金额 '+ui.money(amount))+' · 版本 '+row.version;
+      pinned = {id,day,version:row.version};
+      save.disabled = false;
+    } catch (error) {
+      if (request===serial) status.textContent = error.message;
+    }
+  }
+  idField.addEventListener('change',refresh);
+  dayField.addEventListener('input',refresh);
+  refresh();
+  return payload => {
+    if (!pinned || pinned.id!==payload[key] || pinned.day!==payload.date)
+      throw new Error('请等原记录核对完成再保存');
+    payload.expected_version=pinned.version;
+  };
+}
+
 function openForm(action, context, item, ui, onSaved) {
   const {esc,api} = ui;
-  if (action !== 'account' && !context.accounts.length) {
+  if (action !== 'account' && !(action==='wallet' ? context.wallets : context.accounts).length) {
     ui.toast('请先在广告日报登记广告账户'); return;
   }
   const spec = formSpec(action, context, item || {}, esc);
@@ -133,6 +178,7 @@ function openForm(action, context, item, ui, onSaved) {
     '<button class="btn primary" type="submit">保存</button></div></form>';
   document.body.append(dialog);
   const form = dialog.querySelector('form');
+  const pin = ['spend','wallet'].includes(action) ? pinRecordVersion(form,action,context,ui) : null;
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
   dialog.onclose = () => dialog.remove();
   form.onsubmit = async event => {
@@ -141,6 +187,7 @@ function openForm(action, context, item, ui, onSaved) {
     button.disabled = true;
     try {
       const payload = Object.fromEntries(new FormData(form));
+      if (pin) pin(payload);
       for (const key of spec.amounts || []) {
         if (payload[key] === '') delete payload[key];
         else payload[key] = decimalParts(payload[key]);
@@ -286,7 +333,7 @@ export async function renderAds(page, ui) {
       page==='ads' ? Promise.resolve(null) : api('/api/ads/accounts')
     ]);
     if (version!==serial || !root.contains(view)) return;
-    const context = { date: result.date, balance_date:result.balance_date, accounts: accountList || result.accounts };
+    const context = { date: result.date, balance_date:result.balance_date, accounts: accountList || result.accounts, wallets:result.wallets };
     const primary = page==='ads' ? command('spend','登记消耗',true)+command('wallet','更新余额')+command('account','新增账户') :
       page==='rebates' ? command('policy','新建返点政策',true) : command('advance','新增垫款',true);
     view.innerHTML = '<div class="toolbar"><form class="actions" data-filter>' +

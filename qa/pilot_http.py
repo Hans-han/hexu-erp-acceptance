@@ -105,7 +105,7 @@ def exercise(http, case, password, day, mcp_token):
     def ads():
         post("ads/accounts",account_id="QA-B",wallet_id="W-A",client="第二客户",start_date=day)
         post("ads/spend",account_id="QA-B",date=day,spend=200,eligible=100)
-        post("ads/wallets",wallet_id="W-A",date=day,balance=60000,observed_at=day+"T23:59:59+08:00")
+        post("ads/wallets",wallet_id="W-A",expected_version=1,date=day,balance=60000,observed_at=day+"T23:59:59+08:00")
         post("ads/limits",client=client,low_balance=100,low_days=2)
         post("ads/allocations",wallet_id="W-A",effective_on=day,reference="确认单",
              shares={client:4000,"第二客户":6000})

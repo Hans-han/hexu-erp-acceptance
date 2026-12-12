@@ -24,6 +24,8 @@ from wsgiref.simple_server import make_server
 
 import notifications
 import access
+import audit_log
+import batch_guard
 import portal
 import party_registry
 import finance_control
@@ -162,6 +164,7 @@ def initialize():
                 db.execute("INSERT INTO erp_settings VALUES('demo_seeded','1')")
             elif demo_mode():
                 supplier.seed(db)  # An existing v1 demo already contains its sample orders.
+        audit_log.init(db)
         path.chmod(0o600)
 
 
@@ -337,13 +340,25 @@ def route(environ):
         return 200,json_bytes(integration_api.spec()),"application/json",[]
     if path=="/api/v1/import" and method=="POST":
         integration_api.authorize_feed(environ)
+        audit_log.identify(environ,"机器 API / v1")
         data=parse_json(environ)
+        environ['erp.info']=audit_log.safe(data)
+        prepared=integration_api.prepare(data)
+        environ["erp.info"]["sha256"]=prepared[2]
         with contextlib.closing(connect()) as db, db:
             mode=db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
             if not mode or mode[0]!=("demo" if demo_mode() else "production"):
                 raise ResponseError(503,"数据库模式不匹配")
-            db.execute("BEGIN IMMEDIATE")
-            value=integration_api.ingest(db,data)
+            preview=data.get("preview") is True
+            db.execute("BEGIN" if preview else "BEGIN IMMEDIATE")
+            if not preview:
+                audit_log.begin(db,environ)
+            value=integration_api.ingest(db,data,prepared)
+            if preview:
+                db.commit()
+                audit_log.event(db,environ,"preview",value)
+            else:
+                audit_log.finish(db,environ,value)
         return 200,json_bytes(value),"application/json",[]
     if not path.startswith("/api/"):
         if method == "POST":
@@ -381,16 +396,31 @@ def route(environ):
             if path != "/api/login" and not requester:
                 raise ResponseError(401, "请先登录")
             data = parse_json(environ)
+            if requester:
+                audit_log.identify(environ,requester["name"])
+            elif path=="/api/login":
+                audit_log.identify(environ,"未验证登录")
+            environ['erp.info']=audit_log.safe(data)
+            if path=="/api/jobs/import":
+                data["_guard"]=True
+                if isinstance(data.get("text"),str):
+                    environ["erp.info"]["sha256"]=hashlib.sha256(data["text"].encode()).hexdigest()
+                # Check both before CPU-heavy parsing and after obtaining the transaction.
+                if not access.permits(requester["role"],path,data) or not hmac.compare_digest(
+                        environ.get("HTTP_X_CSRF_TOKEN","").encode(),requester["csrf"].encode()):
+                    raise ResponseError(403,"无权导入或会话校验失败")
+                parsed_csv=None if data.get("review_only") is True else jobs.prepare_csv(data.get("kind"),data.get("text"))
             if path=="/api/staff/credentials":
                 if requester["role"]!="admin" or not hmac.compare_digest(
                         environ.get("HTTP_X_CSRF_TOKEN","").encode(),requester["csrf"].encode()):
                     raise ResponseError(403,"账号管理权限校验失败")
                 check_user(data.get("username"),data.get("password"))
                 new_hash=hash_password(data["password"])
+            preview=path=="/api/jobs/import" and data.get("preview") is True
             prepare_first = (path in ("/api/jobs/generate","/api/products/assets","/api/products/web-preview")
                              or bool(re.fullmatch(r"/api/jobs/reports/\d+/retry",path)))
             if path != "/api/login":
-                db.execute("BEGIN" if prepare_first else "BEGIN IMMEDIATE")
+                db.execute("BEGIN" if prepare_first or preview else "BEGIN IMMEDIATE")
         else:
             db.execute("BEGIN")
         who = None if path == "/api/login" else session(db, environ)
@@ -400,9 +430,13 @@ def route(environ):
             value["local_demo"] = local_demo_allowed(environ)
         elif path == "/api/login" and method == "POST":
             value, headers = login(db, environ, data)
+            audit_log.identify(environ,value["username"])
         else:
             if not who:
                 raise ResponseError(401, "请先登录")
+            audit_log.identify(environ,who["name"])
+            if method=="GET":
+                environ["erp.info"]=audit_log.safe(query)
             if method == "POST":
                 supplied = environ.get("HTTP_X_CSRF_TOKEN", "")
                 if not hmac.compare_digest(supplied.encode(), who["csrf"].encode()):
@@ -410,6 +444,10 @@ def route(environ):
                 if not access.permits(who["role"],path,data):
                     raise ResponseError(403,"当前岗位无此操作权限")
                 data["_actor"]=who["name"]
+                if not prepare_first and not preview:
+                    audit_log.begin(db,environ)
+                if path in ("/api/ads/spend","/api/ads/wallets"):
+                    data.setdefault("expected_version",0)
             if path == "/api/logout" and method == "POST":
                 db.execute("DELETE FROM erp_sessions WHERE token_hash=?", (fingerprint(cookie_value(environ)),))
                 value, headers = {"ok": True}, [session_cookie("",0)]
@@ -419,6 +457,12 @@ def route(environ):
                 value=portal.read(db,who["id"],query)
             elif path=="/api/portal":
                 raise ResponseError(403,"请使用客户账号")
+            elif path=="/api/trace" and method=="GET":
+                if who["role"]!="admin":
+                    raise ResponseError(403,"仅管理员可读取操作日志")
+                value=audit_log.query(db,query)
+            elif path=="/api/jobs/import" and method=="POST" and data.get("preview") is True:
+                value=jobs.api(db,"POST","/import",data,{},prepared=parsed_csv)
             elif path=="/api/parties" and method=="GET":
                 value=party_registry.list_parties(db,query)
             elif path=="/api/finance-control":
@@ -521,14 +565,25 @@ def route(environ):
                             raise ResponseError(401,"请先登录")
                         if not access.permits(current["role"],path,data):
                             raise ResponseError(403,"当前岗位无此操作权限")
+                        audit_log.begin(db,environ)
                         writer_started = True
                     value = MODULES[parts[2]].api(db,method,subpath,data,query,start_write=start_write)
                     start_write()
+                elif method=="POST" and path=="/api/jobs/import":
+                    value=jobs.api(db,method,subpath,data,query,prepared=parsed_csv)
                 else:
                     value = MODULES[parts[2]].api(db, method, subpath, data, query)
                 if method == "POST":
                     db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,?)",
                                (who["id"], path[:200], dt.datetime.now(dt.timezone.utc).isoformat()))
+        if method=="POST" and preview:
+            db.commit()
+            audit_log.event(db,environ,"preview",value)
+        elif method=="POST":
+            audit_log.finish(db,environ,value)
+        elif path!="/api/session" and (path!="/api/trace" or query.get("export")=="csv"):
+            db.commit()
+            audit_log.event(db,environ,"ok",value)
         result = json_bytes(value)
     return 200, result, "application/json", headers
 
@@ -540,6 +595,8 @@ def application(environ, start_response):
     except Exception as e:
         if isinstance(e, ResponseError):
             status, msg = e.status, e.message
+        elif isinstance(e,batch_guard.Conflict) or (isinstance(e,ValueError) and '版本已变化' in str(e)):
+            status, msg = 409, str(e)
         elif isinstance(e, products.EditConflict):
             status, msg = 409, str(e)
         elif isinstance(e, ValueError):
@@ -555,7 +612,12 @@ def application(environ, start_response):
         else:
             logging.exception("ERP request failed: %s", environ.get("PATH_INFO","")[:180])
             status, msg = 500, "服务处理失败，请联系管理员核查日志"
+        audit_log.record_failure(environ,status)
         body, media, extras = json_bytes({"error":msg}), "application/json", []
+    if status==503:
+        extras.append(("Retry-After","2"))
+    if environ.get("erp.request"):
+        extras.append(("X-Request-ID",environ["erp.request"]))
     csp = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
            "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; "
            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -581,6 +643,9 @@ def maintain_user(db, name, password, requested_role=None):
     new_hash = hash_password(password)
     with db:
         db.execute("BEGIN IMMEDIATE")
+        env={"PATH_INFO":"CLI --user","erp.info":{"username":name}}
+        audit_log.identify(env,"主机 UID "+str(os.geteuid()))
+        audit_log.begin(db,env)
         existing = db.execute("""SELECT u.id, CASE WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,
             d.user_id IS NOT NULL AS disabled
             FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
@@ -605,6 +670,7 @@ def maintain_user(db, name, password, requested_role=None):
         before = existing["role"] if existing else "无"
         db.execute("INSERT INTO erp_audit(host_uid,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
                    (os.geteuid(), f"{operation} {name}；岗位 {before} → {role}"))
+        audit_log.finish(db,env,dict(role=role,operation=operation))
 
 
 def main():

@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import json
+import sqlite3
 import access
 
 # These operations may also originate in CSV, integration or scheduled feeds.
@@ -36,6 +37,7 @@ EXPRS.update({
 })
 ROUTES = {
     '/api/trade/payments', '/api/trade/refunds', '/api/trade/dispatch-reversals',
+    '/api/trade/retail-price',
     '/api/ads/deposits', '/api/ads/deposit-applications', '/api/ads/deposit-adjustments',
     '/api/ads/advances', '/api/ads/repayments', '/api/ads/confirmations',
 }
@@ -56,6 +58,13 @@ def init(db):
     CREATE UNIQUE INDEX IF NOT EXISTS fin_pending ON fin_requests(digest) WHERE state='pending';
     CREATE INDEX IF NOT EXISTS fin_state ON fin_requests(state,id);
     """)
+    # Completing a missing retail amount can also rewrite historic refund values.
+    # Protect the whole operation, including the first UPDATE and feed imports.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS fin_retail_completion
+        BEFORE UPDATE OF retail_cents,retail_total_cents ON tr_orders
+        WHEN (SELECT dual FROM fin_control WHERE id=1)
+          AND NOT EXISTS(SELECT 1 FROM fin_requests WHERE state='posting')
+        BEGIN SELECT RAISE(ABORT,'须经双人审批'); END""")
     for table, expression in EXPRS.items():
         for event, aliases in [('INSERT', ['NEW']), ('UPDATE', ['OLD', 'NEW']), ('DELETE', ['OLD'])]:
             dates = [expression.format(row=a) for a in aliases]
@@ -79,8 +88,21 @@ def init(db):
                 END""")
 
 
+def ensure_open_day(db, day):
+    """Status-only changes on existing orders can have no dated ledger entry."""
+    try:
+        cutoff = db.execute("SELECT closed_through FROM fin_control WHERE id=1").fetchone()
+    except sqlite3.OperationalError as error:
+        # The standalone trade module can run without the ERP control schema.
+        if str(error) == 'no such table: fin_control':
+            return
+        raise
+    if not cutoff or day <= cutoff[0]:
+        raise sqlite3.IntegrityError('会计期间已关闭')
+
+
 def requires_review(db, path, data):
-    supported = path in ROUTES or (path == '/api/jobs/import' and data.get('kind') in ('payments','refunds'))
+    supported = path in ROUTES or (path == '/api/jobs/import' and data.get('kind') in ('payments','refunds','retail'))
     return supported and bool(db.execute('SELECT dual FROM fin_control WHERE id=1').fetchone()[0])
 
 
@@ -172,7 +194,8 @@ def api(db, method, data, who, modules):
     db.execute('SAVEPOINT finance_review')
     try:
         if action == 'approve':
-            db.execute("UPDATE fin_requests SET state='posting' WHERE id=?",(rid,))
+            if not db.execute("UPDATE fin_requests SET state='posting' WHERE id=? AND state='pending'",(rid,)).rowcount:
+                raise ValueError('单据已处理')
             _post(db,row,modules)
         state = 'approved' if action=='approve' else 'rejected'
         db.execute("""UPDATE fin_requests SET state=?,checker=?,checked=CURRENT_TIMESTAMP,reason=?

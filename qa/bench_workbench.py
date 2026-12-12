@@ -18,7 +18,7 @@ def seed(db, count):
     groups = [f"G{i:03}" for i in range(100)]
     db.executemany("INSERT INTO tr_groups VALUES(?,?,'Client','Brand','2026-01-01','2026-12-31','',1,1)",
                    [(g,g) for g in groups])
-    db.executemany("INSERT INTO tr_stock VALUES(?,'W','O','自有',100,'2026-01-01')",
+    db.executemany("INSERT INTO tr_stock(sku,warehouse,owner,kind,on_hand,updated_on) VALUES(?,'W','O','自有',100,'2026-01-01')",
                    [(f"S{i:06}",) for i in range(count)])
     db.executemany("INSERT INTO tr_items VALUES(?,?,?,200,150,100,'W','O')",
                    [(groups[i%100], f"S{i:06}", f"商品{i}") for i in range(count)])

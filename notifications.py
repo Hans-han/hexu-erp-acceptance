@@ -113,14 +113,25 @@ def render(payload, report_id, day, cutoff, revision=1):
         target=alert_lines if warning else normal_lines
         if len(target)>=MAX_CLIENTS:
             continue
-        target.append('%s · %s\n当日 %s｜本月 %s｜7 日均 %s｜余额 %s（快照 %s）'%(
-            label,state,money(row['当日消耗（元）']),money(row['报表查询月已完成日累计（元）']),
-            money(row['近七日日均消耗（元）']),money(row['可用余额（元）']),plain(row['钱包最早快照日'] or '待补',16)))
+        if day[:7]!=cutoff[:7]:
+            monthly = '上月截至 '+cutoff+' 累计 '+money(row.get('消耗截止日所属月累计（元）'))+'｜本月尚无完整投放日'
+        else:
+            monthly = '本月 '+money(row['报表查询月已完成日累计（元）'])
+        observed = row.get('钱包最早采集时点（北京）')
+        if observed:
+            snapshot = plain(observed[:19],19).replace('T',' ')+' 北京时间'
+        elif row['钱包最早快照日']:
+            snapshot = plain(row['钱包最早快照日'],16)+'，时点待补'
+        else:
+            snapshot = '待补'
+        target.append('%s · %s\n当日 %s｜%s｜7 日均 %s｜余额 %s（最早快照 %s）'%(
+            label,state,money(row['当日消耗（元）']),monthly,
+            money(row['近七日日均消耗（元）']),money(row['可用余额（元）']),snapshot))
     display=(alert_lines+normal_lines)[:MAX_CLIENTS]
     prefix='广告经营日报 · %s\n消耗截止 %s，金额单位为元。共 %d 位客户，%d 位需关注。'%(day,cutoff,count,alerts)
     if revision>1:
         prefix=f'修订版 V{revision} · '+prefix
-    if day[:7]!=cutoff[:7]:
+    if not count and day[:7]!=cutoff[:7]:
         prefix+='\n截至本报消耗日期，本月尚无完整投放日。'
     suffix='\n完整明细见 ERP 报表中心 #%d。'%report_id
     if count>len(display):
@@ -159,7 +170,7 @@ def correction_message(db,reports):
     lines = ['广告经营日报修订 · %d 份报表'%len(reports)]
     fields = [('当日消耗（元）','消耗'),('消耗截止日所属月累计（元）','截止月累计'),
               ('近七日日均消耗（元）','7日均耗'),('可用余额（元）','余额'),('钱包最早快照日','快照'),
-              ('预计可投天数','可投天数'),('状态','状态')]
+              ('钱包最早采集时点（北京）','最早采集时间（北京）'),('预计可投天数','可投天数'),('状态','状态')]
     shown = 0
     for item in reports:
         lines.append(f"\n{item['issue']} 出报 · 消耗截至 {item['end_day']} · V{item['revision']} · #{item['id']}")
@@ -174,7 +185,7 @@ def correction_message(db,reports):
             changes = []
             for key,title in fields:
                 if key in row and before.get(key)!=row[key]:
-                    value=money(row[key]) if key.endswith('（元）') else plain(row[key] or '待补',16)
+                    value=money(row[key]) if key.endswith('（元）') else plain((row[key] or '待补')[:19],19)
                     changes.append(title+' '+value)
             if changes:
                 lines.append(plain(name)+ '　'+'｜'.join(changes))

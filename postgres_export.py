@@ -72,6 +72,10 @@ def table_ddl(db, table, sql):
     if len(checks) != len(re.findall(r'\bCHECK\s*\(', sql, re.I)) or ' COLLATE ' in sql.upper():
         raise ValueError(f'Unsupported table constraint in {table}')
     for expr in checks:
+        if expr == "typeof(version)='integer' AND version>0" and table == 'ad_record_versions':
+            # The target column is already a typed bigint.
+            fields.append('CHECK ("version">0)')
+            continue
         if expr not in CHECKS:
             raise ValueError(f'Unsupported CHECK in {table}')
         fields.append(f'CHECK ({expr})')

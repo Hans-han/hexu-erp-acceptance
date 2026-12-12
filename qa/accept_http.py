@@ -171,7 +171,7 @@ def run_cases(http, password, token, day, mcp_token):
         active=get("/api/openapi.json")
         packaged=json.loads((ROOT/"openapi.json").read_text())
         return [active==packaged,len(active["paths"]),sum(len(ops) for ops in active["paths"].values())]
-    case("H07","运行时接口契约与发行包一致",[True,81,97],docs)
+    case("H07","运行时接口契约与发行包一致",[True,82,98],docs)
     sku="ACCEPT-T"
     get("/api/trade/groups",dict(code="M-G",name="导入验收",client="机器客户",brand="机器品牌",starts_on=day,ends_on=day,
         items=[dict(sku=sku,name="测试品",warehouse="代发仓",kind="代发",cost_cents=1500,supply_cents=2500)]))
@@ -327,6 +327,12 @@ def run_cases(http, password, token, day, mcp_token):
         get("/api/finance-control",dict(action="close",reason="独立测试库月结",through=through))
         return get("/api/finance-control")["closed_through"]
     case("C02","隔离测试库关账与回读","2000-01-31",closing)
+    def audit_export():
+        login()
+        exported=get("/api/trace?export=csv&q=finance-control")
+        logs=get("/api/trace?q=trace")
+        return [exported["count"]>0, "finance-control" in exported["csv"], any(r["action"]=="/api/trace" for r in logs["rows"])]
+    case("C03","管理员导出日志并追溯导出行为",[True,True,True],audit_export)
     return checks
 
 def main():

@@ -56,7 +56,14 @@ export async function renderJobs(page,ui) {
       <p class="muted" data-retail-help hidden>用订单来源行号匹配终端实付。已有历史退款时，在 refund_amounts 单元格内按售后来源单号填入 JSON，例如 {"REF-1":1200}。</p>
       <label hidden data-correction>消耗修订原因（选填）<input name="reason" maxlength="200" placeholder="仅需重新应用历史文件时填写">
       <span class="muted">填写后按独立批次修订已有消耗，保留修改前后的金额。常规导入请留空。</span></label>
-      <div class="actions"><button type="button" class="btn secondary" data-template>下载模板</button><button class="btn primary" type="submit">导入数据</button></div><div role="status" aria-live="polite"></div>
+      <div class="actions"><button type="button" class="btn secondary" data-template>下载模板</button><button class="btn primary" type="submit">预览导入</button></div>
+      <div role="status" aria-live="polite"></div>
+      <section data-preview hidden>
+        <h3>核对本次导入</h3>
+        <p data-preview-info></p>
+        <ul data-preview-examples></ul>
+        <button class="btn primary" type="button" data-confirm-import>确认导入</button>
+      </section>
     </form></section>
     <section class="panel"><div class="panel-head"><h2>生成报表</h2></div>
     <form id="job-export" class="stack"><label>报表类型<select name="kind"><option value="orders">内部订单明细（含两侧价格）</option>${options(["customer","brand","ads"])}</select></label>
@@ -107,8 +114,30 @@ export async function renderJobs(page,ui) {
       box.scrollIntoView({block:"start"});
     } catch(err) {ui.toast(err.message);}
   };});
-  let revisionId;
-  imp.addEventListener("change",()=>{revisionId=null;});
+  let revisionId, pendingImport, importing=false;
+  const previewBox=imp.querySelector("[data-preview]");
+  const confirmImport=imp.querySelector("[data-confirm-import]");
+  const importFields=[imp.elements.kind,imp.elements.file,imp.elements.reason,imp.querySelector("[data-template]")];
+  function clearPreview() {
+    pendingImport=null;
+    previewBox.hidden=true;
+    previewBox.querySelector("[data-preview-examples]").replaceChildren();
+    confirmImport.disabled=true;
+    formInfo(imp,"");
+  }
+  function resetImport() {
+    revisionId=null;
+    clearPreview();
+  }
+  imp.addEventListener("input",resetImport);
+  imp.addEventListener("change",resetImport);
+  function lockImport(busy) {
+    importing=busy;
+    for(const field of importFields)field.disabled=busy;
+    imp.querySelector("[type=submit]").disabled=busy||viewer;
+    confirmImport.disabled=busy||viewer||!pendingImport;
+  }
+  clearPreview();
   async function getReport(id) {
     const item=await ui.api("/api/jobs/reports/"+id+"/download");
     const binary=atob(item.content);
@@ -128,22 +157,54 @@ export async function renderJobs(page,ui) {
   };
   imp.onsubmit=async event=>{
     event.preventDefault();
+    if(importing || viewer)return;
+    clearPreview();
     const file=imp.elements.file.files[0];
     if (!file || file.size>3*1024*1024) {formInfo(imp,"请选择小于等于 3 MiB 的 UTF-8 CSV 文件。",true);return;}
-    const button=imp.querySelector("[type=submit]");
-    button.disabled=true;
+    lockImport(true);
+    formInfo(imp,"正在核对文件与当前数据…");
     try {
       const body={kind:imp.elements.kind.value,text:await file.text(),filename:file.name};
       const reason=imp.elements.reason.value.trim();
       if(body.kind==="spend" && reason) {
-        if(!confirm("确认按此文件修订历史消耗？此操作将覆盖对应账户和日期的现有金额。"))return;
         revisionId ||= globalThis.crypto?.randomUUID?.()||("rev-"+Date.now()+"-"+Math.random().toString(36).slice(2));
         Object.assign(body,{revision_id:revisionId,revision_reason:reason});
       }
+      const preview=await post(ui,"/import",{...body,preview:true});
+      if(preview.duplicate) {
+        formInfo(imp,"此批次已处理，无需再次导入。");
+        return;
+      }
+      if(!preview.preview_token)throw Error("未收到有效的预览版本，请刷新页面后重试。");
+      previewBox.querySelector("[data-preview-info]").textContent=
+        `${file.name} · ${types[body.kind]} · ${preview.count} 行 · ${preview.conflicts} 项冲突`+
+        (body.revision_reason?` · 修订原因：${body.revision_reason}`:"");
+      const list=previewBox.querySelector("[data-preview-examples]");
+      for(const example of preview.examples) {
+        const item=document.createElement("li");
+        item.textContent=example;
+        list.append(item);
+      }
+      pendingImport={...body,preview_token:preview.preview_token};
+      previewBox.hidden=false;
+      confirmImport.textContent=body.revision_id?"确认修订消耗":"确认导入";
+      formInfo(imp,preview.conflicts?"请核对冲突与覆盖范围，确认后才会提交。":"预览完成，尚未提交。",!!preview.conflicts);
+    } catch(err) {formInfo(imp,err.message,true);} finally {lockImport(false);}
+  };
+  confirmImport.onclick=async()=>{
+    if(importing || viewer || !pendingImport)return;
+    const body=pendingImport;
+    clearPreview();
+    lockImport(true);
+    formInfo(imp,"正在提交已核对的文件…");
+    try {
       const result=await post(ui,"/import",body);
       ui.toast(result.duplicate?"此批次已处理，无重复记账":summary(result.summary));
       await ui.refresh();
-    } catch (err) {formInfo(imp,err.message,true);} finally {button.disabled=false;}
+    } catch(err) {
+      const hint=/冲突|版本|数据已|预览|过期/.test(err.message)?" 请刷新预览，核对最新数据后再确认。":"";
+      formInfo(imp,err.message+hint,true);
+    } finally {lockImport(false);}
   };
   exp.elements.kind.onchange=()=>{
     const kind=exp.elements.kind.value;

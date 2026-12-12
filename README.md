@@ -44,6 +44,14 @@ flowchart TB
 
 [查看全部 14 张图与 Mermaid 源文件](docs/diagrams/README.md) · [下载总图源码](docs/diagrams/00%20业务模块总流程图.mmd)
 
+## 操作日志与并发导入
+
+管理员打开「接口与岗位 → 操作日志」，可按北京时间、人员、关键词和处理结果筛选并导出 CSV。使用请求编号关联业务变更。导入文件先预览，冲突时核对后重新提交。
+
+[日志字段与冲突处理](TRACE_UI.md) · [并发验收](qa/import-burst.json) · [库存查询基准](qa/reservation-benchmark.json) · [回归测试汇总](qa/trace-release.json)
+
+旧库升级前请先做好备份，停止旧版 Web、采集器及 Worker，执行下方初始化步骤重建版本与库存预占数据，再启动同版本服务。读取旧审计记录时只迁移当时已记录的内容。
+
 ## 试运营功能与启用方式
 
 升级旧库前请备份并暂停旧版写入，使用同一版本的 `python3 server.py --init` 或 Compose 的 init 服务完成建表，再启动 Web 和 Worker。先在副本中验证客户归属、审批和关账。新建内部账号与客户账号使用不同入口。

@@ -29,7 +29,7 @@ class WorkbenchReads(unittest.TestCase):
                                        quantity=3, occurred_on="2026-11-01"))
         trade.enter_order(self.db, dict(source_id="p", order_no="p", group_code="B", sku="S",
                                         qty=1, status="待发货", ordered_on="2026-11-02"))
-        self.db.execute("INSERT INTO tr_stock VALUES('X','W','Brand','代发',NULL,NULL)")
+        self.db.execute("INSERT INTO tr_stock(sku,warehouse,owner,kind,on_hand,updated_on) VALUES('X','W','Brand','代发',NULL,NULL)")
         rows = self.read("get_stock", {"sku":"S"})["rows"]
         self.assertEqual(rows, [r for r in trade.stocks(self.db) if r["sku"]=="S"])
         self.assertEqual([r["available"] for r in rows], [None, 2])

@@ -61,7 +61,6 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
       const names={admin:'管理员',editor:'通用编辑',operations:'运营',finance:'财务',viewer:'只读'};
       const targets=staff.filter(r=>r.role!=='admin').map(r=>[r.name,r.name]);
       const internal=staff.filter(r=>!['admin','customer'].includes(r.role)).map(r=>[r.name,r.name]);
-      const audit=(await api('/api/audit')).rows;
       parts.push(panel('客户门户账号',clients.length?
         '<p>仅开放所选客户的订单、对账单、预存与广告余额。请核实客户全称，账号创建后不可转让。</p>'+
         form('staff/credentials',input('operation','','hidden','create')+input('kind','','hidden','customer')+
@@ -70,8 +69,7 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
           :'<p>请先在开团管理或广告账户中登记客户。</p>'));
       parts.push(panel('账号管理',form('staff/credentials',select('operation','操作',[['create','新增只读账号'],['reset','重置非管理员密码']])+input('username','账号')+input('password','新密码','password','','required minlength="12" maxlength="256" autocomplete="new-password"'),'保存账号')+
         (targets.length?form('staff/status',select('username','账号',targets)+select('enabled','账号状态',[['0','停用'],['1','启用']]),'更新账号状态'):'')));
-      const auditRows=rows=>table(['序号','经办人','动作','北京时间'],rows.map(r=>[r.id,r.name,r.action,beijing(r.created_at)]));
-      parts.push(panel('审计查询','<form id="audit-filter"><label>经办人<input name="user"></label><button>查询</button></form><div id="audit-results">'+auditRows(audit)+'</div><button id="audit-more" '+(audit.length===50?'':'hidden')+'>下一页</button>'));
+      parts.push(panel('操作日志',tracePanel(input)));
       const delivery=info.notifications.recent;
       parts.push(panel('飞书送达核对',table(['报表 ID','日期','状态','尝试次数'],delivery.map(r=>[r.report_id,r.day,r.status,r.attempts]))+
         form('notifications/resolve',qty('report_id','报表 ID',1)+select('received','已人工核对群消息',[['','请选择'],['yes','已收到，确认送达'],['no','未收到，请安排补发']]),'提交核对结果')));
@@ -80,23 +78,7 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
   }
   root.innerHTML='<div class="stack">'+parts.join('')+'</div>';
   for(const button of root.querySelectorAll('[data-queue]'))button.onclick=()=>renderWorkflow(page,ui,{...offsets,[button.dataset.queue]:Number(button.dataset.offset)});
-  const filter=root.querySelector('#audit-filter');
-  if(filter){
-    const more=root.querySelector('#audit-more');
-    const results=root.querySelector('#audit-results');
-    let user='',before=results.querySelector('tbody tr:last-child td')?.textContent;
-    const load=async(next)=>{
-      try{
-        const params=new URLSearchParams({user});
-        if(next&&before)params.set('before',before);
-        const {rows}=await api('/api/audit?'+params);
-        results.innerHTML=table(['序号','经办人','动作','北京时间'],rows.map(r=>[r.id,r.name,r.action,beijing(r.created_at)]));
-        before=rows.at(-1)?.id;more.hidden=rows.length<50;
-      }catch(error){ui.toast(error.message);}
-    };
-    filter.onsubmit=e=>{e.preventDefault();user=filter.elements.user.value.trim();load(false);};
-    more.onclick=()=>load(true);
-  }
+  if(page==='connections'&&role==='admin')bindTrace(ui,table,beijing);
   for(const f of root.querySelectorAll('form[data-path]'))f.onsubmit=async event=>{
     event.preventDefault();
     const body=Object.fromEntries(new FormData(f));
@@ -115,4 +97,140 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
       await api('/api/'+f.dataset.path,{method:'POST',body});ui.toast('已保存');await ui.refresh();
     }catch(error){f.querySelector('[role=status]').textContent=error.message;}finally{button.disabled=false;}
   };
+}
+
+const traceStatuses={ok:'成功',conflict:'冲突',rejected:'已拒绝',error:'错误',duplicate:'重复',preview:'预览',pending:'待处理'};
+
+function tracePanel(input){
+  const options=Object.entries(traceStatuses).map(([key,name])=>'<option value="'+key+'">'+name+'</option>').join('');
+  return '<form id="audit-filter" class="stack">'+
+    '<div class="form-grid">'+input('user','经办人','text','','autocomplete="off"')+
+    input('start','开始日期（北京时间）','date','','')+input('end','结束日期（北京时间）','date','','')+
+    input('q','关键词','search','','placeholder="操作、对象、请求编号"')+
+    '<label>结果<select name="result"><option value="">全部结果</option>'+options+'</select></label></div>'+
+    '<div class="actions"><button class="btn primary">查询</button><button type="reset" class="btn">重置</button>'+
+    '<button class="btn" type="button" id="audit-export">导出筛选结果 CSV</button>'+
+    '<span id="audit-status" class="muted" role="status" aria-live="polite"></span></div>'+
+    '<div id="audit-results"></div><div class="actions">'+
+    '<button id="audit-prev" type="button" class="btn" hidden>上一页</button>'+
+    '<span id="audit-page" class="muted"></span>'+
+    '<button id="audit-more" type="button" class="btn" hidden>下一页</button></div></form>';
+}
+
+export function tracePath(filters,before=null,csv=false){
+  const params=new URLSearchParams();
+  for(const field of ['user','start','end','q','result']){
+    const value=filters[field]?.trim();
+    if(value)params.set(field,value);
+  }
+  if(params.get('start')&&params.get('end')&&params.get('start')>params.get('end'))throw Error('结束日期不能早于开始日期');
+  if(before!=null)params.set('before',before);
+  if(csv)params.set('export','csv');
+  return '/api/trace?'+params;
+}
+
+// Each response contains a fresh header. Keep embedded newlines in quoted data intact.
+export async function traceCSV(api,filters,before,progress,limit=16*1024*1024){
+  const parts=['\uFEFF'];
+  let header,count=0,size=0;
+  do{
+    const page=await api(tracePath(filters,before,true));
+    const text=page.csv.replace(/^\uFEFF/,'');
+    const split=text.indexOf('\n');
+    const columns=(split<0?text:text.slice(0,split)).trimEnd();
+    if(!Number.isSafeInteger(page.count)||page.count<0||(!columns&&page.count)||
+       (header!=null&&header!==columns))throw Error('导出格式变化，请重新查询');
+    if(header==null){
+      header=columns;
+      parts.push(header+'\r\n');
+    }
+    if(page.count){
+      const body=text.slice(split+1);
+      if(split<0||!body)throw Error('日志导出内容不完整');
+      parts.push(body);
+      if(!body.endsWith('\n'))parts.push('\r\n');
+      size+=new TextEncoder().encode(body).length;
+      count+=page.count;
+      progress(count);
+    }
+    const next=page.next_before;
+    if(next!=null&&(!page.count||!Number.isSafeInteger(next)||next<=0||(before!=null&&next>=before))){
+      throw Error('日志分页异常，请重新查询');
+    }
+    before=next;
+  }while(before!=null&&size<limit);
+  return {blob:new Blob(parts,{type:'text/csv;charset=utf-8'}),count,before};
+}
+
+function bindTrace({root,api},table,beijing){
+  const form=root.querySelector('#audit-filter');
+  const get=id=>form.querySelector('#audit-'+id);
+  const prev=get('prev'),next=get('more'),save=get('export'),status=get('status');
+  let filters={},pages=[null],after=null,resume=null,segment=1,busy=false;
+  function resetExport(){
+    resume=null;
+    segment=1;
+    save.textContent='导出筛选结果 CSV';
+  }
+  async function run(label,fn){
+    if(busy)return;
+    busy=true;
+    status.textContent=label;
+    const values=Object.fromEntries(new FormData(form));
+    for(const item of form.elements)item.disabled=true;
+    try{await fn(values);}
+    catch(error){status.textContent=error.message;}
+    finally{
+      for(const item of form.elements)item.disabled=false;
+      busy=false;
+    }
+  }
+  function load(target){
+    return run('正在读取…',async values=>{
+      const selected=target?filters:values;
+      const sequence=target||[null];
+      const data=await api(tracePath(selected,sequence.at(-1)));
+      if(!form.isConnected)return;
+      if(!target)resetExport();
+      filters=selected;
+      pages=sequence;
+      after=data.next_before;
+      get('results').innerHTML=table(['序号','北京时间','经办人','操作','对象','结果','详情','请求编号'],
+        data.rows.map(r=>[r.id,beijing(r.created_at),r.name,r.action,r.object,
+          traceStatuses[r.result]||r.result,r.details,r.request_id]));
+      get('page').textContent='第 '+pages.length+' 页 · 本页 '+data.rows.length+' 条';
+      prev.hidden=pages.length===1;
+      next.hidden=after==null;
+      status.textContent='';
+    });
+  }
+  form.onsubmit=e=>{e.preventDefault();load();};
+  form.onreset=()=>queueMicrotask(()=>{resetExport();load();});
+  form.oninput=()=>{
+    resetExport();
+    prev.hidden=next.hidden=true;
+    status.textContent='筛选条件已修改，请查询刷新列表。';
+  };
+  prev.onclick=()=>load(pages.slice(0,-1));
+  next.onclick=()=>load([...pages,after]);
+  save.onclick=()=>run('正在导出…',async values=>{
+    const result=await traceCSV(api,values,resume,n=>{
+      if(!form.isConnected)throw Error('已离开操作日志');
+      status.textContent='已读取 '+n+' 条…';
+    });
+    if(!result.count){status.textContent='没有可导出的记录。';return;}
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(result.blob);
+    link.download='操作日志-'+segment+'.csv';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    status.textContent='第 '+segment+' 段共 '+result.count+' 条。'+(result.before==null?'已导出全部结果。':'请继续下载下一段。');
+    if(result.before==null)resetExport();
+    else{
+      resume=result.before;
+      segment++;
+      save.textContent='继续下载第 '+segment+' 段 CSV';
+    }
+  });
+  load();
 }

@@ -1,4 +1,5 @@
 {
+  "x-import-preview": true,
   "openapi": "3.0.3",
   "info": {
     "title": "禾序 ERP 机器导入及试点业务接口",
@@ -16,6 +17,18 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "preview_token": {
+                      "type": "string"
+                    },
+                    "conflicts": {
+                      "type": "integer"
+                    },
+                    "examples": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "id": {
                       "type": "integer"
                     },
@@ -174,6 +187,14 @@
                             "qty"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       }
                     }
                   },
@@ -226,6 +247,14 @@
                             "quantity"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       }
                     }
                   },
@@ -271,6 +300,14 @@
                             "retail_total_cents"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       }
                     }
                   },
@@ -330,6 +367,14 @@
                             "qty"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       }
                     }
                   },
@@ -388,6 +433,14 @@
                             "amount"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       }
                     }
                   },
@@ -431,6 +484,14 @@
                             "spend"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       },
                       "revision_id": {
                         "type": "string",
@@ -485,6 +546,14 @@
                             "balance"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       }
                     }
                   },
@@ -532,6 +601,14 @@
                             "start_date"
                           ]
                         }
+                      },
+                      "preview": {
+                        "type": "boolean",
+                        "description": "仅读取业务版本，返回 preview_token，不入账"
+                      },
+                      "preview_token": {
+                        "type": "string",
+                        "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                       }
                     }
                   }
@@ -1869,6 +1946,95 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/trace": {
+      "get": {
+        "summary": "trace",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "export",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "仅管理员。起止日期均为北京时间。export=csv 分页返回 csv、count、next_before。"
       }
     },
     "/api/portal": {
@@ -3637,11 +3803,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
               }
             }
           }
-        }
+        },
+        "description": "修改现有数据必须传所选业务日的 expected_version，版本冲突返回 409。新增默认版本 0。"
       }
     },
     "/api/ads/wallets": {
@@ -3679,11 +3852,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
               }
             }
           }
-        }
+        },
+        "description": "修改现有数据必须传所选业务日的 expected_version，版本冲突返回 409。新增默认版本 0。"
       }
     },
     "/api/ads/limits": {
@@ -4641,6 +4821,18 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "preview_token": {
+                      "type": "string"
+                    },
+                    "conflicts": {
+                      "type": "integer"
+                    },
+                    "examples": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "id": {
                       "type": "integer"
                     },
@@ -4753,6 +4945,14 @@
                     "minLength": 1,
                     "maxLength": 200,
                     "description": "修订原因"
+                  },
+                  "preview": {
+                    "type": "boolean",
+                    "description": "仅读取业务版本，返回 preview_token，不入账"
+                  },
+                  "preview_token": {
+                    "type": "string",
+                    "description": "提交预览时的令牌；若版本不一致则整批返回 409，重新预览后人工确认"
                   }
                 }
               }

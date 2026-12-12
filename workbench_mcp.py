@@ -204,11 +204,22 @@ def endpoint(environ):
             return reply(error=(-32601, "未知方法"))
         if not isinstance(call,str) or call not in CATALOG:
             return reply(error=(-32602, "未知工具"))
+        import audit_log
+        audit_log.identify(environ,who['name'])
+        environ['erp.action']='MCP '+call
+        if isinstance(params.get('arguments'),dict):
+            environ['erp.info']=audit_log.safe(params['arguments'])
+        if writing:
+            audit_log.begin(db,environ)
         try:
             result = execute(db, who, call, params.get("arguments", {}), scopes)
         except (ValueError, LookupError, sqlite3.IntegrityError) as exc:
             db.rollback()
+            audit_log.event(db,environ,'rejected')
             return reply({"isError":True,"content":[{"type":"text","text":str(exc)}]})
+        if not writing:
+            db.commit()
+        audit_log.finish(db,environ,result)
         return reply({"structuredContent":result,"content":[{"type":"text","text":json.dumps(result,ensure_ascii=False)}]})
 
 

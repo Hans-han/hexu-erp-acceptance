@@ -50,7 +50,11 @@ python3 erp_cli.py --demo product-get --sku SAMPLE-01
 python3 erp_cli.py sheet-import --spreadsheet-token "$SHEET_TOKEN" --sheet-id "$SHEET_ID" --range A1:D2 --kind spend
 ```
 
-默认预览。先核对业务类型、数据行数和批次摘要，确认后用同一命令追加 `--apply --expect-digest "$PREVIEW_DIGEST"`。提交时需在操作员环境设置 ERP_URL 与受限 ERP_IMPORT_TOKEN。先登记 accounts，再登记 spend 与 wallets。在网站「消耗与余额」选择相应日期，核对当日、月累计、钱包余额与快照日期。完全相同的批次重投会返回重复回执。
+未设置 ERP_IMPORT_TOKEN 时只在本机核对表格，结果含 local_only。提交前，先在操作员环境设置 ERP_URL 和受限 ERP_IMPORT_TOKEN，再执行上面的预览命令。ERP 将收到本批数据以生成预览凭证，预览不入账。核对表格、类型、行数和摘要，把返回的 digest 与 preview_token 分别保存在 PREVIEW_DIGEST 和 PREVIEW_TOKEN，原命令追加 `--apply --expect-digest "$PREVIEW_DIGEST" --preview-token "$PREVIEW_TOKEN"` 才能提交。如预览过期或遇到冲突，必须重新预览核对。不得把凭证提交到仓库。
+
+消耗 A 改 B 后确需恢复为 A 时，在预览和提交两次命令中都加上 `--revision-id fix-20261212-01 --revision-reason "核对账单后恢复原金额"`。修订号每次纠正独立，重投同一次修订沿用相同编号和原因。飞书表格版号只用于核查，不自动当作业务修订号。
+
+先登记 accounts，再登记 spend 与 wallets。在网站「消耗与余额」选择相应日期，核对当日、月累计、钱包余额与快照日期。完全相同的批次重投会返回重复回执。
 
 此流程用于指定范围的单次导入。来源若是飞书多维表格（Bitable），要另行核实表类型、字段和授权，再接入记录接口。签名群日报和员工私聊查询各自独立运行。
 

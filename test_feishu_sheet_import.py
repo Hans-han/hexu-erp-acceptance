@@ -10,10 +10,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from erp_cli import Client
+from erp_cli import Client, ClientError
 import feishu_sheet_import as imp
 from qa.accept_http import HTTP
 import server
+import trade
 
 
 class FeishuSheetImport(unittest.TestCase):
@@ -44,9 +45,10 @@ class FeishuSheetImport(unittest.TestCase):
                 self.assertNotIn("ERP_DB",kwargs["env"])
                 return subprocess.CompletedProcess(cmd,0,stdout=json.dumps(self.fixture()).encode())
             with patch.object(imp.subprocess,"run",side_effect=read):
-                view = imp.import_range(self.args, None)
+                view = imp.import_range(self.args, client)
                 self.assertEqual((view["row_count"],view["mode"]),(1,"preview"))
                 self.args.apply = True
+                self.args.preview_token = view["preview_token"]
                 self.args.expect_digest = "changed"
                 with self.assertRaisesRegex(ValueError,"摘要"):
                     imp.import_range(self.args, client)
@@ -57,6 +59,46 @@ class FeishuSheetImport(unittest.TestCase):
             with contextlib.closing(server.connect()) as db:
                 self.assertEqual(db.execute("SELECT client FROM ad_accounts WHERE account_id=?",
                                              (self.grid[1][0],)).fetchone()[0],"训练客户")
+
+    def test_real_http_stale_preview_and_explicit_return_to_original(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        cfg = {"ERP_DEMO":"1", "ERP_DB":str(Path(root.name)/"db"),
+               "ERP_IMPORT_TOKEN":secrets.token_urlsafe(32), "ERP_IMPORT_KINDS":"spend"}
+        with patch.dict(os.environ,cfg):
+            server.initialize()
+            service = HTTP("tcp")
+            self.addCleanup(service.close)
+            client = Client(f"http://127.0.0.1:{service.srv.server_port}")
+            day = trade.today().isoformat()
+            def preview(amount, revision=None):
+                args = argparse.Namespace(**vars(self.args))
+                args.range, args.kind = "A1:C2", "spend"
+                if revision:
+                    args.revision_id, args.revision_reason = revision, "恢复已核实金额"
+                grid = [["account_id","date","spend"],["QC-20168",day,amount]]
+                with patch.object(imp,"read_range",return_value=(grid, 1)):
+                    result = imp.import_range(args,client)
+                args.apply = True
+                args.preview_token, args.expect_digest = result["preview_token"], result["digest"]
+                def apply():
+                    with patch.object(imp,"read_range",return_value=(grid,1)):
+                        return imp.import_range(args,client)["receipt"]
+                return apply
+
+            preview(12345)()
+            stale = preview(14444)
+            preview(13000)()
+            with self.assertRaisesRegex(ClientError,"预览"):
+                stale()
+            corrected = preview(12345, "spend-dec-01")
+            receipt, retry = corrected(), corrected()
+            self.assertFalse(receipt["duplicate"])
+            self.assertTrue(retry["duplicate"])
+            self.assertEqual(receipt["id"],retry["id"])
+            with contextlib.closing(server.connect()) as db:
+                self.assertEqual(db.execute("SELECT spend FROM ad_spend WHERE account_id='QC-20168' "
+                                            "AND date=?", (day,)).fetchone()[0],12345)
 
     def test_truncation_and_shape_must_fail_before_import(self):
         for issue in ("truncated","missing_row","range","missing_column","formula","bad_type"):

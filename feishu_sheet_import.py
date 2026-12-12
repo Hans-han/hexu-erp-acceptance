@@ -74,7 +74,10 @@ def add_arguments(sub):
     parser.add_argument("--range", required=True, help="包含一行 ERP 模板表头的矩形范围，例如 A1:E2")
     parser.add_argument("--kind", required=True, choices=tuple(jobs.FIELDS))
     parser.add_argument("--apply", action="store_true", help="将校验通过的业务行发送至 ERP")
-    parser.add_argument("--expect-digest", help="只接受与此前预览一致的批次摘要")
+    parser.add_argument("--expect-digest", help="提交时提供先前预览的批次摘要")
+    parser.add_argument("--preview-token", help="提交时使用 ERP 返回的预览凭证")
+    parser.add_argument("--revision-id", help="消耗纠正批次号，8–100 位英文字母、数字、短横线或下划线")
+    parser.add_argument("--revision-reason", help="消耗纠正原因，须与修订批次号同时提供")
 
 
 def read_range(token, sheet_id, a1, bounds):
@@ -122,17 +125,52 @@ def import_range(args, client):
     top, left, bottom, right = bounds
     if not 1 <= bottom-top <= jobs.ROW_LIMIT or not 1 <= right-left+1 <= len(jobs.FIELDS[args.kind]):
         raise ValueError("范围须覆盖模板列、一行表头和 1 至 10000 行数据")
-    if args.apply and not os.getenv("ERP_IMPORT_TOKEN"):
+    token = os.getenv("ERP_IMPORT_TOKEN")
+    preview_token = getattr(args, "preview_token", None)
+    revision_id = getattr(args, "revision_id", None)
+    reason = getattr(args, "revision_reason", None)
+    if args.apply and not token:
         raise ValueError("入库需要 ERP_IMPORT_TOKEN")
+    if args.apply and (not preview_token or not args.expect_digest):
+        raise ValueError("请先在已配置 ERP_IMPORT_TOKEN 的环境预览，再提供 --expect-digest 和 --preview-token")
+    if not args.apply and preview_token is not None:
+        raise ValueError("--preview-token 仅用于 --apply")
+    if revision_id is not None or reason is not None:
+        if (args.kind != "spend" or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", revision_id or "")
+                or not reason or not 1 <= len(reason.strip()) <= 200):
+            raise ValueError("仅消耗可纠正，须填写 8–100 位修订编号和 1–200 字原因")
     grid, revision = read_range(args.spreadsheet_token, args.sheet_id, a1, bounds)
     payload = encode_records(args.kind, grid, top)
+    if revision_id:
+        payload.update(revision_id=revision_id, revision_reason=reason.strip())
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",",":")).encode()
     digest = hashlib.sha256(canonical).hexdigest()
     if args.expect_digest is not None and args.expect_digest != digest:
         raise ValueError("业务数据与预览摘要不同，请重新核对")
     report = {"mode":"apply" if args.apply else "preview", "range":a1, "kind":args.kind,
               "row_count":len(payload["rows"]), "digest":digest, "spreadsheet_revision":revision}
-    if args.apply:
-        report["receipt"] = client.request("/api/v1/import", data=payload,
-                                           headers={"Authorization":"Bearer "+os.environ["ERP_IMPORT_TOKEN"]})
+    if revision_id:
+        report.update(revision_id=revision_id, revision_reason=reason.strip())
+    if token and client is not None:
+        # A legacy server would ignore preview=True and import the rows immediately.
+        capabilities = client.request("/api/openapi.json")
+        if not isinstance(capabilities, dict) or capabilities.get("x-import-preview") is not True:
+            raise ValueError("ERP 服务不支持安全预览，未发送本批数据，请先升级")
+        headers = {"Authorization":"Bearer "+token}
+        if args.apply:
+            # The user must preview again on conflict. Never refresh the server token here.
+            report["receipt"] = client.request("/api/v1/import", data=dict(payload, preview_token=preview_token),
+                                               headers=headers)
+        else:
+            result = client.request("/api/v1/import", data=dict(payload, preview=True), headers=headers)
+            if not isinstance(result, dict) or not result.get("preview_token"):
+                raise ValueError("ERP 未返回预览凭证，请核对服务版本")
+            report["preview_token"] = result["preview_token"]
+            for key in ("duplicate", "conflicts", "examples"):
+                if key in result:
+                    report[key] = result[key]
+    elif args.apply:
+        raise ValueError("提交需要连接 ERP")
+    else:
+        report["local_only"] = True
     return report

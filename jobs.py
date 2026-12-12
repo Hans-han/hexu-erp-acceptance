@@ -311,6 +311,7 @@ def apply_rows(db, kind, rows, batch_id, correcting=False):
     import trade
     summary = dict(inserted=0, updated=0, duplicate=0, stale=0, conflict=0, failed=0)
     vouchers = {}
+    spend_seen = {}
 
     def record(result, amount=1):
         result = result or {}
@@ -345,6 +346,8 @@ def apply_rows(db, kind, rows, batch_id, correcting=False):
                 if correcting and not old:
                     raise ValueError("修订仅适用于已有消耗记录")
                 amounts = (data["spend"],data.get("eligible",data["spend"]))
+                if spend_seen.setdefault(key,amounts)!=amounts:
+                    raise ValueError("同批同一账户日期的消耗金额冲突")
                 if old and tuple(old)==amounts:
                     record({"duplicate": True})
                     continue
@@ -378,15 +381,24 @@ def apply_rows(db, kind, rows, batch_id, correcting=False):
     return summary
 
 
-def import_rows(db, kind, raw, source="手工导入", **options):
+def prepare_csv(kind,raw):
+    """Normalize at most 10,000 rows before taking the SQLite writer slot."""
+    check_kind(kind)
+    try:
+        return list(normalized_rows(kind,raw))
+    except csv.Error:
+        raise ValueError("CSV 格式无效，请检查引号和分隔符") from None
+
+
+def import_rows(db, kind, raw, source="手工导入", *, prepared=None, **options):
     check_kind(kind)
     if not isinstance(raw, str) or len(raw.encode("utf-8")) > LIMIT:
         raise ValueError("文件过大或格式错误")
     digest = hashlib.sha256(raw.lstrip("\ufeff").replace("\r\n","\n").encode()).hexdigest()
-    return import_batch(db,kind,normalized_rows(kind,raw),digest,source,**options)
+    return import_batch(db,kind,prepared if prepared is not None else prepare_csv(kind,raw),digest,source,**options)
 
 
-def import_batch(db,kind,rows,digest,source,*,revision_id=None,revision_reason=None,actor="系统"):
+def import_batch(db,kind,rows,digest,source,*,revision_id=None,revision_reason=None,actor="系统",guard=False,preview=False,preview_token=None):
     correcting = revision_id is not None or revision_reason is not None
     reason = ""
     if correcting:
@@ -397,6 +409,13 @@ def import_batch(db,kind,rows,digest,source,*,revision_id=None,revision_reason=N
         reason = revision_reason.strip()
         digest = hashlib.sha256(json.dumps([revision_id,reason,actor,digest]).encode()).hexdigest()
     previous = db.execute("SELECT id,count FROM job_imports WHERE kind=? AND digest=?", (kind,digest)).fetchone()
+    if preview or (not previous and (guard or preview_token is not None)):
+        import batch_guard
+        rows=list(rows)
+        view=batch_guard.signature(db,kind,rows,digest,actor,revision_id,reason)
+        if preview:
+            return dict(view,duplicate=bool(previous))
+        batch_guard.verify(view,preview_token,kind)
     if previous:
         return {"id": previous["id"], "count": previous["count"], "duplicate": True,
                 "summary": dict(inserted=0,updated=0,duplicate=previous["count"],stale=0,conflict=0,failed=0)}
@@ -532,7 +551,7 @@ def report_data(db, kind, start, end, balance_cutoff=None, party=None):
         report = ads.api(db,"GET","/report",{},{"date": end, "balance_date":balance_cutoff})
         records = report["clients"]
         fields = [("report_date","消耗截止日"),("balance_cutoff","余额查询截止日"),
-                  ("balance_date","钱包最早快照日"),("asof_month_spend","报表查询月已完成日累计（元）")] + ADS_EXPORT
+                  ("balance_date","钱包最早快照日"),("asof_month_spend","报表查询月已完成日累计（元）")] + ADS_EXPORT + [("balance_observed_at","钱包最早采集时点（北京）")]
         records = [dict(r,report_date=end,balance_cutoff=balance_cutoff,
                         asof_month_spend=r["month_spend"] if balance_cutoff[:7]==end[:7] else 0) for r in records]
         monetary = ADS_MONEY | {"asof_month_spend"}
@@ -738,6 +757,8 @@ def execute_due(db, moment=None, *, split=False):
 
 def scan_feed(db, folder, *, split=False):
     """Read immutable UTF-8 CSV drops from a server-managed, explicitly configured directory."""
+    import audit_log
+    tracing=split and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='erp_trace'").fetchone()
     directory = Path(folder)
     if not directory.is_dir():
         raise ValueError("接入目录不可用")
@@ -750,6 +771,8 @@ def scan_feed(db, folder, *, split=False):
             if not file.is_file() or file.is_symlink():
                 continue
             fingerprint = ""
+            context={"PATH_INFO":"worker/import","erp.info":{"kind":kind,"filename":file.name[:120]}}
+            audit_log.identify(context,"后台文件任务")
             try:
                 stat = file.stat()
                 fingerprint = f"{stat.st_mtime_ns}:{stat.st_size}"
@@ -768,9 +791,18 @@ def scan_feed(db, folder, *, split=False):
                 if stat.st_size > LIMIT:
                     raise ValueError("文件超过 3 MiB")
                 raw = file.read_text(encoding="utf-8-sig")
+                prepared=prepare_csv(kind,raw)
+                context["erp.info"]["sha256"]=hashlib.sha256(raw.encode()).hexdigest()
                 if split:
                     db.execute("BEGIN IMMEDIATE")
-                import_rows(db,kind,raw,"目录 / " + file.name[:120])
+                if tracing:
+                    audit_log.begin(db,context)
+                # Timestamped wallet feeds have their own chronological conflict checks.
+                guarded=kind=="spend" or (kind=="wallets" and any(not r.get("observed_at") for _,r in prepared))
+                receipt=import_rows(db,kind,raw,"目录 / " + file.name[:120],
+                                    guard=guarded,prepared=prepared,actor="后台文件任务")
+                if tracing:
+                    audit_log.finish(db,context,receipt)
                 db.execute("""INSERT INTO job_feed_seen VALUES(?,?,?,?) ON CONFLICT(kind,filename)
                               DO UPDATE SET mtime_ns=excluded.mtime_ns,bytes=excluded.bytes""",
                            (kind,file.name,stat.st_mtime_ns,stat.st_size))
@@ -778,6 +810,9 @@ def scan_feed(db, folder, *, split=False):
             except (ValueError,UnicodeError,OSError) as err:
                 if split:
                     db.rollback()
+                if tracing:
+                    import batch_guard
+                    audit_log.event(db,context,"conflict" if isinstance(err,batch_guard.Conflict) else "rejected")
                 db.execute("""INSERT INTO job_feed_failures VALUES(?,?,?,?,?) ON CONFLICT(kind,filename)
                               DO UPDATE SET digest=excluded.digest,stamp=excluded.stamp,reason=excluded.reason""",
                            (kind,file.name,fingerprint,now().isoformat(timespec="seconds"),str(err)[:300]))
@@ -813,7 +848,7 @@ def state(db):
             "feed_configured":bool(os.getenv("ERP_FEED_DIR")),"today":now().date().isoformat()}
 
 
-def api(db, method, path, data, query, *, start_write=None):
+def api(db, method, path, data, query, *, start_write=None, prepared=None):
     if method == "GET":
         if path in ("/","/state",""):
             return state(db)
@@ -863,7 +898,8 @@ def api(db, method, path, data, query, *, start_write=None):
         if path == "/import":
             return import_rows(db,data.get("kind"),data.get("text"),"手工 / " + str(data.get("filename") or "粘贴文本")[:100],
                                actor=data.get("_actor","手工导入"), revision_id=data.get("revision_id"),
-                               revision_reason=data.get("revision_reason"))
+                               revision_reason=data.get("revision_reason"),guard=bool(data.get("_guard")),prepared=prepared,
+                               preview=data.get("preview") is True,preview_token=data.get("preview_token"))
         if path == "/generate":
             kind = data.get("kind")
             start = data.get("start") or data.get("end")

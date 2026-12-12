@@ -176,11 +176,27 @@ def init(db):
     CREATE INDEX IF NOT EXISTS tr_payments_by_order ON tr_payments(order_id);
     CREATE INDEX IF NOT EXISTS tr_orders_reserved ON tr_orders(sku, warehouse, owner) WHERE rank=0;
     CREATE INDEX IF NOT EXISTS tr_orders_group_sku ON tr_orders(group_code, sku, rank);
+    CREATE INDEX IF NOT EXISTS tr_stock_moves_days ON tr_stock_moves(sku, warehouse, owner, occurred_on, delta);
     CREATE INDEX IF NOT EXISTS tr_stock_moves_lookup ON tr_stock_moves(sku, warehouse, owner, reason, occurred_on);
     """)
     fields={r[1] for r in db.execute("PRAGMA table_info(tr_orders)")}
     db.execute("SAVEPOINT migrate_trade_amounts")
     try:
+        # A SUM of all pending lines on each reservation made large batches quadratic.
+        # Backfill once, then keep this counter atomic with the source order change.
+        if "reserved" not in {r[1] for r in db.execute("PRAGMA table_info(tr_stock)")}:
+            db.execute("ALTER TABLE tr_stock ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0")
+            db.execute("""UPDATE tr_stock SET reserved=(SELECT COALESCE(SUM(qty),0) FROM tr_orders
+                WHERE rank=0 AND sku=tr_stock.sku AND warehouse=tr_stock.warehouse AND owner=tr_stock.owner)
+                WHERE kind='自有'""")
+        for event, changes in (("INSERT", [("NEW", "+")]), ("DELETE", [("OLD", "-")]),
+                               ("UPDATE OF rank,qty,sku,warehouse,owner", [("OLD", "-"), ("NEW", "+")])):
+            updates = "".join(f"""UPDATE tr_stock SET reserved=reserved{sign}{row}.qty
+                WHERE {row}.rank=0 AND kind='自有' AND sku={row}.sku
+                AND warehouse={row}.warehouse AND owner={row}.owner;""" for row, sign in changes)
+            condition = " OR ".join(f"{row}.rank=0" for row, _ in changes)
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS tr_reserved_{event.split()[0]} AFTER {event}
+                ON tr_orders WHEN {condition} BEGIN {updates} END""")
         for name in ("retail_total_cents","supply_total_cents","cost_total_cents"):
             if name not in fields:
                 db.execute(f"ALTER TABLE tr_orders ADD COLUMN {name} INTEGER")
@@ -269,10 +285,23 @@ def get_item(db,code,sku):
 
 
 def stock_level(db,sku,warehouse,owner):
-    return dictionary(db.execute("""SELECT s.*,
-        CASE s.kind WHEN '自有' THEN (SELECT COALESCE(SUM(qty),0) FROM tr_orders
-        WHERE sku=s.sku AND warehouse=s.warehouse AND owner=s.owner AND rank=0) ELSE 0 END AS reserved
-        FROM tr_stock s WHERE sku=? AND warehouse=? AND owner=?""",(sku,warehouse,owner)).fetchone(),"库存记录不存在")
+    return dictionary(db.execute("SELECT * FROM tr_stock WHERE sku=? AND warehouse=? AND owner=?",
+                                 (sku,warehouse,owner)).fetchone(),"库存记录不存在")
+
+
+def check_historical_stock(db, stock, day, quantity):
+    # Walk backwards from today's physical count. A backdated shipment reduces
+    # every intervening daily closing balance, not just the balance on its date.
+    if not stock["updated_on"] or day >= stock["updated_on"]:
+        return
+    remaining = stock["on_hand"] - quantity
+    for delta, in db.execute("""SELECT SUM(delta) FROM tr_stock_moves
+            WHERE sku=? AND warehouse=? AND owner=? AND occurred_on>?
+            GROUP BY occurred_on ORDER BY occurred_on DESC""",
+            (stock["sku"], stock["warehouse"], stock["owner"], day)):
+        remaining -= delta
+        if remaining < 0:
+            raise ValueError("补录出库将导致历史库存不足")
 
 
 def stock_move(db,stock,qty,date,ref,reason):
@@ -320,8 +349,13 @@ def transition(db,order,new_status,effective_on):
         return False
     if old_rank is not None and (old_rank<0 or (new_rank<0 and old_rank>0) or (0<=new_rank<old_rank)):
         raise ValueError("该状态变更无效；已发订单请登记售后")
+    if old_rank is not None:
+        import finance_control
+        finance_control.ensure_open_day(db, effective_on)
+    if old_rank not in (None, 0) or new_rank<0:
+        return True
     stock = stock_level(db,order["sku"],order["warehouse"],order["owner"])
-    if stock["kind"] == "自有" and (old_rank is None or old_rank==0) and new_rank>=0:
+    if stock["kind"] == "自有":
         # A dated physical count already includes older shipments imported later.
         snapshot=db.execute("SELECT MAX(occurred_on) FROM tr_stock_moves WHERE sku=? AND warehouse=? AND owner=? AND reason='实盘调整'",
                             (order["sku"],order["warehouse"],order["owner"])).fetchone()[0]
@@ -333,6 +367,7 @@ def transition(db,order,new_status,effective_on):
         if stock["on_hand"]-reserved_other < order["qty"]:
             raise ValueError("自有仓可用库存不足")
         if new_rank>0:
+            check_historical_stock(db,stock,effective_on,order["qty"])
             stock_move(db,stock,-order["qty"],effective_on,
                        "ship:"+order["source_id"],"订单发货 "+order["order_no"])
     return True
@@ -491,9 +526,17 @@ def enter_refund(db,data):
             amounts[key]=max(0,nominal-prior) if qty else 0
         if total is not None and prior+(amounts[key] or 0)>total:
             raise ValueError("累计退款超过原单行金额")
-    returned=db.execute("SELECT COALESCE(SUM(restock),0) FROM tr_refunds WHERE order_id=?",(order_id,)).fetchone()[0]
-    if returned+restock>already+qty:
-        raise ValueError("累计验收入库件数超过已退件数")
+    if restock>qty:
+        # A separate acceptance may consume earlier unstocked returns only.
+        # Reserve enough for already posted acceptances on later dates too.
+        pending = 0
+        for day, delta in db.execute("""SELECT occurred_on,SUM(qty-restock) FROM tr_refunds
+                WHERE order_id=? GROUP BY occurred_on ORDER BY occurred_on""",(order_id,)):
+            if day>date and pending<restock-qty:
+                raise ValueError("验收入库不能使用未来日期的退货")
+            pending += delta
+        if pending<restock-qty:
+            raise ValueError("累计验收入库件数超过已退件数")
     if not any((qty,restock,*amounts.values())):
         raise ValueError("请输入退货件数、验收入库件数或退款金额")
     args=(source,order_id,date,qty,amounts["retail_amount"],amounts["ar_amount"],amounts["ap_amount"],restock,note)
@@ -512,6 +555,31 @@ def enter_refund(db,data):
     cur=db.execute("""INSERT INTO tr_refunds(source_id,order_id,occurred_on,qty,retail_amount,ar_amount,ap_amount,restock,note)
         VALUES(?,?,?,?,?,?,?,?,?)""",args)
     return {"id":cur.lastrowid,"duplicate":False}
+
+
+def check_reverse_dates(db, records, lines, side, paid_on):
+    # Only reverse vouchers need this check. Starting from current overpayment,
+    # undo future receipts and credits in reverse date order for each order.
+    # Bind one group at a time, never query once per allocated line.
+    ids = list(records)
+    refund = "ar_amount" if side=="ar" else "ap_amount"
+    due, paid = ("ar_cents","received_cents") if side=="ar" else ("ap_cents","paid_cents")
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start+500]
+        values = ",".join(["(?)"]*len(batch))
+        changes = db.execute(f"""WITH wanted(id) AS (VALUES {values}), changes AS (
+            SELECT r.order_id,r.occurred_on AS day,r.{refund} AS amount FROM tr_refunds r
+             WHERE r.order_id IN (SELECT id FROM wanted) AND r.occurred_on>?
+            UNION ALL
+            SELECT a.order_id,v.paid_on,a.amount FROM tr_payments a JOIN tr_vouchers v ON a.voucher=v.ref
+             WHERE a.order_id IN (SELECT id FROM wanted) AND v.side=? AND v.paid_on>?)
+            SELECT order_id,day,SUM(amount) FROM changes GROUP BY order_id,day ORDER BY order_id,day DESC""",
+            (*batch,paid_on,side,paid_on))
+        margin = {k: lines[k][paid]-lines[k][due]+records[k] for k in batch}
+        for k, _, delta in changes:
+            margin[k] -= delta
+            if margin[k]<0:
+                raise ValueError("退款核销不能使用未来日期的收付款或售后冲减")
 
 
 def enter_payment(db,data,internal=False):
@@ -560,6 +628,8 @@ def enter_payment(db,data,internal=False):
         outstanding = (line["ar_cents"]-line["received_cents"] if side=="ar" else line["ap_cents"]-line["paid_cents"])
         if sign*amt>sign*outstanding:
             raise ValueError("核销金额超过该订单行当前余额")
+    if sign<0:
+        check_reverse_dates(db,records,lines,side,paid_on)
     db.execute("INSERT INTO tr_vouchers VALUES(?,?,?,?,?,?)",(ref,side,party,paid_on,sum(records.values()),fp))
     db.executemany("INSERT INTO tr_payments VALUES(?,?,?)",[(ref,k,v) for k,v in records.items()])
     return {"duplicate":False,"amount":sum(records.values())}
@@ -730,17 +800,11 @@ def client_performance(db):
 
 
 def stocks(db, sku=None):
-    # Bind the SKU in both places so a point read only aggregates that SKU's reservations.
-    reservation_filter = "AND sku=?" if sku is not None else ""
     stock_filter = "WHERE s.sku=?" if sku is not None else ""
-    params = (sku, sku) if sku is not None else ()
+    params = (sku,) if sku is not None else ()
     all_rows=rows(db,f"""SELECT s.*,COALESCE((SELECT name FROM tr_items i WHERE i.sku=s.sku
-        AND i.warehouse=s.warehouse AND i.owner=s.owner ORDER BY i.rowid LIMIT 1),s.sku) AS name,
-        CASE s.kind WHEN '自有' THEN COALESCE(r.reserved,0) ELSE 0 END AS reserved FROM tr_stock s
-        LEFT JOIN (SELECT sku,warehouse,owner,SUM(qty) AS reserved FROM tr_orders WHERE rank=0
-        {reservation_filter} GROUP BY sku,warehouse,owner) r
-        ON r.sku=s.sku AND r.warehouse=s.warehouse AND r.owner=s.owner
-        {stock_filter} ORDER BY s.sku,s.warehouse,s.owner""", params)
+        AND i.warehouse=s.warehouse AND i.owner=s.owner ORDER BY i.rowid LIMIT 1),s.sku) AS name
+        FROM tr_stock s {stock_filter} ORDER BY s.sku,s.warehouse,s.owner""", params)
     for row in all_rows:
         row["available"]=None if row["on_hand"] is None else row["on_hand"]-row["reserved"]
     return all_rows

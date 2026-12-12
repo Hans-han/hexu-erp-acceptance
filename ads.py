@@ -105,11 +105,72 @@ def init(db):
     """)
     if "observed_at" not in {row[1] for row in db.execute("PRAGMA table_info(ad_wallets)")}:
         db.execute("ALTER TABLE ad_wallets ADD COLUMN observed_at TEXT")
+    init_versions(db)
     prepayments.init(db)
     if "account_id" not in {r[1] for r in db.execute("PRAGMA table_info(ad_advances)")}:
         db.execute("ALTER TABLE ad_advances ADD COLUMN account_id TEXT REFERENCES ad_accounts(account_id)")
     if "owner" not in {row[1] for row in db.execute("PRAGMA table_info(ad_advances)")}:
         db.execute("ALTER TABLE ad_advances ADD COLUMN owner TEXT")
+
+
+def init_versions(db):
+    # Versions live beyond deletion. A -> B -> A and delete -> recreate both
+    # invalidate a preview, even if its original amounts happen to match again.
+    db.execute("SAVEPOINT ad_versions")
+    try:
+        db.execute("""CREATE TABLE IF NOT EXISTS ad_record_versions (
+            kind TEXT NOT NULL, record_key TEXT NOT NULL, date TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK(typeof(version)='integer' AND version>0),
+            PRIMARY KEY(kind,record_key,date)
+        ) WITHOUT ROWID""")
+        for kind,table,key,values in (
+            ("spend","ad_spend","account_id",("spend","eligible")),
+            ("wallets","ad_wallets","wallet_id",("balance","observed_at")),
+        ):
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
+                              (f"{table}_v_insert",)).fetchone():
+                db.execute(f"""INSERT OR IGNORE INTO ad_record_versions
+                               SELECT '{kind}',{key},date,1 FROM {table}""")
+            moved = f"OLD.{key} IS NOT NEW.{key} OR OLD.date IS NOT NEW.date"
+            changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in values)
+            for label,event,row,guard in (
+                ("insert","INSERT","NEW",""), ("delete","DELETE","OLD",""),
+                ("update","UPDATE","NEW",f"WHEN {moved} OR {changed}"),
+                ("move","UPDATE","OLD",f"WHEN {moved}"),
+            ):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_v_{label} AFTER {event} ON {table}
+                    {guard} BEGIN
+                    INSERT INTO ad_record_versions VALUES('{kind}',{row}.{key},{row}.date,1)
+                    ON CONFLICT(kind,record_key,date) DO UPDATE SET version=version+1;
+                    END""")
+    except Exception:
+        db.execute("ROLLBACK TO ad_versions")
+        raise
+    finally:
+        db.execute("RELEASE ad_versions")
+
+
+def record_version(db, kind, key, day):
+    if kind not in ("spend","wallets"):
+        raise ValueError("不支持的广告数据类型")
+    row = db.execute("""SELECT version FROM ad_record_versions
+                        WHERE kind=? AND record_key=? AND date=?""",(kind,key,day)).fetchone()
+    return row[0] if row else 0
+
+
+def expected_version(data):
+    if "expected_version" not in data:
+        return None
+    value = data["expected_version"]
+    if type(value) is not int or not 0 <= value <= 2**63-1:
+        raise ValueError("预期版本须为非负整数")
+    return value
+
+
+# Evaluate the compare-and-swap predicate inside the write statement. Older
+# callers without an explicit precondition retain their existing semantics.
+VERSION_MATCH = """? IS NULL OR COALESCE((SELECT version FROM ad_record_versions
+                    WHERE kind=? AND record_key=? AND date=?),0)=?"""
 
 
 def ensure_client(db, client):
@@ -151,10 +212,14 @@ def spend_row(db, data):
     active = db.execute("SELECT start_date FROM ad_accounts WHERE account_id=?", (key,)).fetchone()
     if not active or active[0] > day:
         raise ValueError("请核对广告账户及账户启用日期")
-    db.execute("""INSERT INTO ad_spend VALUES (?,?,?,?) ON CONFLICT(account_id,date)
+    expected = expected_version(data)
+    written = db.execute(f"""INSERT INTO ad_spend(account_id,date,spend,eligible)
+                  SELECT ?,?,?,? WHERE {VERSION_MATCH} ON CONFLICT(account_id,date)
                   DO UPDATE SET spend=excluded.spend, eligible=excluded.eligible""",
-               (key, day, amount, eligible))
-    return {"ok": True}
+               (key,day,amount,eligible,expected,"spend",key,day,expected))
+    if not written.rowcount:
+        raise ValueError("消耗版本已变化，请刷新后重新核对")
+    return {"ok": True, "version":record_version(db,"spend",key,day)}
 
 
 def wallet_snapshot(db, data):
@@ -177,19 +242,24 @@ def wallet_snapshot(db, data):
             observed = timestamp.isoformat(timespec="microseconds")
         except (ValueError, TypeError, OverflowError):
             raise ValueError("快照时间须含时区且与北京时间快照日期一致") from None
-    written = db.execute("""INSERT INTO ad_wallets(wallet_id,date,balance,observed_at) VALUES (?,?,?,?)
+    expected = expected_version(data)
+    written = db.execute(f"""INSERT INTO ad_wallets(wallet_id,date,balance,observed_at)
+        SELECT ?,?,?,? WHERE {VERSION_MATCH}
         ON CONFLICT(wallet_id,date) DO UPDATE SET balance=excluded.balance,observed_at=excluded.observed_at
         WHERE ad_wallets.observed_at IS NULL OR excluded.observed_at>ad_wallets.observed_at""",
-        (wallet,day,balance,observed))
+        (wallet,day,balance,observed,expected,"wallets",wallet,day,expected))
+    version = record_version(db,"wallets",wallet,day)
     if written.rowcount:
-        return {"ok": True, "stale": False}
+        return {"ok": True, "stale": False, "version":version}
+    if expected is not None and expected != version:
+        raise ValueError("钱包版本已变化，请刷新后重新核对")
     current = db.execute("SELECT observed_at,balance FROM ad_wallets WHERE wallet_id=? AND date=?",
                          (wallet, day)).fetchone()
     if current["observed_at"] == observed:
         if current["balance"] != balance:
             raise ValueError("同一钱包同一采集时刻余额冲突，请核对原始凭证")
-        return {"ok": True, "stale": False, "duplicate": True}
-    return {"ok": True, "stale": True}
+        return {"ok": True, "stale": False, "duplicate": True, "version":version}
+    return {"ok": True, "stale": True, "version":version}
 
 
 def limit_settings(db, data):
@@ -237,10 +307,7 @@ def wallet_allocation(db, data):
     return {"ok":True,"revision":revision+1}
 
 
-def wallet_split(db, wallet, owners, day, balance):
-    rule = db.execute("""SELECT effective_on,revision,shares,reference FROM ad_wallet_allocations
-              WHERE wallet_id=? AND effective_on<=? ORDER BY effective_on DESC,revision DESC LIMIT 1""",
-              (wallet,day)).fetchone()
+def wallet_split(rule, owners, balance):
     if not rule:
         return None, {}
     config=dict(rule)
@@ -265,35 +332,49 @@ def report(db, cutoff, balance_date):
     month_start = cutoff.replace(day=1)
     first = min(month_start, week_start)
     accounts = [dict(x) for x in db.execute("""
-        SELECT a.*,c.low_balance,c.low_days FROM ad_accounts a JOIN ad_clients c USING(client)
-        WHERE start_date<=? ORDER BY client,account_id""", (balance_date.isoformat(),))]
+        SELECT a.*,c.low_balance,c.low_days,COALESCE(v.version,0) AS version
+        FROM ad_accounts a JOIN ad_clients c USING(client)
+        LEFT JOIN ad_record_versions v ON v.kind='spend' AND v.record_key=a.account_id AND v.date=?
+        WHERE start_date<=? ORDER BY client,account_id""", (date_key,balance_date.isoformat()))]
     # Wallet ownership follows the balance day. Spend only includes active account-days.
     wallet_clients = defaultdict(set)
     for row in accounts:
         wallet_clients[row["wallet_id"]].add(row["client"])
     wallet_records = {}
-    current_wallet_rows = db.execute("""SELECT w.* FROM ad_wallets w JOIN
-        (SELECT wallet_id,MAX(date) AS date FROM ad_wallets WHERE date<=? GROUP BY wallet_id) x
-        ON w.wallet_id=x.wallet_id AND w.date=x.date""", (balance_date.isoformat(),))
-    for row in current_wallet_rows:
+    allocations = {}
+    # One indexed seek per wallet rather than scanning every historical snapshot.
+    for row in db.execute("""WITH active AS (
+            SELECT DISTINCT wallet_id FROM ad_accounts WHERE start_date<=:cutoff)
+        SELECT a.wallet_id,w.date,w.observed_at,w.balance,COALESCE(v.version,0) AS version,
+               r.effective_on,r.revision,r.shares,r.reference
+        FROM active a
+        LEFT JOIN ad_wallets w ON w.rowid=(SELECT rowid FROM ad_wallets
+            WHERE wallet_id=a.wallet_id AND date<=:cutoff ORDER BY date DESC LIMIT 1)
+        LEFT JOIN ad_record_versions v ON v.kind='wallets' AND v.record_key=a.wallet_id AND v.date=:cutoff
+        LEFT JOIN ad_wallet_allocations r ON r.rowid=(SELECT rowid FROM ad_wallet_allocations
+            WHERE wallet_id=a.wallet_id AND effective_on<=:cutoff
+            ORDER BY effective_on DESC,revision DESC LIMIT 1)""",{"cutoff":balance_date.isoformat()}):
         wallet_records[row["wallet_id"]] = dict(row)
+        if row["revision"] is not None:
+            allocations[row["wallet_id"]] = {k:row[k] for k in ("effective_on","revision","shares","reference")}
     wallet_rows = []
     wallet_values = {}
     needs_allocation = set()
     for wallet, owners in sorted(wallet_clients.items()):
         record = wallet_records.get(wallet, {})
-        rule, split = wallet_split(db, wallet, owners, balance_date.isoformat(), record.get("balance")) if len(owners)>1 else (None,{})
+        rule, split = wallet_split(allocations.get(wallet), owners, record.get("balance")) if len(owners)>1 else (None,{})
         if len(owners)==1:
             wallet_values[wallet] = {next(iter(owners)):record.get("balance")}
         else:
             wallet_values[wallet] = split
             if not rule or not rule["valid"]:
                 needs_allocation.add(wallet)
-        wallet_rows.append({"wallet_id":wallet,"clients":sorted(owners),"allocation":rule,"allocated":split,
+        wallet_rows.append({"wallet_id":wallet,"clients":sorted(owners),"allocation":rule,"allocated":split,"version":record["version"],
                             "date":record.get("date"),"observed_at":record.get("observed_at"),"balance":record.get("balance")})
-    daily = {(r["account_id"],r["date"]):r["spend"] for r in db.execute(
+    daily = {(account,day):value for account,day,value in db.execute(
         "SELECT account_id,date,spend FROM ad_spend WHERE date BETWEEN ? AND ?",(first.isoformat(),date_key))}
-    days = [first + i*DAY for i in range((cutoff-first).days+1)]
+    days = [(first + i*DAY).isoformat() for i in range((cutoff-first).days+1)]
+    week_key, month_key = week_start.isoformat(), month_start.isoformat()
     by_client = defaultdict(list)
     for a in accounts:
         by_client[a["client"]].append(a)
@@ -301,21 +382,29 @@ def report(db, cutoff, balance_date):
     all_daily = defaultdict(list)
     for client, linked in by_client.items():
         by_day = {}
-        for d in days:
-            active = [a for a in linked if a["start_date"] <= d.isoformat()]
-            val = total_or_none(daily.get((a["account_id"],d.isoformat())) for a in active)
-            by_day[d] = val if active else None
-            if active:
-                all_daily[d].append(val)
-        mvalues = [by_day[d] for d in days if d>=month_start and any(a["start_date"]<=d.isoformat() for a in linked)]
-        active_since = max(week_start, asday(min(a["start_date"] for a in linked)))
-        avg_days = (cutoff - active_since).days + 1
-        week_sum = total_or_none(by_day[d] for d in days if d >= active_since)
+        known_month = 0
+        for a in linked:
+            for day in days:
+                if day < a["start_date"]:
+                    continue
+                value = daily.get((a["account_id"],day))
+                if value is not None and day >= month_key:
+                    known_month += value
+                total = by_day.get(day,0)
+                by_day[day] = total+value if total is not None and value is not None else None
+        for day,value in by_day.items():
+            if day>=week_key:
+                all_daily[day].append(value)
+        mvalues = [v for day,v in by_day.items() if day>=month_key]
+        week_values = [v for day,v in by_day.items() if day>=week_key]
+        avg_days = len(week_values)
+        week_sum = total_or_none(week_values)
         average = rounded(Decimal(week_sum)/avg_days) if avg_days > 0 and week_sum is not None else None
         wallet_ids = sorted({a["wallet_id"] for a in linked})
         unallocated = any(w in needs_allocation for w in wallet_ids)
         balance = total_or_none(wallet_values[w].get(client) for w in wallet_ids)
         dates = [wallet_records.get(w,{}).get("date") for w in wallet_ids]
+        times = [wallet_records[w]["observed_at"] for w in wallet_ids]
         fresh = all(d == balance_date.isoformat() for d in dates)
         days_left = round(balance * avg_days / week_sum, 1) if balance is not None and week_sum else None
         floor, low_days = linked[0]["low_balance"],linked[0]["low_days"]
@@ -327,9 +416,8 @@ def report(db, cutoff, balance_date):
         elif average is None: status = "消耗待补"
         elif average == 0: status = "暂无消耗"
         else: status = "正常"
-        clients.append({"client":client,"spend":by_day[cutoff],"month_spend":total_or_none(mvalues) if mvalues else None, "active_on_cutoff":avg_days > 0,
-                        "known_month_spend":sum(daily.get((a["account_id"],d.isoformat()),0)
-                           for a in linked for d in days if d>=month_start and d.isoformat()>=a["start_date"]),
+        clients.append({"client":client,"spend":by_day.get(date_key),"month_spend":total_or_none(mvalues) if mvalues else None, "active_on_cutoff":avg_days > 0,
+                        "known_month_spend":known_month,"balance_observed_at":min(times) if all(times) else None,
                         "missing_month_days":sum(v is None for v in mvalues),"average":average,"avg_days":avg_days if average is not None else 0,
                         "balance_fresh":fresh,"balance":balance,
                         "wallets":wallet_ids,"balance_date":min(dates) if all(dates) else None,"days_left":days_left,
@@ -338,7 +426,7 @@ def report(db, cutoff, balance_date):
             "accounts":[{**a,"spend":daily.get((a["account_id"],date_key))} for a in accounts if a["start_date"]<=date_key],
             "totals":{"spend":total_or_none(c["spend"] for c in clients if c["active_on_cutoff"]),"month_spend":total_or_none(c["month_spend"] for c in clients if c["active_on_cutoff"]),
                       "balance":total_or_none(w["balance"] for w in wallet_rows)},
-            "trend":[{"date":d.isoformat(),"spend":total_or_none(all_daily[d])} for d in days if d>=week_start]}
+            "trend":[{"date":d,"spend":total_or_none(all_daily[d])} for d in days if d>=week_key]}
 
 
 def policy_period(policy, when):
@@ -462,6 +550,9 @@ def add_policy(db, data):
         if (layer,product)!=(prev["layer"],prev["product"]):
             raise ValueError("变更返点方向或投放产品请单独建立政策")
         if start.isoformat() <= prev["end_date"]:
+            if db.execute("SELECT 1 FROM ad_metric_snapshots WHERE policy_id=? AND date>=? LIMIT 1",
+                          (prior,start.isoformat())).fetchone():
+                raise ValueError("旧版此后已有考核指标，请从尚未填报指标的新周期起日切换")
             old_start, _, _ = policy_period(prev,start)
             if old_start != start or db.execute("SELECT 1 FROM ad_confirmations WHERE policy_id=? AND month>=?",
                   (prior,policy_period(prev,start)[2])).fetchone():
@@ -511,49 +602,82 @@ def rebate_value(base, mode, tiers, attainment=None):
     return (units+5000)//10000
 
 
+def _batch_lookup(db, keys, sql):
+    """Bind at most 900 variables on older SQLite builds."""
+    for offset in range(0,len(keys),300):
+        batch = keys[offset:offset+300]
+        values = ",".join(["(?,?,?)"]*len(batch))
+        yield from db.execute(sql.format(values=values), [value for key in batch for value in key])
+
+
+def _rebate_inputs(db, registry, cutoff):
+    periods = []
+    for policy in registry:
+        first, last, key = policy_period(policy,cutoff)
+        lower = max(first,asday(policy["start_date"]))
+        period_end = min(last,asday(policy["effective_end"]))
+        upper = min(cutoff,period_end)
+        if lower <= upper:
+            periods.append((policy,key,lower,upper,period_end))
+    if not periods:
+        return
+    keys = [(p["policy_id"],key,upper.isoformat()) for p,key,_,upper,_ in periods]
+    actuals = {r["pid"]:r for r in _batch_lookup(db,keys,"""
+        WITH wanted(pid,period,day) AS (VALUES {values})
+        SELECT w.pid,c.amount,m.value,m.reference FROM wanted w
+        LEFT JOIN ad_confirmations c ON c.policy_id=w.pid AND c.month=w.period
+        LEFT JOIN ad_metric_snapshots m ON m.policy_id=w.pid AND m.date=w.day""")}
+    by_client = defaultdict(list)
+    for client,account,product,start in db.execute(
+            "SELECT client,account_id,product,start_date FROM ad_accounts WHERE start_date<=?",(cutoff.isoformat(),)):
+        by_client[client].append((account,product,asday(start)))
+
+    # Reuse one aggregation when several policy layers cover the same account window.
+    plans = []
+    windows = {}
+    for p,key,lower,upper,period_end in periods:
+        actual = actuals[p["policy_id"]]
+        if p["cycle"]=="contract" and actual["amount"] is not None and (cutoff-period_end).days>60:
+            continue
+        scope = set(p["account_ids"])
+        expected = 0
+        members = []
+        for client in p["pooled_clients"] or [p["client"]]:
+            for account,product,start in by_client[client]:
+                if start>upper or (scope and account not in scope) or p["product"] not in ("*",product):
+                    continue
+                first = max(lower,start)
+                expected += (upper-first).days+1
+                window = (account,first.isoformat(),upper.isoformat())
+                windows.setdefault(window,None)
+                members.append(window)
+        plans.append((p,key,lower,upper,period_end,actual,expected,members))
+    for row in _batch_lookup(db,list(windows),"""
+        WITH wanted(account_id,lo,hi) AS (VALUES {values})
+        SELECT w.account_id,w.lo,w.hi,count(s.date) AS observed,COALESCE(sum(s.spend),0) AS spend,COALESCE(sum(s.eligible),0) AS eligible
+        FROM wanted w LEFT JOIN ad_spend s ON w.account_id=s.account_id AND s.date BETWEEN w.lo AND w.hi
+        GROUP BY w.account_id,w.lo,w.hi"""):
+        windows[row[:3]] = row
+    for p,key,lower,upper,period_end,actual,expected,members in plans:
+        count = raw = 0
+        for window in members:
+            row = windows[window]
+            count += row["observed"]
+            raw += row[p["basis"]]
+        yield p,key,lower,upper,period_end,actual,expected,len(members),count,raw
+
+
 def rebates(db, cutoff):
     rows = []
     highest = defaultdict(list)
     registry = policy_registry(db)
-    for config in registry:
+    for config,key,lower,upper,period_end,actual,expected,accounts,count,raw in _rebate_inputs(db,registry,cutoff):
         r = dict(config)
-        first, last, key = policy_period(r,cutoff)
-        lower = max(first,asday(r["start_date"]))
-        period_end = min(last,asday(r["effective_end"]))
-        upper = min(cutoff,period_end)
-        if lower > upper:
-            continue
-        confirmed = db.execute("SELECT amount FROM ad_confirmations WHERE policy_id=? AND month=?",
-                               (r["policy_id"],key)).fetchone()
-        if r["cycle"] == "contract" and confirmed and (cutoff - period_end).days > 60:
-            continue
-        clients = r["pooled_clients"] or [r["client"]]
-        params = ",".join("?" for _ in clients)
-        accounts = list(db.execute(f"""SELECT account_id,start_date FROM ad_accounts WHERE client IN ({params})
-                    AND (?='*' OR product=?) AND start_date<=?""",(*clients,r["product"],r["product"],upper.isoformat())))
-        if r["account_ids"]:
-            scope = set(r["account_ids"])
-            accounts = [a for a in accounts if a[0] in scope]
-        expected = sum((upper - max(asday(a["start_date"]), lower)).days + 1 for a in accounts)
-        count = raw = 0
-        for offset in range(0, len(accounts), 500):
-            ids = [a["account_id"] for a in accounts[offset:offset+500]]
-            placeholders = ",".join(["?"] * len(ids))
-            observed, amount = db.execute(f"""
-                SELECT COUNT(*), COALESCE(SUM(CASE ? WHEN 'eligible' THEN s.eligible ELSE s.spend END),0)
-                FROM ad_accounts a JOIN ad_spend s ON s.account_id=a.account_id
-                WHERE a.account_id IN ({placeholders}) AND s.date BETWEEN MAX(a.start_date, ?) AND ?
-                """, (r["basis"], *ids, lower.isoformat(), upper.isoformat())).fetchone()
-            count += observed
-            raw += amount
         base = (raw*r["ratio_bps"]+5000)//10000
         metric_value = None
         if r["metric"]:
-            snapshot = db.execute("SELECT value,reference FROM ad_metric_snapshots WHERE policy_id=? AND date=?",
-                                  (r["policy_id"],upper.isoformat())).fetchone()
-            metric_value = snapshot["value"] if snapshot else None
-            r.update(metric_value=metric_value,metric_date=upper.isoformat(),
-                     metric_reference=snapshot["reference"] if snapshot else None)
+            metric_value = actual["value"]
+            r.update(metric_value=metric_value,metric_date=upper.isoformat(),metric_reference=actual["reference"])
         missing_metric = bool(r["metric"]) and metric_value is None
         known = 0 if missing_metric else rebate_value(base,r["mode"],r["tiers"],metric_value)
         lower_bound = known
@@ -566,8 +690,8 @@ def rebates(db, cutoff):
             lower_bound = min(lower_bound,r["cap"])
         candidate = known if accounts and expected == count and not missing_metric else None
         capped = min(candidate,r["cap"]) if candidate is not None and r["cap"] is not None else candidate
-        r.update(raw_base=raw,base=base,missing=expected-count,accounts=len(accounts),
-                 gross=candidate,candidate=capped,estimated=capped,lower_bound_estimated=lower_bound,actual=confirmed[0] if confirmed else None,
+        r.update(raw_base=raw,base=base,missing=expected-count,accounts=accounts,
+                 gross=candidate,candidate=capped,estimated=capped,lower_bound_estimated=lower_bound,actual=actual["amount"],
                  decision="计入" if capped is not None else "待补数据",period=key,period_start=lower.isoformat(),
                  period_end=period_end.isoformat(),closed=cutoff >= period_end)
         rows.append(r)
