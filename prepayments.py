@@ -23,11 +23,15 @@ def init(db):
         CREATE VIEW IF NOT EXISTS deposit_events AS
             SELECT deposit_ref,applied_on AS day,-amount AS delta FROM deposit_uses
             UNION ALL SELECT deposit_ref,day,amount FROM deposit_adjustments;
+    """)
+
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ad_repayments'").fetchone():
+        db.executescript("""
         CREATE VIEW IF NOT EXISTS effective_repayments AS
             SELECT ref,advance_ref,date,amount FROM ad_repayments
             UNION ALL SELECT a.posting_ref,u.target,a.day,-a.amount FROM deposit_adjustments a
             JOIN deposit_uses u ON u.ref=a.use_ref WHERE u.target_type='advance';
-    """)
+        """)
 
     # Either module can be initialized on its own. Install the shared invariant once both exist.
     cash_tables = db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'

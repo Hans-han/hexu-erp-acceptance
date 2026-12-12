@@ -5,6 +5,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+import ads
 import jobs
 import trade
 
@@ -20,6 +21,14 @@ class TradeCutoffs(unittest.TestCase):
                   ends_on='2026-12-31', items=[dict(sku='A', name='茶', kind='自有', warehouse='仓',
                                                     retail_cents=9900, supply_cents=7000, cost_cents=5000)])
         self.post('/stock', sku='A', warehouse='仓', owner='本公司', ref='S', quantity=10, occurred_on='2026-11-27')
+
+    def test_trade_only_has_no_dangling_repayment_view(self):
+        self.assertIsNone(self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='view' AND name='effective_repayments'"
+        ).fetchone())
+        self.db.executescript("CREATE TABLE probe(id); ALTER TABLE probe RENAME TO renamed;")
+        ads.init(self.db)
+        self.db.execute("SELECT * FROM effective_repayments LIMIT 0")
 
     def post(self, path, **data):
         with self.db:
