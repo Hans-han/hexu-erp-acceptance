@@ -90,6 +90,8 @@ def validate(config):
     id_text(config['tenant'])
     for section, keys in [('response',('code','success','orders','total')),('order',('id','number','time','modified','status','shop','group','warehouse','lines','deleted')),
                           ('line',('id','sku','qty')),('prices',('retail','supply','cost'))]:
+        if section=='response' and isinstance(config[section],dict) and 'cursor' in config[section]:
+            keys+=('cursor',)
         if not isinstance(config[section],dict) or set(config[section])!=set(keys):
             raise SyncError('映射配置缺少字段：'+section)
     for section in ['response','order','line']:
@@ -212,8 +214,10 @@ def map_line(order,line,config):
 def collect(config, start, end, page_size, fetch):
     validate(config)
     lower,upper=date_time(start),date_time(end)
-    if upper<lower or not 1<=page_size<=500:
-        raise SyncError('时间窗口或每页条数无效')
+    if upper-lower > dt.timedelta(days=7):
+        raise SyncError('吉客云销售单查询窗口不能超过 7 天，请分段同步')
+    if upper<lower or not 1<=page_size<=200:
+        raise SyncError('时间窗口或每页条数无效（每页 1 至 200 条）')
     for attempt in range(3):
         try:
             return collect_pages(config,start,end,page_size,fetch,lower,upper)
@@ -229,9 +233,13 @@ def collect_pages(config,start,end,page_size,fetch,lower,upper):
     ids=set()
     expected=None
     keys=config['response']
+    cursor=''
     while True:
         request={'startModified':start,'endModified':end,'pageIndex':page,'pageSize':page_size,
                  'hasTotal':1,'fields':selected_fields(config)}
+        if 'cursor' in keys:
+            request['scrollId']=cursor
+            request['fields']+=',scrollId'
         request['shopIds']=','.join(id_text(shop) for shop in config['groups'])
         payload=fetch(request)
         if str(field(payload,keys['code']))!=str(keys['success']):
@@ -269,6 +277,10 @@ def collect_pages(config,start,end,page_size,fetch,lower,upper):
             return rows
         if len(records)>count or len(orders)<page_size:
             raise SyncError('分页不完整，总数与已收订单不一致')
+        if 'cursor' in keys:
+            cursor=field(payload,keys['cursor'],optional=True)
+            if not isinstance(cursor,str) or not cursor.strip() or len(cursor)>4096:
+                raise SyncError('来源分页缺少有效游标，已中止本次同步')
         page+=1
 
 

@@ -16,6 +16,8 @@ END='2026-12-01 23:59:59'
 class JackyunTests(unittest.TestCase):
     def setUp(self):
         self.config=json.loads(Path(j.__file__).with_name('mapping.example.json').read_text())
+        self.official=copy.deepcopy(self.config['response'])
+        self.config['response']=dict(code='code',success='0',orders='result.data.tradeInfoList',total='result.data.totalCount')
         self.config.update(groups={'A':{'ref':'G1'}},statuses={'52':'已发货','12':'待发货','99':'已取消'},
                            warehouses={'1':'品牌仓'},status_dates={'52':'consignTime','12':'tradeTime','99':'cancelTime'})
         self.order={'tradeId':'203','tradeNo':'JK203','tradeTime':START,'consignTime':END,'cancelTime':END,'gmtModified':END,'tradeStatus':52,
@@ -42,6 +44,29 @@ class JackyunTests(unittest.TestCase):
             return {'code':0,'result':{'data':{'tradeInfoList':pages[payload['pageIndex']], 'totalCount':total}}}
         rows=j.collect(self.config,START,END,size,fetch)
         return rows,requests
+
+    def test_official_cursor_contract(self):
+        self.config['response']=self.official
+        other=dict(self.order,tradeId='204',tradeNo='JK204')
+        def fetch(req):
+            self.assertIn('scrollId',req['fields'].split(','))
+            n=req['pageIndex']
+            self.assertEqual(req['scrollId'],['','cursor-two'][n])
+            return dict(code=200,result=dict(data=dict(totalResults=2,scrollId='cursor-two',
+                                                        trades=[[self.order],[other]][n])))
+        self.assertEqual(len(j.collect(self.config,START,END,1,fetch)),2)
+        with self.assertRaisesRegex(j.SyncError,'游标'):
+            j.collect(self.config,START,END,1,lambda req:dict(code=200,result=dict(data=dict(
+                totalResults=2,trades=[self.order]))))
+        with self.assertRaisesRegex(j.SyncError,'200'):
+            j.collect(self.config,START,END,201,self.fail)
+
+    def test_seven_day_window_before_fetch(self):
+        def fetch(payload):
+            return {'code':0,'result':{'data':{'tradeInfoList':[], 'totalCount':0}}}
+        self.assertEqual(j.collect(self.config,START,'2026-12-08 00:00:00',10,fetch),[])
+        with self.assertRaisesRegex(j.SyncError,'7 天'):
+            j.collect(self.config,START,'2026-12-08 00:00:01',10,self.fail)
 
     def test_mixed_window_claim_and_replay(self):
         other=copy.deepcopy(self.order)

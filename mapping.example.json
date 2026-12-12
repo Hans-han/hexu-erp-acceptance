@@ -1,6 +1,6 @@
 {
   "tenant": "replace-with-stable-tenant-code",
-  "response": {"code":"code", "success":"0", "orders":"result.data.tradeInfoList", "total":"result.data.totalCount"},
+  "response": {"code":"code", "success":"200", "orders":"result.data.trades", "total":"result.data.totalResults", "cursor":"result.data.scrollId"},
   "order": {"id":"tradeId","number":"tradeNo","time":"tradeTime","modified":"gmtModified","status":"tradeStatus","shop":"shopId","group":"tradeOrderColumnExt.customizeTradeColumn1","warehouse":"warehouseCode","lines":"goodsDetail","deleted":"isDelete"},
   "line": {"id":"subTradeId","sku":"goodsNo","qty":"sellCount"},
   "groups": {"EXAMPLE_SHOP_ID":{"EXAMPLE_SOURCE_CAMPAIGN":"EXAMPLE_ERP_GROUP"}},

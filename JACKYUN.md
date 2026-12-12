@@ -2,6 +2,8 @@
 
 同步器按北京时间的修改时间窗口，使用官方 `jky-cli api call` 调用固定的 `oms.trade.fullinfoget` 销售单查询方法。入账发生在本地 ERP。程序只保留所需的订单行字段，不在日志中打印官方响应、客户资料或凭证。
 
+销售单每个窗口最长 7 天，每页最多 200 条。示例按官方 CLI 定义使用业务成功码 200、列表 `result.data.trades` 和总数 `result.data.totalResults`。首次传空 `scrollId`，后续传上页返回的游标。还有记录但游标缺失时中止。保留未配置 `response.cursor` 的旧租户页码模式。可用 `jky-cli docs get --method oms.trade.fullinfoget` 复核接口定义。
+
 ## 第一次联调
 
 1. 在可访问正式 ERP 数据库的受控环境安装官方 CLI，为当前执行用户设置应用授权，确认应用可读目标店铺的销售单。CLI 通过 `jky-cli configure` 或官方支持的环境变量读取凭证。不要把凭证填入映射文件。
