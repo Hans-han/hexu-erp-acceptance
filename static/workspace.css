@@ -1,0 +1,68 @@
+/* Shared workspace geometry. The dashboard and operational tables share a pine rail. */
+#app[data-view] {
+  --forest-deep:#103d36; --forest:#146253; --pine:#126352;
+  --paper:#f4f6f4; --line:#dfe7e3; --radius:10px;
+  background:var(--paper); min-height:100vh;
+}
+#app[data-view=dashboard]{--paper:#f5f5ef}
+#app .sidebar nav {flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#40695e transparent}
+#app .sidebar-user{flex:none}
+#app .brand{min-height:62px}
+#app .nav-search{margin-bottom:10px;background:#ffffff09;border-color:#ffffff38}
+#app .nav-caption{letter-spacing:.08em;color:#99c3b6}
+#app .sidebar .nav-section a[aria-current=page]{background:#296254}
+#app .sidebar .nav-section a[aria-current=page]::before{background:#8be3bc}
+#app #module-nav{background:var(--surface);border-bottom:1px solid var(--line);color:#49615a;gap:16px}
+#app #module-nav a[aria-current]{background:var(--soft);color:var(--forest)}
+#app #module-nav a:hover{background:var(--soft)}
+#app .workspace-tab.selected::after{background:var(--forest)}
+#app .workspace-tab.selected{background:#fff}
+#app .workspace-tab a{font-size:13px}
+#app .topbar{min-height:46px}
+#app .page-heading{margin-bottom:16px}
+#app .kpi.feature{background:linear-gradient(115deg,#0d5046,#197463);border-color:#185e52}
+#app .dashboard-layout{gap:16px}
+#app .dashboard-layout .panel,#app .kpi{box-shadow:0 2px 6px #133b3005;border-radius:12px}
+#app .dashboard-layout .table-index{border-radius:5px}
+#app .dashboard-layout .desk-link{min-height:35px}
+#app .module-root .tr-controls{background:#f5f8f7;border-color:var(--line)}
+#app .module-root .tr-panel .panel-head{align-items:center;flex-wrap:wrap;overflow-wrap:anywhere}
+#app .module-root .stat{border-radius:9px;background:white;border:1px solid var(--line);padding:14px 17px}
+#app .module-root .stat strong{font-size:clamp(18px,1.6vw,26px);color:var(--forest-deep)}
+#app .module-root .stat:first-child{border-left:3px solid #24816c}
+#app .module-root .table-wrap tbody tr:hover{background:#edf7f2}
+#app .module-root .table-wrap th{background:#edf3f1;color:#39564e}
+#app .module-root .table-wrap td{font-variant-numeric:tabular-nums}
+#app[data-view=board]{--paper:#0b1424;--line:#314458;--forest:#51dfbf;--soft:#1c3547;--ink:#edf7ff;color:var(--ink)}
+#app[data-view=board] :is(.topbar,#module-nav,#workspace-tabs,.workspace-tab.selected){background:#132237;color:#cedbea}
+#app[data-view=board] :is(.crumb,.crumb strong,.top-date,.workspace-tab,.workspace-tab button,.mobile-menu,.loading-row){color:#c0d1e1}
+#app[data-view=board] .workspace-tab:hover{background:#213750}
+#app[data-view=board] #row-density{display:none}
+#app[data-view=board] .page-heading button{background:#1b3148;color:#96f2db;border-color:#345465}
+#app[data-view=board] .error-panel{color:#253a42}
+@media(min-width:901px){
+  #app .shell-content{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto 1fr;align-content:start}
+  #app .topbar{grid-area:1/2;justify-self:end;padding-left:8px}
+  #app .crumb{display:none}
+  #app #module-nav{grid-area:1/1;padding-right:0;gap:5px}
+  #app #workspace-tabs,#app .shell-content #main{grid-column:1/-1}
+  #app #main:not(.login-layout){width:100%}
+}
+@media(max-width:680px){
+  #app .module-root .stat{padding:10px}
+  #app #module-nav{gap:0}
+  #app #module-nav a{padding-inline:10px}
+  #app .page-heading h1{font-size:21px}
+}
+
+#app.wall-mode :is(.sidebar,.topbar,#module-nav,#workspace-tabs,.nav-backdrop){display:none!important}
+#app.wall-mode .shell-content{display:block;margin-left:0}
+#app.wall-mode #main:not(.login-layout){max-width:none}
+#app.wall-mode .order-board .ob-list{max-height:calc(100vh - 300px)}
+#app[data-view=board] .page-heading{flex-wrap:wrap;gap:8px}
+#app[data-view=board] .page-heading>div:first-child{margin-right:auto}
+#app[data-view=board] .page-heading button:hover{background:#27455e}
+/* A wide audit table must scroll inside its panel, without stretching the filters. */
+#audit-filter{grid-template-columns:minmax(0,1fr)}
+#audit-filter > *{min-width:0}
+#audit-results{overflow-x:auto}

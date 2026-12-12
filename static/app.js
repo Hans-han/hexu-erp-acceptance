@@ -28,8 +28,12 @@ const symbols = {
 };
 const icon = (name, size=18) => '<svg class="icon" aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">'+(symbols[name] || '')+'</svg>';
 const mark = '<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>';
+symbols.board='<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M8.5 4v16M15.5 4v16"/>';
+symbols.fulfillment=symbols.check;
+symbols.connections=symbols.user;
+symbols.cashdesk=symbols.cash;
 const sections = [
-  ['工作台',[['dashboard','经营总览']]],
+  ['工作台',[['dashboard','经营总览'],['board','作业看板']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
   ['广告业务',[['ads','消耗与余额'],['rebates','返点核算'],['advances','垫款回款'],['cashdesk','客户预存']]],
   ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['connections','接口与岗位']]],
@@ -55,9 +59,18 @@ function dateParts(date){
   return {full:new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'long',day:'numeric',timeZone:'Asia/Shanghai'}).format(d),
     weekday:new Intl.DateTimeFormat('zh-CN',{weekday:'long',timeZone:'Asia/Shanghai'}).format(d)};
 }
+let pageController;
+function boardKey(){return 'hexu-board:'+session.username;}
+function boardPinned(){
+  try{return localStorage.getItem(boardKey())==='1';}catch{return false;}
+}
+function homePage(){
+  if(boardPinned())return 'board';
+  return ({operations:'orders',editor:'orders',finance:'settlements'})[session.role]||'dashboard';
+}
 function route(){
   const slug = location.hash.slice(1).replace(/^\//,'').split('?')[0];
-  return Object.hasOwn(pageNames,slug) ? slug : 'dashboard';
+  return Object.hasOwn(pageNames,slug) ? slug : homePage();
 }
 function toast(message,tone=''){
   clearTimeout(toastTimer);
@@ -90,6 +103,9 @@ function drawError(root,error,retry){
   root.querySelector('button').onclick=retry;
 }
 function login(note=''){
+  pageController?.abort();
+  delete app.dataset.view;
+  delete app.dataset.density;
   revision++;
   openPages=[];
   lastSectionPage.clear();
@@ -118,7 +134,7 @@ function login(note=''){
   if(demo)demo.onclick=()=>submitLogin({demo:true});
 }
 async function logout(){
-  try{await api('/api/logout',{method:'POST',body:{}});session=await api('/api/session');login();}
+  try{await api('/api/logout',{method:'POST',body:{}});session=await api('/api/session');history.replaceState(null,'',location.pathname+location.search);login();}
   catch(error){toast(error.message,'error');}
 }
 function shell(){
@@ -183,7 +199,7 @@ function updateDensity(){
 }
 function renderPageTabs(page){
   const host=app.querySelector('#workspace-tabs');
-  const address=location.hash || '#dashboard';
+  const address=route()===location.hash.slice(1).split('?')[0]?location.hash:'#'+page;
   if(!openPages.length)openPages=['dashboard','orders','inventory','settlements'].map(key=>({page:key,address:'#'+key,state:{}}));
   const section=sections.find(([,items])=>items.some(([key])=>key===page))[0];
   lastSectionPage.set(section,page);
@@ -240,8 +256,11 @@ function toggleNav(open){
 }
 async function display(){
   if(!session.authenticated)return;
+  pageController?.abort();
+  pageController=new AbortController();
   const version=++revision;
   const page=route();
+  app.dataset.view=session.role==='customer'?'portal':page;
   const main=app.querySelector('#main');
   if(!main)return;
   if(session.role==='customer'){
@@ -263,10 +282,43 @@ async function display(){
   renderPageTabs(page);
   main.innerHTML='<div class="page-heading"><div><h1>'+esc(pageNames[page])+'</h1>'+(page==='dashboard'?'<p class="heading-meta"></p>':'')+'</div>'+(page==='dashboard'?'<a class="btn utility-button" href="#jobs">'+icon('jobs',16)+' 数据与任务</a>':'')+'</div><div id="work-panel" role="tabpanel" aria-labelledby="tab-'+page+'" class="module-root"><div class="loading-row">正在读取数据…</div></div>';
   const root=main.querySelector('.module-root');
-  const ui={root,api,esc,money,toast,tabState:openPages.find(item=>item.page===page).state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
+  const ui={root,signal:pageController.signal,api,esc,money,toast,tabState:openPages.find(item=>item.page===page).state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
-    if(page==='dashboard'){
+    if(page==='board'){
+      const pin=document.createElement('button');
+      pin.className='btn';
+      const update=()=>{
+        pin.textContent=boardPinned()?'恢复岗位首页':'设为本机首页';
+        pin.setAttribute('aria-pressed',String(boardPinned()));
+      };
+      update();
+      pin.onclick=()=>{
+        try{
+          if(boardPinned())localStorage.removeItem(boardKey());
+          else localStorage.setItem(boardKey(),'1');
+          update();
+          toast('本机登录首页已更新 · '+pageNames[homePage()]);
+        }catch{toast('浏览器未允许保存偏好','error');}
+      };
+      const wall=document.createElement('button');
+      wall.className='btn';
+      function setWall(enabled){
+        app.classList.toggle('wall-mode',enabled);
+        wall.textContent=enabled?'退出大屏':'大屏模式';
+        wall.setAttribute('aria-pressed',String(enabled));
+        pin.hidden=enabled;
+      }
+      setWall(false);
+      wall.onclick=()=>setWall(!app.classList.contains('wall-mode'));
+      window.addEventListener('keydown',e=>{
+        if(e.key==='Escape')setWall(false);
+      },{signal:ui.signal});
+      ui.signal.addEventListener('abort',()=>setWall(false),{once:true});
+      main.querySelector('.page-heading').append(pin,wall);
+      const {renderBoard}=await import('./board.js');
+      if(version===revision)await renderBoard(ui);
+    }else if(page==='dashboard'){
       const data=await api('/api/dashboard');
       if(version!==revision)return;
       const d=dateParts(data.today||session.today);
@@ -309,7 +361,7 @@ function dashboard(data,root){
     kpi('品牌未付款',tr.payable,'outgoing','settlements','按订单结算价核算')+
     kpi('广告消耗',ad.spend,'ads','ads',iso(adsDay)?adsDay+' 消耗':'前一日投放消耗')+
     '</div><div class="overview-grid"><section class="panel chart-panel"><div class="panel-head"><div><h2>经营趋势</h2><p id="chart-caption" class="muted"></p></div><div class="segmented" role="group" aria-label="趋势指标"><button type="button" data-series="sales" aria-pressed="true">净销售额</button><button type="button" data-series="spend" aria-pressed="false">广告消耗</button></div></div><div id="trend-chart"></div></section>'+
-    '<section class="panel alert-panel"><div class="panel-head"><h2>余额提醒 <span class="alert-count">'+alerts.length+'</span></h2><a class="text-link" href="#ads">全部账户 '+icon('arrow',14)+'</a></div><div class="alert-list">'+(alertBody||'<div class="no-alert">'+icon('check',18)+'<span>暂无余额预警</span></div>')+'</div><div class="desk-links"><h3>财务核对</h3>'+spaceLink('supplier','核对品牌结算原单')+spaceLink('advances','查询垫款与回款')+'</div></section></div>'+
+    '<section class="panel alert-panel"><div class="panel-head"><h2>余额提醒 <span class="alert-count">'+alerts.length+'</span></h2><a class="text-link" href="#ads">全部账户 '+icon('arrow',14)+'</a></div><div class="alert-list">'+(alertBody||'<div class="no-alert">'+icon('check',18)+'<span>暂无余额预警</span></div>')+'</div><div class="desk-links"><h3>常用工作</h3>'+spaceLink('board','查看订单作业看板')+spaceLink('supplier','核对品牌结算原单')+spaceLink('advances','查询垫款与回款')+'</div></section></div>'+
     '<section class="panel groups-panel"><div class="panel-head"><h2>开团销售排行</h2><div class="actions"><div class="segmented" role="group" aria-label="排行依据"><button type="button" data-rank="sales" aria-pressed="true">按净销售额</button><button type="button" data-rank="orders" aria-pressed="false">按订单数</button></div><a class="text-link" href="#groups">全部团次 '+icon('arrow',15)+'</a></div></div><div class="table-wrap"><table><thead><tr><th>团次 / 团号</th><th>下游客户</th><th class="num">订单数</th><th class="num">净销售额</th><th>状态</th></tr></thead><tbody data-ranking></tbody></table></div>'+(groups.length?'':'<div class="empty">还没有已记录的开团数据。</div>')+'</section></div>';
   const rank=key=>{
     const top=[...groups].sort((a,b)=>(b[key]??-Infinity)-(a[key]??-Infinity)

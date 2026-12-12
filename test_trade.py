@@ -26,6 +26,21 @@ class DistributionTest(unittest.TestCase):
     def get(self,path,**query):
         return trade.api(self.db,"GET",path,{},query)
 
+    def test_board_counts_before_limit_and_removes_reversed_dispatch(self):
+        self.assertEqual(self.get("/orders",board="1")["claims"], {"total":0,"rows":[]})
+        for i in range(11):
+            self.post("/orders",dict(self.order,source_id=str(i),order_no=f"O{i}",
+                                     status="待发货" if i==0 else "已发货"))
+        self.db.execute("INSERT INTO tr_dispatch_errors SELECT id,'R1',ordered_on,'误发','test' FROM tr_orders WHERE order_no='O10'")
+        board=self.get("/orders",board="1")
+        self.assertEqual(board["pending"]["total"],1)
+        self.assertEqual(board["shipped"]["total"],9)
+        self.assertEqual(len(board["shipped"]["rows"]),8)
+        detail=self.get("/orders",status="已发货",active_only="1")["rows"]
+        self.assertEqual([r["id"] for r in detail[:8]],[r["id"] for r in board["shipped"]["rows"]])
+        self.assertEqual(len(detail),9)
+        self.assertEqual(len(self.get("/orders")["rows"]),11)
+
     def test_order_pages_filter_before_limit_and_export_every_line(self):
         import jobs
         for i in range(63):

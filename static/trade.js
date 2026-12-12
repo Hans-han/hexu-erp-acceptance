@@ -110,11 +110,15 @@ export async function renderTrade(page,ui) {
   let groups=[], orders=[], stock=[], ar=[], ap=[];
   let offset=state.orderOffset||0, nextOffset=null, pending=null;
   const groupFilter=ui.params?.get('group')||ui.params?.get('group_code');
+  const orderStatus=ui.params?.get('status'), orderNumber=ui.params?.get('order_no');
+  const orderScope=[groupFilter,orderStatus,orderNumber].filter(Boolean).join(' · ');
   if (grouping) groups=await getRows('/groups');
   if (stockPage) stock=await getRows('/stock');
   function orderFilter() {
     const query=new URLSearchParams();
     if(groupFilter) query.set('group_code',groupFilter);
+    if(orderStatus){query.set('status',orderStatus);query.set('active_only','1');}
+    if(orderNumber) query.set('order_no',orderNumber);
     if(search.trim()) query.set('q',search.trim());
     return query;
   }
@@ -156,7 +160,7 @@ export async function renderTrade(page,ui) {
       const missing=orders.filter(o=>o.rank>=0&&o.retail_total_cents===null).length;
       root.innerHTML=stats([['本页订单行',orders.length],['本页销售件数',orders.reduce((s,o)=>s+(o.rank>=0 && o.line_role!=='gift'?o.qty:0),0)],
         ['本页已退件数',orders.reduce((s,o)=>s+o.refunded_qty,0)],['本页实付待补',missing]])+
-        '<section class="panel tr-panel">'+title(groupFilter?'订单明细 · '+groupFilter:'订单明细',button('export','导出明细')+(readonly?'':button('add-order','登记订单',true)))+
+        '<section class="panel tr-panel">'+title(orderScope?'订单明细 · '+orderScope:'订单明细',(orderScope?'<a class="text-link" href="#orders">清除筛选</a>':'')+button('export','导出明细')+(readonly?'':button('add-order','登记订单',true)))+
         '<div class="tr-controls">'+listSearch('搜索订单号、SKU、团号或客户',search)+'</div><div data-list></div><div class="actions">'+
         (offset ? button('prev','上一页') : '')+'第 '+(1+Math.floor(offset/50))+' 页'+(nextOffset!=null ? button('next','下一页') : '')+'</div></section>';
     } else if (stockPage) {

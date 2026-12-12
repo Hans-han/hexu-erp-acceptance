@@ -28,14 +28,21 @@ try {
   assert.equal(await page.locator('[data-series="spend"]').getAttribute('aria-pressed'), 'true');
   const routes = await page.locator('nav [data-route]').evaluateAll(links =>
     links.map(a => a.dataset.route));
-  for (const key of ['fulfillment','cashdesk','connections']) assert.ok(routes.includes(key));
-  assert.equal(routes.length, 14);
+  for (const key of ['fulfillment','cashdesk','connections','board']) assert.ok(routes.includes(key));
+  assert.equal(routes.length, 15);
 
   console.log('PASS dashboard');
   for (const key of routes.filter(key => key !== 'dashboard')) {
     await page.locator('nav [data-route="' + key + '"]').click();
     await page.locator('nav [data-route="' + key + '"][aria-current="page"]').waitFor();
     await page.locator('.module-root .loading-row').waitFor({state:'detached'});
+    if(key==='board'){
+      await page.locator('.ob-shipped header strong').waitFor();
+      await page.getByRole('button',{name:'大屏模式'}).click();
+      assert.equal(await page.locator('#sidebar').isVisible(),false);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('#sidebar').isVisible(),true);
+    }
     const text = (await page.locator('.module-root').innerText()).trim();
     assert.ok(text.length > 10, key + ' 页面没有业务内容');
     assert.equal(await page.locator('.module-root .error-state, .module-root .error-box, .module-root .error-panel').count(), 0, key);
@@ -81,7 +88,7 @@ try {
   await page.locator('#logout').click();
   await page.locator('#demo-login').waitFor();
   assert.deepEqual(faults, []);
-  console.log('演示登录、14 个页面、趋势切换、手机导航及退出均通过。');
+  console.log('演示登录、15 个页面、趋势切换、手机导航及退出均通过。');
 } finally {
   await browser.close();
 }

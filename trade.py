@@ -154,6 +154,7 @@ def init(db):
     );
     CREATE INDEX IF NOT EXISTS tr_items_stock_key ON tr_items(sku,warehouse,owner);
     CREATE INDEX IF NOT EXISTS tr_orders_group_date ON tr_orders(group_code,ordered_on,id);
+    CREATE INDEX IF NOT EXISTS tr_order_board ON tr_orders(status,ordered_on,id);
     CREATE INDEX IF NOT EXISTS tr_order_date ON tr_orders(ordered_on);
     CREATE TABLE IF NOT EXISTS tr_refunds(
         id INTEGER PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, order_id INTEGER NOT NULL REFERENCES tr_orders(id),
@@ -635,6 +636,28 @@ def enter_payment(db,data,internal=False):
     return {"duplicate":False,"amount":sum(records.values())}
 
 
+LIVE_LINE = "NOT EXISTS (SELECT 1 FROM tr_dispatch_errors e WHERE e.order_id=o.id)"
+
+
+def work_board(db):
+    """Counts and card previews share the HTTP request's SQLite snapshot."""
+    claims = db.execute("""SELECT * FROM tr_claims WHERE assigned_group IS NULL
+                            ORDER BY modified,source_id LIMIT 8""").fetchall()
+    result = {"claims": {
+        "total": db.execute("SELECT count(*) FROM tr_claims WHERE assigned_group IS NULL").fetchone()[0],
+        "rows": fulfillment.claim_records(db, claims),
+    }}
+    for key, status in (("pending","待发货"), ("shipped","已发货")):
+        where = "o.status=? AND " + LIVE_LINE
+        total = db.execute(f"SELECT count(*) FROM tr_orders o WHERE {where}", (status,)).fetchone()[0]
+        cards = rows(db, f"""SELECT o.id,o.order_no,o.line_no,o.sku,o.qty,o.warehouse,
+                            o.ordered_on,o.group_code,g.client,o.status
+                        FROM tr_orders o JOIN tr_groups g ON g.code=o.group_code
+                        WHERE {where} ORDER BY o.ordered_on DESC,o.id DESC LIMIT 8""", (status,))
+        result[key] = {"total": total, "rows": cards}
+    return result
+
+
 def list_orders(db, query, limit=None, offset=0):
     return [dict(row) for row in order_cursor(db, query, limit, offset)]
 
@@ -642,6 +665,8 @@ def list_orders(db, query, limit=None, offset=0):
 def order_cursor(db, query, limit=None, offset=0):
     filters = []
     args = []
+    if query.get("active_only") == "1":
+        filters.append(LIVE_LINE)
     for field in ("group_code", "client", "brand", "sku", "order_no", "status"):
         if query.get(field):
             table = "g" if field in ("client", "brand") else "o"
@@ -860,6 +885,8 @@ def api(db,method,path,data,query):
         if path=="/overview":
             return overview(db)
         if path=="/orders":
+            if query.get("board") == "1":
+                return work_board(db)
             if "snapshot" in query:
                 return order_snapshot(db, query)
             limit = integer(query.get("limit",50),"每页行数",1,200)
