@@ -29,7 +29,7 @@ class BusinessChannels(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.tokens = {name:secrets.token_urlsafe() for name in ("reader","demo","customer")}
+        self.tokens = {name:secrets.token_urlsafe() for name in ("reader","demo","customer",*mcp.AGENTS)}
         settings = patch.dict(os.environ, {"ERP_DB":root.name + "/test.db", "ERP_DEMO":"1",
             "ERP_SECURE_COOKIE":"0", "ERP_MCP_USERS":json.dumps(self.tokens),
             "ERP_MCP_WRITES":"1", "ERP_MCP_EXTENDED":"1"})
@@ -38,7 +38,7 @@ class BusinessChannels(unittest.TestCase):
         server.initialize()
         with contextlib.closing(server.connect()) as db, db:
             portal.init(db)
-            for name in ("reader","customer"):
+            for name in ("reader","customer",*mcp.AGENTS):
                 db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,'unused','viewer')",(name,))
             db.execute("""INSERT INTO portal_users SELECT id,(SELECT MIN(id) FROM portal_clients)
                           FROM erp_users WHERE name='customer'""")
@@ -82,6 +82,30 @@ class BusinessChannels(unittest.TestCase):
         with patch.dict(os.environ, {"ERP_MCP_USERS":json.dumps(dict(self.tokens, reader=self.tokens["demo"]))}):
             with self.assertRaisesRegex(erp_cli.ClientError,"503"):
                 self.rpc("demo")
+
+    def test_isolated_agents(self):
+        today = trade.today().isoformat()
+        ads, dist = "agent-ads", "agent-distribution"
+        report = dict(date=today, balance_date=today)
+        for user, good, args, bad, denied in (
+            (ads, "get_ad_report", report, "get_overview", {}),
+            (dist, "get_overview", {}, "get_ad_report", report)):
+            init = self.rpc(user,"initialize")
+            self.assertEqual(init["serverInfo"]["name"], "hexu-"+user)
+            self.assertIn("只读",init["instructions"])
+            names = {t["name"] for t in self.rpc(user)["tools"]}
+            self.assertEqual(len(names),3 if user==ads else 7)
+            self.assertIn("structuredContent", self.rpc(user,"tools/call",name=good,arguments=args))
+            for tool, values in [(bad,denied),("list_reports",{}),("download_report",{"id":1}),
+                                 ("get_deposits",{"date":today}),("claim_order",{"source_id":"x","group_code":"g"})]:
+                self.assertNotIn(tool,names)
+                r = self.rpc(user,"tools/call",name=tool,arguments=values)
+                self.assertTrue(r["isError"])
+                self.assertNotIn("structuredContent",r)
+            self.assertFalse(mcp.tool_allowed({"name":user,"role":"admin"},"set_group_quota",None))
+        with patch.dict(os.environ, {"ERP_MCP_EXTENDED":"0"}):
+            self.assertEqual(self.rpc(ads)["tools"],[])
+            self.assertEqual(len(self.rpc(dist)["tools"]),4)
 
     def test_stdio_and_bot_summaries(self):
         stream = io.StringIO('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'

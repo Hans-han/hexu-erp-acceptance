@@ -22,7 +22,7 @@ class WorkbenchReads(unittest.TestCase):
                             supply_cents=200, cost_cents=100, retail_cents=300)]))
 
     def read(self, name, args):
-        return workbench_mcp.execute(self.db, {"role":"viewer"}, name, args)
+        return workbench_mcp.execute(self.db, {"role":"viewer","name":"agent-distribution"}, name, args)
 
     def test_stock_matches_full_inventory_for_all_owners(self):
         trade.sync_stock(self.db, dict(ref="count", sku="S", warehouse="W", owner="本公司",

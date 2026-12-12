@@ -92,9 +92,27 @@ def allowed(role, method, endpoint, scopes=None):
         access.permits(role, "/api/trade/" + endpoint, {}))
 
 
+# Dedicated MCP principals only. Shared reports and deposits can span both domains.
+AGENTS = {
+    'agent-ads': ('禾序广告助手', frozenset({'get_ad_report', 'get_rebates', 'get_advances'}),
+                  '仅查询广告消耗、余额、返点和垫款。按查询日期使用生效政策，标明缺报和未实结。分销问题请转分销助手。'),
+    'agent-distribution': ('禾序分销助手', frozenset({'find_order', 'get_stock', 'get_settlement',
+                            'list_pending_claims', 'get_overview', 'get_supplier_bills', 'get_dispatch_review'}),
+                           '仅查询分销订单、库存、认领和上下游对账。区分实存与可用量。广告问题请转广告助手。'),
+}
+
+
+def tool_allowed(who, name, scopes):
+    agent = AGENTS.get(who['name'])
+    _, method, path, _ = CATALOG[name]
+    if agent and (name not in agent[1] or method != 'GET'):
+        return False
+    return allowed(who['role'], method, path, scopes)
+
+
 def execute(db, who, name, args, scopes=None):
     _, method, endpoint, fields = CATALOG[name]
-    if not allowed(who["role"], method, endpoint, scopes):
+    if not tool_allowed(who, name, scopes):
         raise ValueError("当前岗位或 MCP 配置不允许此操作")
     if not isinstance(args, dict) or set(args) - fields.keys() or (fields.keys() - {"offset"}) - args.keys():
         raise ValueError("工具参数与契约不一致")
@@ -192,14 +210,19 @@ def endpoint(environ):
         if "id" not in message:
             return 202, b"", "application/json", []
         if method == "initialize":
-            return reply({"protocolVersion":VERSION,"capabilities":{"tools":{"listChanged":False}},
-                          "serverInfo":{"name":"hexu-erp","version":"1.0.0"}})
+            info = {"protocolVersion":VERSION,"capabilities":{"tools":{"listChanged":False}},
+                    "serverInfo":{"name":"hexu-erp","version":"1.0.0"}}
+            agent = AGENTS.get(who["name"])
+            if agent:
+                info["serverInfo"]["name"] = "hexu-" + who["name"]
+                info["instructions"] = agent[0] + "。" + agent[2] + "只读。金额单位为分，缺少数据时不可推算成零。"
+            return reply(info)
         if method == "ping":
             return reply({})
         if method == "tools/list":
             return reply({"tools":[{"name":name,"description":desc,"inputSchema":schema(fields),
                 "annotations":{"readOnlyHint":verb=="GET"}} for name,(desc,verb,path,fields) in CATALOG.items()
-                if allowed(who["role"],verb,path,scopes)]})
+                if tool_allowed(who, name, scopes)]})
         if method != "tools/call":
             return reply(error=(-32601, "未知方法"))
         if not isinstance(call,str) or call not in CATALOG:
