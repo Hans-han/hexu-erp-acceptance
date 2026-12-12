@@ -9,9 +9,11 @@ import secrets
 import time
 
 import audit_log
-from integration_api import SOURCES
+import platform_auth
+from integration_api import SOURCES as BUSINESS_SOURCES
 from sync_cycle import SHANGHAI
 
+SOURCES = {**BUSINESS_SOURCES, **platform_auth.CHANNELS}
 JK = {'jackyun','stock','supplier'}
 SPEND = {'spend','qianchuan_spend'}
 LIVE = {'account_balance','wallet','stock'}
@@ -62,6 +64,8 @@ def put_secret(db,secret):
 
 
 def adapter(channel):
+    if channel in platform_auth.CHANNELS:
+        return platform_auth
     if channel in JK:
         import jackyun_center as module
     else:
@@ -118,6 +122,9 @@ def submit(db,data,env):
     action=data.get('action')
     if not isinstance(key,str) or key not in SOURCES or action not in ('save','clear','schedule','preview','test','sync'):
         raise ValueError('未知的采集通道或操作')
+    auth = key in platform_auth.CHANNELS
+    if auth and action not in ('save','clear','test'):
+        raise ValueError('授权通道只支持保存、清除和手动测试')
     env['erp.action']='平台连接中心 / '+SOURCES[key]+' / '+action
     row=db.execute("SELECT * FROM platform_config WHERE channel=?",(key,)).fetchone()
     version=row['version'] if row else 0
@@ -126,6 +133,13 @@ def submit(db,data,env):
     if db.execute(f"SELECT 1 FROM platform_runs WHERE channel=? AND {ACTIVE}",(key,)).fetchone():
         raise ValueError('该通道正在采集或排队，请等待完成')
     if action in ('save','clear'):
+        if key=='jackyun_auth':
+            # Old previews must never authorize imports from a different tenant.
+            for child in JK:
+                if db.execute(f"SELECT 1 FROM platform_runs WHERE channel=? AND {ACTIVE}",(child,)).fetchone():
+                    raise ValueError('请等待吉客云任务结束后更新共享授权')
+            db.execute("""UPDATE platform_config SET version=version+1,interval=0,due=0,closed_day=NULL
+                          WHERE channel IN ('jackyun','stock','supplier') AND credential IS NULL AND config IS NOT NULL""")
         previous=row['credential'] if row else None
         new=encoded=None
         if action=='save':
@@ -133,6 +147,11 @@ def submit(db,data,env):
             if not isinstance(cfg,dict) or cfg.get('channel')!=key:
                 raise ValueError('配置与采集通道不符')
             secret=data.get('secret','')
+            if auth and isinstance(secret,str) and secret:
+                try:
+                    secret=json.dumps(json.loads(secret),separators=(',',':'))
+                except (ValueError,RecursionError):
+                    raise ValueError('请填写有效的授权 JSON') from None
             if not isinstance(secret,str) or len(secret)>8192 or any(ord(c)<32 for c in secret):
                 raise ValueError('授权格式无效')
             encoded=json.dumps(cfg,ensure_ascii=False,allow_nan=False)
@@ -142,14 +161,16 @@ def submit(db,data,env):
             mod=adapter(key)
             try:
                 mod.validate(cfg)
+                if auth and secret:
+                    mod.validate_secret(key,secret)
                 if key in JK and secret:
                     mod.validate_secret(secret)
-            except (KeyError,TypeError,ValueError,AttributeError,IndexError):
+            except (KeyError,TypeError,ValueError,AttributeError,IndexError,RecursionError):
                 raise ValueError('配置校验失败，请核对映射字段、账号及授权格式') from None
-            if key not in JK and secret and not re.fullmatch(r'[!-~]{1,5000}',secret):
+            if not auth and key not in JK and secret and not re.fullmatch(r'[!-~]{1,5000}',secret):
                 raise ValueError('巨量令牌格式无效')
             if key not in JK and not secret and not previous:
-                raise ValueError('首次配置需要巨量 Access Token')
+                raise ValueError('首次配置需要授权凭证')
             new=put_secret(db,secret) if secret else previous
         if previous and new!=previous:
             env['center.retire']=credential_file(db,previous)
@@ -207,7 +228,13 @@ def execute_job(db,job):
         (job['actor'],)).fetchone():
         return 'failed','提交账号已停用或权限变更'
     try:
-        secret=credential_file(db,cfg['credential']).read_text() if cfg['credential'] else ''
+        ref=cfg['credential']
+        if key in JK and not ref:
+            shared=db.execute("SELECT credential FROM platform_config WHERE channel='jackyun_auth'").fetchone()
+            if shared and not shared[0]:
+                return 'failed','共享授权已清除，请重新配置'
+            ref=shared[0] if shared else None
+        secret=credential_file(db,ref).read_text() if ref else ''
     except OSError:
         return 'failed','凭证文件不可用，请重新保存授权'
     mod=adapter(key)
@@ -220,7 +247,7 @@ def execute_job(db,job):
             counts=mod.run(db,json.loads(cfg['config']),secret,job['action'],job['day'])
         except mod.CenterError as exc:
             return 'failed',str(exc)[:180]
-    labels={'rows':'记录','authorized_accounts':'授权账户','read':'读取','inserted':'新增','updated':'更新',
+    labels={'tools':'发现工具（首批，未核实业务账户）','rows':'记录','authorized_accounts':'授权账户','read':'读取','inserted':'新增','updated':'更新',
             'unchanged':'无变化','pending':'待认领','requests':'请求','duplicate':'重复','stale':'过期'}
     return 'success',' · '.join(f'{label} {counts[k]}' for k,label in labels.items()
                                  if type(counts.get(k))==int) or '执行成功'

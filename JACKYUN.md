@@ -4,6 +4,14 @@
 
 销售单每个窗口最长 7 天，每页最多 200 条。示例按官方 CLI 定义使用业务成功码 200、列表 `result.data.trades` 和总数 `result.data.totalResults`。首次传空 `scrollId`，后续传上页返回的游标。还有记录但游标缺失时中止。保留未配置 `response.cursor` 的旧租户页码模式。可用 `jky-cli docs get --method oms.trade.fullinfoget` 复核接口定义。
 
+2026 年 12 月 12 日的官方控制台只读抽查中，销售单返回了记录和 `scrollId`，未见 `totalResults`。控制台未提供 `hasTotal` 输入项。ERP 会显式发送 `hasTotal=1`，仍需在目标账套验证。缺少总数时，连接中心会中止测试、预检或同步，避免把首屏当作完整账单。
+
+## 代发库存
+
+官方控制台的 `erp.stockquantity.get` 回包显示成功码为 200，列表路径为 `result.data.goodsStockQuantity`。[库存模板](stock.example.json) 和连接中心采用 `useQuantity` 读取可用量。请先向品牌核实该字段与合同可供量的口径，再填写仓库、条码、SKU 和货主。旧配置不会自动覆盖，沿用演示路径的账套需手动更新。
+
+测试只读取第一组仓库和条码，要求恰好一条匹配记录，可用量为零也有效。空列表、重复行、仓库条码不符或数量无效时停止，不改库存。预检与同步逐项查询，每组消耗一次请求，请事先核对额度。
+
 ## 第一次联调
 
 1. 在可访问正式 ERP 数据库的受控环境安装官方 CLI，为当前执行用户设置应用授权，确认应用可读目标店铺的销售单。CLI 通过 `jky-cli configure` 或官方支持的环境变量读取凭证。不要把凭证填入映射文件。
@@ -22,6 +30,6 @@ python jackyun_sync.py --mapping /etc/erp/jackyun-map.json --db /data/erp.sqlite
 
 同步按来源修改时间翻页。先在内存校验整个窗口，再用一笔 SQLite 事务写全部订单行；任何一行失败均不会部分入账。最多处理 2 万单、10 万行，超限可拆小窗口。上游总数变化、重复分页、明细消失或未知店铺、状态、仓库时中止。已配置店铺中的来源行缺团号或活动映射时，系统保存待认领行，其他正常行继续入账。运营在「认领与配额」按店铺允许的团号、销售日期、SKU 和仓库确认归属。预检模式仍整批回滚。重试可使用相同或重叠窗口；租户标识、来源订单 ID 和明细 ID 共同生成唯一标识。平台若事后调低状态、改价或删除已结订单，程序暂停该窗口，需核对已入账原单后通过售后等业务流程处理。调度器应只在成功返回并提交后推进其保存的时间水位。
 
-**验证边界。** 交付已通过模拟官方响应的分页、金额精度、全量回滚、状态流转和重复同步测试。销售单、品牌结算与代发可供量分别由 jackyun_sync.py、supplier_sync.py 和 stock_sync.py 读取。售后、银行收付款可从业务界面或模板登记。真实租户的数据权限、返回格式和字段含义将在授权后验证。单次命令和服务器定时配置见 [正式采集](SYNC.md)。
+**验证边界。** 交付已通过模拟官方响应的分页、金额精度、全量回滚、状态流转和重复同步测试。销售单、品牌结算与代发可供量分别由 jackyun_sync.py、supplier_sync.py 和 stock_sync.py 读取。售后、银行收付款可从业务界面或模板登记。官方控制台抽查仅覆盖销售单和库存各一条，云端直连、多页完整性和账实一致性仍需验证。单次命令和服务器定时配置见 [正式采集](SYNC.md)。
 
 [吉客云官方命令行使用说明](https://open.jackyun.com/developer/jkyuncli/index.html) · [销售单查询接口](https://open.jackyun.com/developer/apidocinfo.html?from=self&id=oms.trade.fullinfoget&name=true)

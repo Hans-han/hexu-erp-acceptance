@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
+import center
 from qa.accept_http import HTTP
 
 
@@ -162,3 +163,49 @@ if __name__ == "__main__":
         self.http.call('/api/center',dict(data,action='clear'))
         self.assertFalse(self.spend(self.state())['configured'])
         self.assertFalse(list(Path(str(server.dbpath())+'.credentials').iterdir()))
+
+    def submit_auth(self,key,action,version,expected=200,**params):
+        return self.http.call('/api/center',dict(channel=key,action=action,version=version,
+            day=self.state()['today'],config={'channel':key},**params),expected=expected)
+
+    def test_authorizations(self):
+        self.login()
+        from test_platform_auth import SECRET
+        JK = json.dumps({'app_key':'fake','app_secret':'mock-private'})
+        for key,secret in [('jackyun_auth',JK),('ocean_mcp',SECRET)]:
+            self.submit_auth(key,'save',0,400,secret='{}')
+            self.submit_auth(key,'save',0,secret=secret)
+            for op in ['preview','schedule','sync']:
+                self.submit_auth(key,op,1,400)
+            self.submit_auth(key,'test',1)
+            with closing(server.connect()) as db, patch('jackyun_center._reader') as reader, patch('platform_auth.discover',return_value={'tools':2}) as mcp:
+                reader.return_value.return_value = {'code':200,'result':{'data':{'goodsStockQuantity':[]}}}
+                self.assertTrue(center.process_one(db))
+                if key=='jackyun_auth':
+                    reader.return_value.assert_called_once()
+                    self.assertEqual(reader.return_value.call_args.args[1]['pageSize'],1)
+                else:
+                    mcp.assert_called_once()
+                ref=db.execute('SELECT credential FROM platform_config WHERE channel=?',(key,)).fetchone()[0]
+                file=center.credential_file(db,ref)
+                self.assertEqual(file.stat().st_mode & 0o777,0o600)
+            state=self.state()
+            self.assertEqual(state['runs'][0]['state'],'success')
+            self.assertNotIn('mock-private',json.dumps(state))
+            self.submit_auth(key,'clear',1)
+            self.assertFalse(file.exists())
+
+    def test_rotation(self):
+        JK = json.dumps({"app_key":"fake","app_secret":"mock-private"})
+        self.login()
+        with closing(server.connect()) as db, db:
+            db.execute("""INSERT INTO platform_config(channel,version,config,interval,due)
+                          VALUES('stock',1,'{}',60,9999999999)""")
+        self.submit_auth('jackyun_auth','save',0,secret=JK)
+        stock=next(c for c in self.state()['channels'] if c['channel']=='stock')
+        self.assertEqual((stock['interval'],stock['version']),(0,2))
+        self.submit_auth('stock','test',2)
+        self.submit_auth('jackyun_auth','clear',1,400)
+        with closing(server.connect()) as db, patch('jackyun_center.run',return_value={'read':1}) as call:
+            center.process_one(db)
+            self.assertEqual(json.loads(call.call_args.args[2]),json.loads(JK))

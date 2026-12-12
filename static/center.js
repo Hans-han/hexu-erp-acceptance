@@ -15,7 +15,7 @@ const templates={
   }},
   stock:{mapping:{
     tenant:"演示租户",
-    response:{"code":"code","success":0,"records":"data.rows","warehouseCode":"warehouseCode","skuBarcode":"skuBarcode","available":"availableQuantity"},
+    response:{"code":"code","success":200,"records":"result.data.goodsStockQuantity","warehouseCode":"warehouseCode","skuBarcode":"skuBarcode","available":"useQuantity"},
     items:[{"warehouseCode":"REMOTE-A","skuBarcode":"SAMPLE-001","sku":"DEMO-SKU","warehouse":"示例代发仓","owner":"示例品牌"}],
   }},
   supplier:{mapping:{
@@ -35,9 +35,11 @@ const templates={
   wallet:{account_id:'',account_type:'AGENT',wallets:{'平台钱包编号':'ERP 钱包编号'},
     mapping:{records:'list',wallet_id:'id',available_balance:'funds.available',unit:'yuan'}}
 };
+const authChannels=['jackyun_auth','ocean_mcp'];
 const platforms=[
   {name:'吉客云',channels:['jackyun','stock','supplier']},
-  {name:'巨量引擎与千川',channels:['spend','qianchuan_spend','account_balance','wallet']}
+  {name:'巨量引擎与千川',channels:['spend','qianchuan_spend','account_balance','wallet']},
+  {name:'平台授权',channels:authChannels}
 ];
 const realtime=new Set(['stock','account_balance','wallet']);
 const spend=new Set(['spend','qianchuan_spend']);
@@ -132,7 +134,8 @@ export async function renderCenter(ui){
   let dirty=false,advanced=false,editor,config,version,submitting=false,timer,requestId=0;
   const current=()=>channels().find(c=>c.channel===selected);
   const choices=p=>p.channels.map(key=>channels().find(c=>c.channel===key)).filter(Boolean);
-  const isJack=()=>platforms[0].channels.includes(selected);
+  const isAuth=()=>authChannels.includes(selected);
+  const isJack=()=>selected==='jackyun_auth'||platforms[0].channels.includes(selected);
   const dateDefault=()=>spend.has(selected)?dayBefore(model.today):model.today;
   const q=sel=>root.querySelector(sel);
   const notice=(msg,error=false)=>{
@@ -144,7 +147,7 @@ export async function renderCenter(ui){
   const canSync=day=>current().preview_days?.includes(day);
   const safeDay=day=>realtime.has(selected)?model.today:day;
   const runs=()=>model.runs.filter(r=>r.channel===selected);
-  const stateName=c=>c.busy?'运行中':!c.configured?'未配置':c.interval?'定时运行':c.previewed?'已预览':'待预览';
+  const stateName=c=>c.busy?'运行中':!c.configured?'未配置':isAuth()?'凭证已保存':c.interval?'定时运行':c.previewed?'已预览':'待预览';
   function choose(channel){
     if(channel===selected||submitting)return;
     if(dirty&&!confirm('放弃本通道未保存的修改并切换？'))return;
@@ -168,6 +171,14 @@ export async function renderCenter(ui){
     return config;
   }
   function credential(){
+    if(selected==='ocean_mcp'){
+      const value=q('[name=mcp]').value.trim();
+      try{
+        const parsed=JSON.parse(value);
+        if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return value;
+      }catch{/* Do not echo JSON parse errors containing secrets. */}
+      throw Error('请粘贴官方生成的单个 MCP 客户端 JSON 配置');
+    }
     if(isJack()){
       const app_key=q('[name=app_key]').value.trim();
       const app_secret=q('[name=app_secret]').value.trim();
@@ -179,16 +190,19 @@ export async function renderCenter(ui){
   function applyGates(){
     if(!editable)return;
     const blocked=gated(), c=current(), stale=version!==c.version;
-    const day=q('[name=day]').value;
+    const day=isAuth()?model.today:q('[name=day]').value;
     const badDay=!day||day>dateDefault();
     q('[data-op=test]').disabled=blocked||badDay;
-    q('[data-op=preview]').disabled=blocked||badDay;
-    q('[data-op=sync]').disabled=blocked||badDay||!canSync(day);
-    q('[data-op=schedule]').disabled=blocked||(!c.previewed&&q('[name=interval]').value!=='0');
-    q('[data-op=save]').disabled=submitting||c.busy||stale;
+    if(!isAuth()){
+      q('[data-op=preview]').disabled=blocked||badDay;
+      q('[data-op=sync]').disabled=blocked||badDay||!canSync(day);
+      q('[data-op=schedule]').disabled=blocked||(!c.previewed&&q('[name=interval]').value!=='0');
+    }
+    q('[data-op=save]').disabled=submitting||c.busy||stale||(isAuth()&&!dirty);
     q('[data-op=clear]').disabled=submitting||!c.configured||c.busy||stale;
-    q('.cc-hint').textContent=stale?'配置已变更，请重新载入后核对。':dirty?'修改尚未保存，保存后需重新预览。':
+    q('.cc-hint').textContent=stale?'配置已变更，请重新载入后核对。':dirty?'修改尚未保存，请先保存。':
       c.busy?'任务运行中，下方记录将自动更新。':!c.configured?'请先保存通道配置。':
+      isAuth()?'保存后不会自动调用。测试结果请查看下方运行记录。':
       canSync(day)?'所选日期预览通过，可同步入库。':'请先预览所选日期，核对结果后再同步。';
     for(const b of root.querySelectorAll('[data-retry]')){
       const r=runs().find(item=>String(item.id)===b.dataset.retry);
@@ -199,11 +213,11 @@ export async function renderCenter(ui){
     const c=current(), history=runs();
     const host=q('.cc-log');
     q('.cc-status').textContent=stateName(c);
-    q('.cc-version').textContent='配置版本 '+c.version+' · '+(c.interval?'每 '+c.interval+' 分钟':'定时已关');
+    q('.cc-version').textContent='配置版本 '+c.version+' · '+(isAuth()?'仅手动测试':c.interval?'每 '+c.interval+' 分钟':'定时已关');
     host.innerHTML=history.length?'<div class="table-wrap"><table><thead><tr><th>任务 / 发起时间（北京）</th>'+
       '<th>操作 / 业务日</th><th>经办人</th><th>状态</th><th>结果</th><th>结束时间（北京）</th><th>操作</th></tr></thead><tbody>'+
       history.map(r=>{
-        const retry=editable&&r.state==='failed'&&['test','preview','sync'].includes(r.action);
+        const retry=editable&&!isAuth()&&r.state==='failed'&&['test','preview','sync'].includes(r.action);
         return '<tr><td>#'+e(r.id)+'<small>'+e(stamp(r.created_at))+'</small></td><td>'+e(actions[r.action]||r.action)+
           '<small>'+e(r.day||'—')+'</small></td><td>'+e(r.actor)+'</td><td><strong data-state="'+e(r.state)+'">'+e(states[r.state]||r.state)+
           '</strong></td><td class="cc-result">'+e(r.message||'—')+'</td><td>'+e(stamp(r.finished_at))+'</td><td>'+
@@ -211,13 +225,30 @@ export async function renderCenter(ui){
       }).join('')+'</tbody></table></div>':'<p class="cc-empty">最近 50 条任务中暂无此通道记录。</p>';
     applyGates();
   }
+  function authPanel(secretInput){
+    const help=isJack()?
+      '仅填写已订阅查询接口的吉客云应用凭证。订单、库存和应付通道未单独保存凭证时，使用此共享授权。保存或清除会暂停依赖通道的定时任务，需重新预览。清除后不会自动切换账套。':
+      '前往 <a href="https://open.oceanengine.com/mcp" target="_blank" rel="noopener noreferrer">巨量引擎官方 MCP 授权页 ↗</a>，仅勾选所需账户和只读权限。若无法限定权限，请暂停授权。将官方生成的单个客户端 JSON 配置粘贴到下方。';
+    return '<div class="cc-grid"><section class="cc-card cc-config"><h3>云端凭证</h3><p>'+help+'</p>'+
+      '<div class="cc-fields cc-secret">'+(isJack()?secretInput('app_key','应用 Key')+secretInput('app_secret','应用 Secret'):
+      '<div class="cc-wide">'+secretInput('mcp','MCP 客户端配置 JSON')+'</div>')+'</div>'+
+      '<p>凭证保存后不回显。清除本地配置不会撤销平台授权。</p>'+
+      '<div class="cc-between cc-bottom"><button type="button" data-op="clear">清除凭证</button>'+
+      '<button type="button" class="primary" data-op="save">保存凭证</button></div></section>'+
+      '<div class="cc-side"><section class="cc-card"><h3>只读验证</h3><p>'+testScope()+'</p>'+
+      '<button type="button" data-op="test">测试连接</button><p class="cc-hint" role="status"></p></section></div></div>';
+  }
+  function testScope(){
+    return isJack()?'查询当天 2 分钟内的库存变动，最多返回 1 条，每次测试使用 1 次查询额度。':
+      '只进行 MCP 握手和工具发现，不调用业务工具，也不验证账户或报表权限。';
+  }
   function paint(){
     dirty=false;advanced=false;
     const c=current(),platform=platforms.find(p=>p.channels.includes(selected));
     const live=realtime.has(selected);
     version=c.version;
     config=clone(c.config||{channel:selected,...templates[selected]});
-    const status=c.has_secret?'已配置，留空沿用原凭证':isJack()?'留空使用服务端 jky-cli 授权':'请填写平台访问令牌';
+    const status=c.has_secret?'已配置，留空沿用原凭证':isJack()?'留空优先使用吉客云共享授权，未配置时使用服务端 CLI':'请填写平台访问令牌';
     const secretInput=(name,label)=>'<label>'+label+'<input name="'+name+'" type="password" autocomplete="new-password" placeholder="不回显已保存凭证"></label>';
     root.innerHTML='<div class="cc-home"><div class="cc-nav"><nav aria-label="接入平台">'+platforms.filter(p=>choices(p).length).map(p=>
       '<button type="button" data-channel="'+e(choices(p)[0].channel)+'" aria-pressed="'+(platform===p)+'">'+e(p.name)+
@@ -227,7 +258,7 @@ export async function renderCenter(ui){
       '" aria-pressed="'+(selected===item.channel)+'"><i class="'+(item.configured?'cc-linked':'')+'"></i>'+e(item.name)+'</button>').join('')+'</nav>'+
       '<div class="cc-summary"><h2>'+e(c.name)+'</h2><span class="cc-status"></span><span class="cc-version"></span></div>'+
       '<p class="cc-notice" role="status" aria-live="polite"></p>'+
-      (editable?'<div class="cc-grid"><section class="cc-card cc-config"><div class="cc-between"><h3>授权与字段映射</h3>'+
+      (editable?isAuth()?authPanel(secretInput):'<div class="cc-grid"><section class="cc-card cc-config"><div class="cc-between"><h3>授权与字段映射</h3>'+
       '<button type="button" data-toggle>高级 JSON</button></div><p>'+status+'</p><div class="cc-fields cc-secret">'+
       (isJack()?secretInput('app_key','应用 Key')+secretInput('app_secret','应用 Secret'):'<div class="cc-wide">'+secretInput('token','访问令牌 Access Token')+'</div>')+
       '</div><p>凭证仅填在授权栏。请用真实账套、平台编号和字段替换示例。</p>'+
@@ -244,7 +275,7 @@ export async function renderCenter(ui){
       '<button type="button" data-op="schedule">应用定时设置</button></section></div></div>':
       '<p class="cc-readonly">'+(model.demo?'演示环境仅展示状态和历史，不连接真实平台。':'当前岗位仅可查看通道状态与任务记录。')+'</p>')+
       '<section class="cc-card"><div class="cc-between"><h3>运行记录</h3><small>按通道筛选最近 50 条任务</small></div><div class="cc-log"></div></section></div>';
-    if(editable)drawFields();
+    if(editable&&!isAuth())drawFields();
     update();
   }
 
@@ -268,12 +299,22 @@ export async function renderCenter(ui){
     const c=current();
     const data={action,channel:selected,version};
     const reset=['save','clear','schedule'].includes(action);
-    if(action==='save'){
+    if(isAuth()&&!['save','clear','test'].includes(action))return;
+    if(isAuth()&&action==='save'){
+      data.config={channel:selected};
+      data.secret=credential();
+      if(!data.secret)throw Error('请填写完整的应用凭证');
+      if(c.configured&&!confirm('确认替换「'+c.name+'」的云端凭证？'))return;
+    }else if(action==='save'){
       data.config=readFields();data.secret=credential();data.interval=0;
       if(c.interval&&!confirm('保存会关闭本通道定时任务，需要重新预览并开启。继续保存？'))return;
     }else if(action==='clear'){
-      if(!confirm('清除「'+c.name+'」配置及凭证并停止定时任务？此操作无法撤销。'))return;
+      if(!confirm(isAuth()?'确认清除「'+c.name+'」云端凭证？使用该凭证的通道可能受影响。':'清除「'+c.name+'」配置及凭证并停止定时任务？此操作无法撤销。'))return;
     }else if(gated())return;
+    else if(isAuth()){
+      if(!confirm(testScope()+'确认测试？'))return;
+      data.day=model.today;
+    }
     else if(action==='schedule'){
       data.interval=Number(q('[name=interval]').value);
       if(data.interval&&!confirm('确认每 '+data.interval+' 分钟自动同步「'+c.name+'」并入库？'))return;

@@ -79,8 +79,8 @@ class NativeSourcesTest(unittest.TestCase):
                               retail_cents=1000,supply_cents=800,cost_cents=500)])
         trade.api(self.db,"POST","/groups",group,{})
         self.db.commit()
-        row = dict(warehouseCode=item["warehouseCode"],skuBarcode=item["skuBarcode"],availableQuantity=42)
-        response = {"code":0,"data":{"rows":[row]}}
+        row = dict(warehouseCode=item["warehouseCode"],skuBarcode=item["skuBarcode"],useQuantity=42)
+        response = {"code":200,"result":{"data":{"goodsStockQuantity":[row]}}}
         fetched = Mock(return_value=response)
         rows=stock.collect(cfg,fetched)
         self.assertEqual(fetched.call_args[0][0]["warehouseCode"],item["warehouseCode"])
@@ -89,12 +89,12 @@ class NativeSourcesTest(unittest.TestCase):
         stock.apply_rows(self.db,rows,True)
         stock.apply_rows(self.db,rows,True)
         self.assertEqual(self.db.execute("SELECT quantity FROM job_stock_snapshots").fetchone()[0],42)
-        row["availableQuantity"]=0
+        row["useQuantity"]=0
         stock.apply_rows(self.db,stock.collect(cfg,fetched),True)
         self.assertEqual(self.db.execute("SELECT quantity FROM job_stock_snapshots ORDER BY observed_at DESC").fetchone()[0],0)
-        response["data"]["rows"]=[]
+        response["result"]["data"]["goodsStockQuantity"]=[]
         with self.assertRaisesRegex(ValueError,"唯一"):
             stock.collect(cfg,fetched)
-        response["data"]["rows"]=[{**row,"warehouseCode":"wrong"}]
+        response["result"]["data"]["goodsStockQuantity"]=[{**row,"warehouseCode":"wrong"}]
         with self.assertRaisesRegex(ValueError,"不一致"):
             stock.collect(cfg,fetched)

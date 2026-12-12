@@ -172,11 +172,15 @@ class _FirstPage(Exception):
 
 
 def _probe(reply, mapping, channel):
+    if channel == 'stock':
+        # Reuse the exact warehouse/barcode and available-quantity checks without a second call.
+        first = dict(mapping, items=mapping['items'][:1])
+        return len(stock.collect(first, lambda req: reply))
     response = mapping['sources'][0]['response'] if channel == 'supplier' else mapping['response']
     if str(orders.field(reply,response['code'])) != str(response['success']):
         raise CenterError('吉客云未返回成功码，请检查授权、方法订阅及请求参数')
     rows = orders.field(reply, response['orders' if channel=='jackyun' else 'records'])
-    if not isinstance(rows,list) or len(rows) > (50 if channel=='stock' else 100):
+    if not isinstance(rows,list) or len(rows) > 100:
         raise CenterError('吉客云首屏记录格式或分页异常')
     if 'total' in response:
         count = orders.whole(orders.field(reply,response['total']))
@@ -204,6 +208,11 @@ def run(db, config, secret, action, day):
     def fetch(method, params):
         reply = read(method, params)
         result['requests'] += 1
+        if channel == 'jackyun':
+            response = mapping['response']
+            if (str(orders.field(reply,response['code'])) == str(response['success'])
+                    and orders.field(reply,response['total'],optional=True) is None):
+                raise CenterError('销售单缺少分页总数，请核对 hasTotal=1 和 totalResults 映射。仅凭 scrollId 无法确认完整性，已停止入账')
         if action=='test':
             result['read'] = _probe(reply,mapping,channel)
             raise _FirstPage

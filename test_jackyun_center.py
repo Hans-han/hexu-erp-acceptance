@@ -50,7 +50,7 @@ class JackyunCenter(unittest.TestCase):
             gmtModified=DAY+' 10:12:00',tradeStatus=52,shopId='A',tradeOrderColumnExt={'customizeTradeColumn1':'ref'},
             warehouseCode=1,isDelete=False,chargeCurrencyCode='CNY',
             goodsDetail=[dict(subTradeId='L',goodsNo=item['sku'],sellCount=3,customerTotal='27.03')])
-        self.stock_row = dict(warehouseCode=item['warehouseCode'],skuBarcode=item['skuBarcode'],availableQuantity=0)
+        self.stock_row = dict(warehouseCode=item['warehouseCode'],skuBarcode=item['skuBarcode'],useQuantity=0,currentQuantity=25)
         env = patch.dict(os.environ, {'ERP_JKY_CLI':sys.executable,'ERP_ADMIN_PASSWORD':'private',
                                       'app_key':'operator','app_secret':'operator-secret'},clear=True)
         env.start()
@@ -86,6 +86,15 @@ class JackyunCenter(unittest.TestCase):
         self.assertEqual(self.call.call_args.kwargs['env']['app_secret'],'operator-secret')
         self.assertEqual(self.db.execute('SELECT count(*) FROM tr_orders').fetchone()[0],0)
 
+    def test_sales_missing_total_stops_even_with_cursor(self):
+        self.call.return_value = reply({'code':200,'result':{'data':{'trades':[self.row],'scrollId':'x'}}})
+        for action in ('test','preview','sync'):
+            with self.subTest(action=action), self.assertRaisesRegex(center.CenterError,'缺少分页总数'):
+                self.execute(self.sales,action)
+        self.assertEqual(self.call.call_count,3)
+        self.assertFalse(self.db.in_transaction)
+        self.assertFalse(self.db.execute('SELECT id FROM tr_orders').fetchall())
+
     def test_sales_preview_post_retry_and_bad_row_rollback(self):
         self.call.return_value = self.sales_page([self.row])
         self.assertEqual(self.execute(self.sales,'preview')['inserted'],1)
@@ -103,10 +112,21 @@ class JackyunCenter(unittest.TestCase):
         self.assertEqual(tuple(self.db.execute('SELECT ar_cents,ap_cents,net_sales_cents FROM tr_lines').fetchone()),
                          (2100,1500,2703))
 
+    def test_stock_probe_requires_unique_exact_usable_record(self):
+        for rows in ([],[self.stock_row]*2,[dict(self.stock_row,warehouseCode='wrong')],
+                     [dict(self.stock_row,useQuantity=None)]):
+            self.call.return_value = reply({'code':200,'result':{'data':{'goodsStockQuantity':rows}}})
+            with self.assertRaises(center.CenterError):
+                self.execute(self.stock)
+        self.assertEqual(self.call.call_count,4)
+        self.assertFalse(self.db.execute('SELECT ref FROM job_stock_snapshots').fetchall())
+
     def test_stock_live_zero_and_path_fallback(self):
         del os.environ['ERP_JKY_CLI']
-        self.call.return_value = reply({'code':0,'data':{'rows':[self.stock_row]}})
+        self.call.return_value = reply({'code':200,'result':{'data':{'goodsStockQuantity':[self.stock_row]}}})
         with patch.object(center.shutil,'which',return_value=sys.executable):
+            self.assertEqual(self.execute(self.stock)['read'],1)
+            self.assertEqual(self.call.call_count,1)
             self.assertEqual(self.execute(self.stock,'preview')['inserted'],1)
             self.assertFalse(self.db.execute('SELECT ref FROM job_stock_snapshots').fetchall())
             self.assertTrue(self.execute(self.stock,'sync')['applied'])

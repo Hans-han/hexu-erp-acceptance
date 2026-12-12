@@ -1,8 +1,8 @@
 {
   "tenant": "演示租户",
   "response": {
-    "code": "code", "success": 0, "records": "data.rows",
-    "warehouseCode": "warehouseCode", "skuBarcode": "skuBarcode", "available": "availableQuantity"
+    "code": "code", "success": 200, "records": "result.data.goodsStockQuantity",
+    "warehouseCode": "warehouseCode", "skuBarcode": "skuBarcode", "available": "useQuantity"
   },
   "items": [
     {"warehouseCode": "REMOTE-A", "skuBarcode": "SAMPLE-001", "sku": "DEMO-SKU", "warehouse": "示例代发仓", "owner": "示例品牌"}
