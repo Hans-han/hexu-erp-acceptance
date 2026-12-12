@@ -2,7 +2,7 @@
 import argparse
 import logging
 import os
-import time
+import report_wakeup
 import jobs
 import notifications
 import server
@@ -15,15 +15,15 @@ def tick():
         if feed:
             try:
                 with db:
-                    db.execute("BEGIN IMMEDIATE")
-                    jobs.scan_feed(db, feed)
+                    jobs.scan_feed(db, feed, split=True)
             except (ValueError, OSError) as err:
                 logging.warning("数据接入目录未处理：%s", err)
         with db:
             db.execute("BEGIN IMMEDIATE")
             # Set the activation watermark before creating any reports due in this tick.
             notifications.register_activation(db,notifications.config(db)[0])
-            completed = jobs.execute_due(db)
+        with db:
+            completed = jobs.execute_due(db, split=True)
         notifications.dispatch(db)
         return completed
     finally:
@@ -47,7 +47,7 @@ def main():
             logging.exception("定时任务出错，等待重试")
         if options.once:
             break
-        time.sleep(60)
+        report_wakeup.wait_for_work(60)
 
 
 if __name__ == "__main__":

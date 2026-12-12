@@ -57,10 +57,17 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
       panel('飞书日报',esc(info.notifications.state)),
       panel('机器对接','<p>'+esc(info.machine_import?'已配置机器凭证。允许类型：'+info.kinds.join('、'):'机器凭证尚未配置')+'</p><a href="/api/openapi.json" target="_blank" rel="noopener">打开 OpenAPI 接口定义</a>'));
     if(role==='admin'){
-      const staff=(await api('/api/staff')).rows;
+      const {rows:staff,clients=[]}=await api('/api/staff');
       const names={admin:'管理员',editor:'通用编辑',operations:'运营',finance:'财务',viewer:'只读'};
       const targets=staff.filter(r=>r.role!=='admin').map(r=>[r.name,r.name]);
+      const internal=staff.filter(r=>!['admin','customer'].includes(r.role)).map(r=>[r.name,r.name]);
       const audit=(await api('/api/audit')).rows;
+      parts.push(panel('客户门户账号',clients.length?
+        '<p>仅开放所选客户的订单、对账单、预存与广告余额。请核实客户全称，账号创建后不可转让。</p>'+
+        form('staff/credentials',input('operation','','hidden','create')+input('kind','','hidden','customer')+
+          select('client','绑定客户',[['','请选择客户'],...clients.map(c=>[c.id,'#'+c.id+' · '+c.client])])+
+          input('username','新账号')+input('password','初始密码','password','','required minlength="12" maxlength="256" autocomplete="new-password"'),'创建客户账号')
+          :'<p>请先在开团管理或广告账户中登记客户。</p>'));
       parts.push(panel('账号管理',form('staff/credentials',select('operation','操作',[['create','新增只读账号'],['reset','重置非管理员密码']])+input('username','账号')+input('password','新密码','password','','required minlength="12" maxlength="256" autocomplete="new-password"'),'保存账号')+
         (targets.length?form('staff/status',select('username','账号',targets)+select('enabled','账号状态',[['0','停用'],['1','启用']]),'更新账号状态'):'')));
       const auditRows=rows=>table(['序号','经办人','动作','北京时间'],rows.map(r=>[r.id,r.name,r.action,beijing(r.created_at)]));
@@ -68,7 +75,7 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
       const delivery=info.notifications.recent;
       parts.push(panel('飞书送达核对',table(['报表 ID','日期','状态','尝试次数'],delivery.map(r=>[r.report_id,r.day,r.status,r.attempts]))+
         form('notifications/resolve',qty('report_id','报表 ID',1)+select('received','已人工核对群消息',[['','请选择'],['yes','已收到，确认送达'],['no','未收到，请安排补发']]),'提交核对结果')));
-      parts.push(panel('岗位分配',table(['账号','岗位','状态'],staff.map(r=>[r.name,names[r.role],r.enabled?'启用':'停用']))+(targets.length?form('staff',select('username','账号',targets)+select('role','岗位',Object.entries(names).filter(r=>r[0]!=='admin')),'保存并更新会话'):'<p class="muted">可通过 server.py --user 创建工作账号。</p>')));
+      parts.push(panel('岗位分配',table(['账号','岗位','绑定客户','状态'],staff.map(r=>[r.name,r.role==='customer'?'外部客户':names[r.role],r.client,r.enabled?'启用':'停用']))+(internal.length?form('staff',select('username','账号',internal)+select('role','岗位',Object.entries(names).filter(r=>r[0]!=='admin')),'保存并更新会话'):'<p class="muted">新建内部账号后可在此分配岗位。</p>')));
     }
   }
   root.innerHTML='<div class="stack">'+parts.join('')+'</div>';

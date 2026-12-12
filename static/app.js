@@ -82,6 +82,7 @@ async function api(path,options={}){
     }
     throw new Error(data.error || '请求失败，请稍后重试。');
   }
+  if(data?.pending_approval)throw new Error('已提交审批 #'+data.pending_approval+'，尚未入账（接口与岗位中复核）');
   return data;
 }
 function drawError(root,error,retry){
@@ -116,7 +117,17 @@ function login(note=''){
   const demo=form.querySelector('#demo-login');
   if(demo)demo.onclick=()=>submitLogin({demo:true});
 }
+async function logout(){
+  try{await api('/api/logout',{method:'POST',body:{}});session=await api('/api/session');login();}
+  catch(error){toast(error.message,'error');}
+}
 function shell(){
+  if(session.role==='customer'){
+    app.setAttribute('aria-busy','false');
+    app.innerHTML='<main id="main" tabindex="-1"><div class="page-heading"><h1>客户门户</h1><button class="btn" id="logout">退出登录</button></div><div class="module-root"></div></main>';
+    app.querySelector('#logout').onclick=logout;
+    return;
+  }
   const displayUser=session.username||'操作员';
   const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
   app.setAttribute('aria-busy','false');
@@ -158,10 +169,7 @@ function shell(){
   app.querySelector('.sidebar-close').onclick=close;
   app.querySelector('.nav-backdrop').onclick=close;
   app.querySelector('nav').onclick=e=>{if(e.target.closest('a')){close();routeFocus=true;}};
-  app.querySelector('#logout').onclick=async()=>{
-    try{await api('/api/logout',{method:'POST',body:{}});session=await api('/api/session');login();}
-    catch(error){toast(error.message,'error');}
-  };
+  app.querySelector('#logout').onclick=logout;
 }
 // Modules share table presentation even when a filter replaces its result body.
 function restoreDensity(){
@@ -236,6 +244,15 @@ async function display(){
   const page=route();
   const main=app.querySelector('#main');
   if(!main)return;
+  if(session.role==='customer'){
+    document.title='客户门户 · 禾序 ERP';
+    const root=main.querySelector('.module-root');
+    try{
+      const {renderPortal}=await import('./portal.js');
+      if(version===revision)await renderPortal({root,api,esc,money,toast,today:session.today});
+    }catch(error){if(version===revision)drawError(root,error,display);}
+    return;
+  }
   document.title=pageNames[page]+' · 禾序 ERP';
   for(const item of app.querySelectorAll('[data-route]')){
     const current=item.dataset.route===page;
@@ -261,6 +278,10 @@ async function display(){
       const {renderAds}=await import('./ads.js');await renderAds(page,ui);
     }else if(['fulfillment','cashdesk','connections'].includes(page)){
       const {renderWorkflow}=await import('./workflow.js');await renderWorkflow(page,ui);
+      if(page==='connections'&&['finance','admin'].includes(ui.role)){
+        const {renderFinanceControl}=await import('./finance_control.js');
+        await renderFinanceControl(ui);
+      }
     }else if(page==='supplier'){
       const {renderSupplier}=await import('./supplier.js');await renderSupplier(page,ui);
     }else if(page==='jobs'){

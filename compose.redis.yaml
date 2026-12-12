@@ -1,0 +1,10 @@
+# Opt-in wakeups. Both containers must reference the same Redis key.
+services:
+  web:
+    environment:
+      ERP_REDIS_URL: ${ERP_REDIS_URL:?Set ERP_REDIS_URL in .env}
+      ERP_REDIS_QUEUE: ${ERP_REDIS_QUEUE:-hexu:reports:wake}
+  worker:
+    environment:
+      ERP_REDIS_URL: ${ERP_REDIS_URL:?Set ERP_REDIS_URL in .env}
+      ERP_REDIS_QUEUE: ${ERP_REDIS_QUEUE:-hexu:reports:wake}

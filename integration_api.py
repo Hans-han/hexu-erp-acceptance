@@ -1,7 +1,7 @@
 """Versioned machine import contract and inspectable connection status."""
 import csv
 import hmac
-import io
+import hashlib
 import json
 import os
 
@@ -34,11 +34,21 @@ def ingest(db,data):
     rows=data.get("rows")
     if not isinstance(rows,list) or not 1<=len(rows)<=jobs.ROW_LIMIT:
         raise ValueError("rows 须含 1 至 10000 条记录")
-    output=io.StringIO(newline="")
+    # Retain deployed API/CSV retry fingerprints without materializing or parsing a CSV.
+    class Fingerprint:
+        size = 0
+        def write(self, text):
+            self.size += len(text.encode())
+            if self.size > jobs.LIMIT:
+                raise ValueError("文件过大或格式错误")
+            digest.update(text.replace("\r\n","\n").encode())
+    digest=hashlib.sha256()
+    output=Fingerprint()
+    normalized=[]
     writer=csv.DictWriter(output,fieldnames=jobs.FIELDS[kind])
     writer.writeheader()
     required=set(jobs.FIELDS[kind])-jobs.OPTIONAL[kind]
-    for row in rows:
+    for line,row in enumerate(rows,2):
         if not isinstance(row,dict) or required-set(row) or set(row)-set(jobs.FIELDS[kind]):
             raise ValueError("字段与该类型接口契约不一致")
         values={}
@@ -52,7 +62,10 @@ def ingest(db,data):
             else:
                 values[field]=value
         writer.writerow(values)
-    return jobs.import_rows(db,kind,output.getvalue(),"机器 API / v1")
+        cleaned={k:str(v).strip() if v is not None else "" for k,v in values.items()}
+        normalized.append((line,jobs.normalize_row(kind,cleaned,line)))
+    return jobs.import_batch(db,kind,normalized,digest.hexdigest(),"机器 API / v1",actor="机器 API / v1",
+                             revision_id=data.get("revision_id"),revision_reason=data.get("revision_reason"))
 
 
 def assign_role(db,data,admin_id):
@@ -80,6 +93,9 @@ def status(db):
 
 
 def spec():
+    revision_fields={
+        "revision_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{8,100}$","description":"仅 spend 修订，与 revision_reason 成对填写。同编号同内容重试幂等。"},
+        "revision_reason":{"type":"string","minLength":1,"maxLength":200,"description":"修订原因"}}
     variants=[]
     for kind,fields in jobs.FIELDS.items():
         props={f:{"type":"integer" if f in jobs.INTEGER else "string"} for f in fields}
@@ -90,6 +106,8 @@ def spec():
         variants.append({"type":"object","required":["kind","rows"],"properties":{
             "kind":{"type":"string","enum":[kind]},"rows":{"type":"array","minItems":1,
             "maxItems":jobs.ROW_LIMIT,"items":row}}})
+        if kind=="spend":
+            variants[-1]["properties"].update(revision_fields)
     def operation(title):
         return {"summary":title,"responses":{k:{"description":v} for k,v in
                 (("200","成功"),("400","字段或业务规则不符"),("401","身份无效"),("403","权限不足"),("409","记录冲突"),("503","服务未就绪"))}}
@@ -99,7 +117,7 @@ def spec():
     for path,methods in {
         "trade/claims":"get post","trade/quotas":"get post","trade/dispatch-reversals":"get post",
         "jobs/group-schedules":"get post","jobs/generate":"post","ads/deposits":"get post",
-        "audit":"get","staff/status":"post","staff/credentials":"post","notifications/resolve":"post","ads/deposit-adjustments":"post","ads/deposit-applications":"post","ads/advances":"get post","staff":"get post","integrations":"get"
+        "finance-control":"get post","audit":"get","staff/status":"post","staff/credentials":"post","notifications/resolve":"post","ads/deposit-adjustments":"post","ads/deposit-applications":"post","ads/advances":"get post","staff":"get post","integrations":"get"
     }.items():
         paths["/api/"+path]={m:{**operation(path),"security":[{"session":[],"csrf":[]} if m=="post" else {"session":[]}]} for m in methods.split()}
     # The pilot routes are used by the same forms in the internal workbench.
@@ -113,14 +131,21 @@ def spec():
         "ads/deposit-applications":{"ref":"ALLOC-001","deposit_ref":"BANK-001","applied_on":"2026-12-11","target_type":"advance","target":"ADV-001","amount":10000},
         "ads/advances":{"ref":"ADV-001","client":"客户甲","date":"2026-12-01","due":"2026-12-31","amount":10000,"owner":"张敏","account_id":"A001"},
         "ads/deposit-adjustments":{"ref":"REV-001","deposit_ref":"BANK-001","kind":"reverse","use_ref":"ALLOC-001","day":"2026-12-11","reason":"分配对象错误"},
+        "finance-control":{"action":"approve","reason":"与银行流水核对一致","id":1},
         "staff/status":{"username":"","enabled":False},
         "staff/credentials":{"operation":"create","username":"","password":""},
         "notifications/resolve":{"report_id":1,"received":False},
         "staff":{"username":"","role":"finance"}}
-    optional={"jobs/generate":{"start","group_code","request_id"},"ads/advances":{"owner","account_id"},
+    optional={"finance-control":{"id"},"jobs/generate":{"start","group_code","request_id"},"ads/advances":{"owner","account_id"},
               "ads/deposits":{"account_id"},"jobs/group-schedules":{"enabled","cadence"}}
     for name,example in examples.items():
         properties={k:{"type":("boolean" if type(v)==bool else "integer" if type(v)==int else "string")} for k,v in example.items()}
+        if name=="finance-control":
+            properties["through"]={"type":"string","format":"date","description":"close 时必填，已结束的月末"}
+            properties["action"]["enum"]=["enable","approve","reject","close"]
+        if name=="staff/credentials":
+            properties["kind"]={"type":"string","enum":["internal","customer"]}
+            properties["client"]={"type":"integer","description":"新建客户账号时必填，取自 staff.clients"}
         if name=="jobs/generate":
             properties["party"]={"type":"string","description":"客户或品牌对账单必填"}
         schema={"type":"object","properties":properties,"required":[k for k in example if k not in optional.get(name,set())]}
@@ -135,15 +160,19 @@ def spec():
     adjustment["properties"]["amount"]={"type":"integer","minimum":1,"description":"退款金额（分）"}
     adjustment["oneOf"]=[{"properties":{"kind":{"enum":["reverse"]}},"required":["use_ref"]},
                          {"properties":{"kind":{"enum":["refund"]}},"required":["amount"]}]
-    for name,params in {"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
+    for name,params in {"portal":["start","end","offset","download"],"finance-control":["id"],
+        "parties":["kind","q","id","offset","limit"],"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
         "trade/groups":[],"trade/stock":["sku"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
-        "jobs/template":["kind"],"supplier/overview":["brand","as_of","view","q","state","offset","limit"],"products/list":["q","offset","limit"],
+        "jobs/template":["kind"],"jobs/import-changes":["id"],"supplier/overview":["brand","as_of","view","q","state","offset","limit"],"products/list":["q","offset","limit"],
         "audit":["user","before"],"trade/claims":["history","offset"],"ads/deposits":["date"],"ads/advances":["date"]}.items():
         op=paths.setdefault("/api/"+name,{}).setdefault("get",{**operation(name),"security":[{"session":[]}]})
         op["parameters"]=[{"name":k,"in":"query","required":False,"schema":{"type":"string"}} for k in params]
+    paths["/api/jobs/import-changes"]["get"]["parameters"][0]["required"]=True
     order_list = paths["/api/trade/orders"]["get"]
-    order_list["description"] = "按下单日、行号倒序。next_offset 为空表示已到末页；导出全部请使用报表接口。"
+    order_list["parameters"].append({"name":"snapshot","in":"query","schema":{"type":"string","enum":["csv","ar","ap"]},
+        "description":"快照不可与分页混用，ar 指定 client，ap 指定 brand。"})
+    order_list["description"] = "按下单日、行号倒序。next_offset 为空表示已到末页；导出当前筛选结果使用 snapshot=csv。"
     for key, schema in (("offset",{"minimum":0,"default":0}), ("limit",{"minimum":1,"maximum":200,"default":50})):
         order_list["parameters"].append({"name":key,"in":"query","required":False,"schema":{"type":"integer",**schema}})
     paths["/api/login"]={"post":{**operation("登录并取得会话 Cookie 和 csrf 字段"),"requestBody":{"required":True,
@@ -174,6 +203,8 @@ def spec():
                     op["requestBody"] = {"required": True, "description": "工作台 JSON，调用样例见对应模块的 test_*.py",
                                          "content": {"application/json": {"schema": {"type": "object"}}}}
                 paths.setdefault(route, {})[method] = op
+    paths["/api/ads/policies"]["post"]["description"]="pooled_clients 为含归属客户的合并客户名数组，metric 指定非金额考核指标。"
+    paths["/api/ads/confirmations"]["post"]["description"]="指标填报传 metric_value、metric_reference、date，整数累计值须提供依据。"
     edit = paths["/api/products/edit"]["post"]
     edit["summary"] = "按版本修改商品资料，保留 SKU 和修改记录"
     edit["requestBody"]["content"]["application/json"]["schema"] = {
@@ -186,8 +217,17 @@ def spec():
         if name in ("dashboard", "logout"):
             op["security"] = [{"session": [], "csrf": []} if method == "post" else {"session": []}]
         paths["/api/" + name] = {method: op}
-    machine["responses"]["200"]["content"]={"application/json":{"schema":{"type":"object","properties":{
-        "id":{"type":"integer"},"count":{"type":"integer"},"duplicate":{"type":"boolean"}}}}}
+    manual=paths["/api/jobs/import"]["post"]
+    manual["requestBody"]["content"]["application/json"]["schema"]={
+        "type":"object","required":["kind","text"],"properties":{
+            "kind":{"type":"string","enum":list(jobs.FIELDS)},"text":{"type":"string"},
+            "filename":{"type":"string"},"review_only":{"type":"boolean","description":"必须进入待复核，否则拒绝"},**revision_fields}}
+    for op in (machine,manual):
+        op["responses"]["200"]["content"]={"application/json":{"schema":{"type":"object","properties":{
+            "id":{"type":"integer"},"count":{"type":"integer","description":"文件数据行数，包含跳过行"},
+            "duplicate":{"type":"boolean"},"summary":{"type":"object","description":"按行统计。冲突或失败整批回滚并返回错误。",
+                "properties":{name:{"type":"integer","minimum":0} for name in
+                              ("inserted","updated","duplicate","stale","conflict","failed")}}}}}}
     return {"openapi":"3.0.3","info":{"title":"禾序 ERP 机器导入及试点业务接口","version":"1.0.0"},
             "paths":paths,"components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"},
             "session":{"type":"apiKey","in":"cookie","name":"erp_sid"},"csrf":{"type":"apiKey","in":"header","name":"X-CSRF-Token"}}}}

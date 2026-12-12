@@ -44,6 +44,31 @@ flowchart TB
 
 [查看全部 14 张图与 Mermaid 源文件](docs/diagrams/README.md) · [下载总图源码](docs/diagrams/00%20业务模块总流程图.mmd)
 
+## 试运营功能与启用方式
+
+升级旧库前请备份并暂停旧版写入，使用同一版本的 `python3 server.py --init` 或 Compose 的 init 服务完成建表，再启动 Web 和 Worker。先在副本中验证客户归属、审批和关账。新建内部账号与客户账号使用不同入口。
+
+| 使用场景 | 操作入口和限制 |
+|---|---|
+| 给客户查账 | 管理员打开「接口与岗位 → 客户门户账号」，选择已有客户编号。客户登录后只能查本人订单、预存、广告余额和下载自己的期间账单。旧业务依赖准确全称，同名不同公司须先拆分。[往来单位编号](往来单位编号.md) |
+| 收付款与冲正 | 「接口与岗位 → 财务审批与关账」配置第二位复核人后由管理员启用。默认关闭。启用后受控资金写入须复核，机器直传受控流水会被拒绝。关账只能向前推进。[财务操作指南](财务审批与关账.md) |
+| 订单与核销 | 「订单明细」按当前筛选在同一快照导出。「应收应付」按往来方一次读取汇总与明细。 |
+| 广告与钱包 | 分开计算消耗日与余额日。相同采集时刻出现不同金额会中止批次。支持指定客户合并达档、单项指标填报和[历史钱包导入](WALLET_HISTORY.md)。[政策说明](广告返点与钱包分摊.md) |
+| 数据纠错 | 「数据与任务」查看新增、更新、重复、过期统计。消耗纠错传修订编号和原因，保留前后值。冲突或失败整批回滚。[接口说明](接口与联调.md) |
+| 品牌对账 | 支持单头和明细分开分页，核验归属、版本和合计。[原单接入](SUPPLIER.md) |
+| AI 和飞书 | [Workbench](WORKBENCH.md) 支持多账号、可选 OAuth、stdio 桥接和扩展只读工具。[飞书与 CLI](CLI与飞书机器人.md) 支持待认领、余额预警和经营查询。 |
+
+运维组件按需启用。默认使用 SQLite WAL 和本地任务轮询。不同公司的实例各自使用独立数据库，门户只隔离同一公司下的客户。
+
+[监控与告警](MONITOR.md) · [Redis 报表唤醒](REPORT_QUEUE.md) · [OSS 备份与恢复](OSS归档与恢复.md) · [多公司隔离部署](多公司部署.md) · [验收记录](qa/release-check.json)
+
+## 数据接入和迁移边界
+
+- [售后与银行流水采集](售后与银行流水采集.md) 使用授权只读网关，收款和付款必须已分摊至订单。可导出待审文件或发起双人复核。真实银行和租户字段需另行核对。
+- [商品资料](MATERIALS.md) 可提取旧 PPT 的部分内嵌图片。[网页摘录与定稿海报分享](网页摘录与海报分享.md) 通过用户选择内容和分享目标操作。
+- `python3 postgres_export.py --db /private/copy.sqlite3 --out /private/new-export` 从副本生成敏感的迁移文件，须置于仓库外。使用 `psql -X -v ON_ERROR_STOP=1 -d empty_test -f /private/new-export/restore.sql` 在空测试库演练。此工具迁移基础数据，SQLite 视图与触发器仅列入清单，不能把应用直接切到 PostgreSQL。
+- OSS 保存归档和恢复副本，线上报表与素材仍在本地数据库。Redis 只唤醒 Worker，任务记录仍在数据库中。正式启用前应核实外部账号、权限、备份和恢复。
+
 ## 本地试用
 
 环境为 macOS 或 Linux，Python 3.9 及以上。Mac 可直接双击项目内的“启动演示.command”，它会启动独立的演示数据库、本地网页及定时任务，并自动打开浏览器。在终端中也可执行 `python3 demo.py`。需要固定端口时，在解压后的项目目录运行下列命令。
@@ -94,7 +119,7 @@ docker compose logs --tail=80 init web worker proxy
 docker compose exec -T web python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/healthz').read().decode())"
 ```
 
-4. 添加工作账号或轮换密码。以下命令交互输入密码，账号修改后其现有会话失效。角色为 `admin`、`editor`、`viewer`、`operations`、`finance`。运营与财务分别授权，通用编辑仍可处理旧版本的跨岗操作。只读成员可查看公司内数据；客户间的隔离使用独立部署。当前版本定位为企业内部系统。
+4. 添加工作账号或轮换密码。以下命令交互输入密码，账号修改后其现有会话失效。角色为 `admin`、`editor`、`viewer`、`operations`、`finance`。运营与财务分别授权，通用编辑仍可处理旧版本的跨岗操作。只读成员可查看公司内数据；外部客户必须从客户门户账号入口创建并绑定客户编号，不能发放内部只读账号。
 
 ```sh
 docker compose exec web python server.py --user yunying --role operations

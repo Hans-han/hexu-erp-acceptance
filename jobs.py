@@ -12,6 +12,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from report_wakeup import after_commit as wake_after_commit
+
 CST = timezone(timedelta(hours=8))
 LIMIT = 3 * 1024 * 1024
 ROW_LIMIT = 10000
@@ -74,6 +76,13 @@ def init(db):
         CREATE TABLE IF NOT EXISTS job_imports (
             id INTEGER PRIMARY KEY, kind TEXT NOT NULL, digest TEXT NOT NULL,
             source TEXT NOT NULL, stamp TEXT NOT NULL, count INTEGER NOT NULL, UNIQUE(kind,digest));
+        CREATE TABLE IF NOT EXISTS job_import_details (
+            import_id INTEGER PRIMARY KEY REFERENCES job_imports(id), actor TEXT NOT NULL,
+            revision_id TEXT UNIQUE, reason TEXT NOT NULL, summary TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS job_spend_changes (
+            import_id INTEGER NOT NULL REFERENCES job_imports(id), line INTEGER NOT NULL,
+            account_id TEXT NOT NULL, day TEXT NOT NULL, old_spend INTEGER, old_eligible INTEGER,
+            spend INTEGER NOT NULL, eligible INTEGER NOT NULL, PRIMARY KEY(import_id,line));
         CREATE TABLE IF NOT EXISTS job_reports (
             id INTEGER PRIMARY KEY, kind TEXT NOT NULL, start_day TEXT NOT NULL, end_day TEXT NOT NULL,
             key TEXT UNIQUE, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', stamp TEXT NOT NULL,
@@ -218,20 +227,24 @@ def normalized_rows(kind, raw):
         count += 1
         if count > ROW_LIMIT:
             raise ValueError("单个文件最多 10000 行，请分批导入")
-        data = {}
-        for key, value in values.items():
-            if not value and key in optional:
-                continue
-            if not value:
-                raise ValueError("第 %d 行缺少 %s" % (reader.line_num, key))
-            if key in INTEGER:
-                if not re.fullmatch(r"[0-9]{1,15}", value):
-                    raise ValueError("第 %d 行 %s 需要非负整数，金额单位为分" % (reader.line_num,key))
-                value = int(value)
-            data[key] = value
-        yield reader.line_num, data
+        yield reader.line_num, normalize_row(kind, values, reader.line_num)
     if count == 0:
         raise ValueError("文件只有表头，没有数据行")
+
+
+def normalize_row(kind, values, line):
+    data = {}
+    for key, value in values.items():
+        if not value and key in OPTIONAL[kind]:
+            continue
+        if not value:
+            raise ValueError("第 %d 行缺少 %s" % (line, key))
+        if key in INTEGER:
+            if not re.fullmatch(r"[0-9]{1,15}", value):
+                raise ValueError("第 %d 行 %s 需要非负整数，金额单位为分" % (line,key))
+            value = int(value)
+        data[key] = value
+    return data
 
 
 def partner_stock(db, data):
@@ -252,7 +265,7 @@ def partner_stock(db, data):
     if old:
         if tuple(old)!=fingerprint:
             raise ValueError("库存快照编号已使用且内容不同")
-        return
+        return {"duplicate": True}
     stock = trade.stock_level(db,*key)
     if stock["kind"]!="代发":
         raise ValueError("品牌库存快照需匹配已建档的代发货主、仓库与 SKU")
@@ -288,28 +301,35 @@ def import_retail(db, data):
                 or data.get("retail_cents",order["retail_cents"])!=order["retail_cents"]
                 or any(refunds[str(r["id"])]!=r["retail_amount"] for r in matched)):
             raise ValueError("订单已有成交额，导入金额与现存记录不同")
-        return
+        return {"duplicate": True}
     trade.complete_retail(db,{**data,"order_id":order["id"],"refund_amounts":refunds})
+    return {"updated": True}
 
 
-def apply_csv(db, kind, raw):
+def apply_rows(db, kind, rows, batch_id, correcting=False):
     import ads
     import trade
-    count = 0
+    summary = dict(inserted=0, updated=0, duplicate=0, stale=0, conflict=0, failed=0)
     vouchers = {}
-    for line, data in normalized_rows(kind,raw):
+
+    def record(result, amount=1):
+        result = result or {}
+        outcome = next((k for k in ("stale","duplicate","updated") if result.get(k)), "inserted")
+        summary[outcome] += amount
+
+    for line, data in rows:
         try:
             if kind=="stock":
-                partner_stock(db,data)
+                record(partner_stock(db,data))
             elif kind=="retail":
-                import_retail(db,data)
+                record(import_retail(db,data))
             elif kind in ("refunds","payments"):
                 order = db.execute("""SELECT o.id,g.client,g.brand FROM tr_orders o JOIN tr_groups g ON g.code=o.group_code
                                       WHERE o.source_id=?""",(data.pop("order_source_id"),)).fetchone()
                 if not order:
                     raise ValueError("原始订单行号不存在，请先导入对应订单")
                 if kind=="refunds":
-                    trade.enter_refund(db,{**data,"order_id":order["id"]})
+                    record(trade.enter_refund(db,{**data,"order_id":order["id"]}))
                 else:
                     side = data["side"]
                     if side not in ("ar","ap") or data["party"]!=order["client" if side=="ar" else "brand"]:
@@ -319,38 +339,80 @@ def apply_csv(db, kind, raw):
                     if header!=voucher["header"]:
                         raise ValueError("同一流水的方向、单位、日期或总额不一致")
                     voucher["allocations"].append({"order_id":order["id"],"amount":data["amount"]})
+            elif kind=="spend":
+                key = (data["account_id"], data["date"])
+                old = db.execute("SELECT spend,eligible FROM ad_spend WHERE account_id=? AND date=?",key).fetchone()
+                if correcting and not old:
+                    raise ValueError("修订仅适用于已有消耗记录")
+                amounts = (data["spend"],data.get("eligible",data["spend"]))
+                if old and tuple(old)==amounts:
+                    record({"duplicate": True})
+                    continue
+                ads.api(db,"POST","/spend",data,{})
+                before = tuple(old) if old else (None,None)
+                db.execute("INSERT INTO job_spend_changes VALUES(?,?,?,?,?,?,?,?)",
+                           (batch_id,line,*key,*before,*amounts))
+                record({"updated": old is not None})
+            elif kind=="wallets":
+                key = (data["wallet_id"], data["date"])
+                old = db.execute("SELECT balance,observed_at FROM ad_wallets WHERE wallet_id=? AND date=?",key).fetchone()
+                result = ads.api(db,"POST","/wallets",data,{})
+                if old and not old["observed_at"] and not data.get("observed_at") and old["balance"]==data["balance"]:
+                    result["duplicate"] = True
+                record({**result, "updated": old is not None})
             else:
                 handler = trade.api if kind=="orders" else ads.api
-                handler(db,"POST","/"+kind,data,{})
+                record(handler(db,"POST","/"+kind,data,{}))
         except (ValueError,KeyError,sqlite3.IntegrityError) as err:
             raise ValueError("第 %d 行：%s" % (line,err)) from None
-        count+=1
     for ref, voucher in vouchers.items():
         side,_,day,direction,total = voucher["header"]
         try:
             if total is not None and sum(a["amount"] for a in voucher["allocations"])!=total:
                 raise ValueError("各订单行分摊合计与凭证总额不符")
-            trade.enter_payment(db,{"ref":ref,"side":side,"paid_on":day,"direction":direction,
+            result = trade.enter_payment(db,{"ref":ref,"side":side,"paid_on":day,"direction":direction,
                                     "allocations":voucher["allocations"]})
+            record(result,len(voucher["allocations"]))
         except (ValueError,KeyError,sqlite3.IntegrityError) as err:
             raise ValueError("第 %d 行起的流水：%s" % (voucher["line"],err)) from None
-    return count
+    return summary
 
 
-def import_rows(db, kind, raw, source="手工导入"):
+def import_rows(db, kind, raw, source="手工导入", **options):
     check_kind(kind)
     if not isinstance(raw, str) or len(raw.encode("utf-8")) > LIMIT:
         raise ValueError("文件过大或格式错误")
     digest = hashlib.sha256(raw.lstrip("\ufeff").replace("\r\n","\n").encode()).hexdigest()
+    return import_batch(db,kind,normalized_rows(kind,raw),digest,source,**options)
+
+
+def import_batch(db,kind,rows,digest,source,*,revision_id=None,revision_reason=None,actor="系统"):
+    correcting = revision_id is not None or revision_reason is not None
+    reason = ""
+    if correcting:
+        if kind!="spend" or not isinstance(revision_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}",revision_id):
+            raise ValueError("仅支持消耗修订，请提供 8 至 100 位英文、数字、下划线或短横线的修订编号")
+        if not isinstance(revision_reason,str) or not 1<=len(revision_reason.strip())<=200:
+            raise ValueError("请填写修订原因，最多 200 字")
+        reason = revision_reason.strip()
+        digest = hashlib.sha256(json.dumps([revision_id,reason,actor,digest]).encode()).hexdigest()
     previous = db.execute("SELECT id,count FROM job_imports WHERE kind=? AND digest=?", (kind,digest)).fetchone()
     if previous:
-        return {"id": previous["id"], "count": previous["count"], "duplicate": True}
+        return {"id": previous["id"], "count": previous["count"], "duplicate": True,
+                "summary": dict(inserted=0,updated=0,duplicate=previous["count"],stale=0,conflict=0,failed=0)}
+    if correcting and db.execute("SELECT 1 FROM job_import_details WHERE revision_id=?",(revision_id,)).fetchone():
+        raise ValueError("修订编号已用于其他内容")
     db.execute("SAVEPOINT csv_rows")
     try:
-        count = apply_csv(db,kind,raw)
-        rec = db.execute("INSERT INTO job_imports(kind,digest,source,stamp,count) VALUES (?,?,?,?,?)",
-                         (kind,digest,source,now().isoformat(timespec="seconds"),count))
-        result = {"id": rec.lastrowid, "count": count, "duplicate": False}
+        rec = db.execute("INSERT INTO job_imports(kind,digest,source,stamp,count) VALUES (?,?,?,?,0)",
+                         (kind,digest,source,now().isoformat(timespec="seconds")))
+        batch_id = rec.lastrowid
+        summary = apply_rows(db,kind,rows,batch_id,correcting)
+        count = sum(summary.values())
+        db.execute("UPDATE job_imports SET count=? WHERE id=?",(count,batch_id))
+        db.execute("INSERT INTO job_import_details VALUES(?,?,?,?,?)",
+                   (batch_id,actor,revision_id,reason,json.dumps(summary)))
+        result = {"id": batch_id, "count": count, "duplicate": False, "summary": summary}
     except Exception as err:
         db.execute("ROLLBACK TO csv_rows")
         db.execute("RELEASE csv_rows")
@@ -486,7 +548,7 @@ def content_hash(blob):
         return hashlib.sha256(book.read("xl/worksheets/sheet1.xml")).hexdigest()
 
 
-def revise_dirty(db, moment, limit=12):
+def revise_dirty(db, moment, limit=12, *, split=False):
     """Append a new immutable workbook only when user-visible cells changed."""
     revised = []
     stamp = moment.isoformat(timespec="seconds")
@@ -495,17 +557,36 @@ def revise_dirty(db, moment, limit=12):
         WHERE d.retry_at<=? ORDER BY r.issue_day DESC,r.id DESC LIMIT ?""",(stamp,limit)).fetchall()
     for item in queue:
         root = item["id"]
+        if split:
+            db.commit()
+            db.execute("BEGIN")
+            version = db.execute("PRAGMA data_version").fetchone()[0]
+            if not db.execute("SELECT 1 FROM job_report_dirty WHERE report_id=?",(root,)).fetchone():
+                continue
         latest = db.execute("""SELECT id,revision,content_hash FROM job_reports
             WHERE id=? OR origin_id=? ORDER BY revision DESC LIMIT 1""",(root,root)).fetchone()
         try:
             payload, count = report_data(db,"ads",item["start_day"],item["end_day"],item["issue_day"])
             new_hash = content_hash(payload)
             previous_hash = latest["content_hash"]
-            if previous_hash is None:
+            backfill = previous_hash is None
+            if backfill:
                 old = db.execute("SELECT payload FROM job_reports WHERE id=?",(latest["id"],)).fetchone()
                 previous_hash = content_hash(old[0])
+            if split:
+                db.commit()
+                db.execute("BEGIN IMMEDIATE")
+                # Never remove a pending correction if another writer committed during rendering.
+                if db.execute("PRAGMA data_version").fetchone()[0] != version:
+                    continue
+            if backfill:
                 db.execute("UPDATE job_reports SET content_hash=? WHERE id=?",(previous_hash,latest["id"]))
         except (ValueError, sqlite3.Error, KeyError, zipfile.BadZipFile) as err:
+            if split:
+                db.rollback()
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA data_version").fetchone()[0] != version:
+                    continue
             retry_at = (moment+timedelta(minutes=5)).isoformat(timespec="seconds")
             db.execute("UPDATE job_report_dirty SET retry_at=?,error=? WHERE report_id=?",
                        (retry_at,str(err)[:250],root))
@@ -580,11 +661,29 @@ def generate(db, kind, start, end, key=None, balance_cutoff=None, party=None, *,
     return report_id
 
 
-def execute_due(db, moment=None):
+def execute_due(db, moment=None, *, split=False):
     """Process oldest ungenerated reports first; a stopped worker catches up on restart."""
     moment = (moment or now()).astimezone(CST)
     db.execute("INSERT INTO job_worker VALUES(1,?) ON CONFLICT(id) DO UPDATE SET heartbeat=excluded.heartbeat",
                (moment.isoformat(timespec="seconds"),))
+    def scheduled(*args, **kwargs):
+        if not split:
+            return generate(db,*args,**kwargs)
+        db.commit()
+        db.execute("BEGIN")
+        writing = False
+
+        def start_write():
+            nonlocal writing
+            if not writing:
+                db.commit()
+                db.execute("BEGIN IMMEDIATE")
+                writing = True
+
+        report_id = generate(db,*args,**kwargs,start_write=start_write)
+        start_write()  # The completed-report fast path bypasses the callback.
+        return report_id
+
     completed = []
     for task in db.execute("SELECT * FROM job_schedules WHERE enabled=1").fetchall():
         day = parse_day(task["next_day"])
@@ -599,13 +698,17 @@ def execute_due(db, moment=None):
                 attempted = datetime.fromisoformat(existing["stamp"])
                 if moment - attempted < timedelta(minutes=5):
                     break
-            report_id = generate(db,task["kind"],cutoff,cutoff,key,day.isoformat())
+            report_id = scheduled(task["kind"],cutoff,cutoff,key,day.isoformat())
             state = db.execute("SELECT state FROM job_reports WHERE id=?",(report_id,)).fetchone()[0]
             if state != "完成":
                 break
             completed.append(report_id)
             day += timedelta(days=1)
-            db.execute("UPDATE job_schedules SET next_day=? WHERE kind=?", (day.isoformat(),task["kind"]))
+            updated = db.execute("""UPDATE job_schedules SET next_day=? WHERE kind=? AND enabled=1
+                AND next_day=? AND lag_days=? AND at_time=?""",
+                (day.isoformat(),task["kind"],(day-timedelta(days=1)).isoformat(),task["lag_days"],task["at_time"]))
+            if not updated.rowcount:
+                break
     for task in db.execute("SELECT * FROM job_group_schedules WHERE enabled=1 ORDER BY id").fetchall():
         start=parse_day(task["next_start"])
         for _ in range(7):
@@ -616,19 +719,24 @@ def execute_due(db, moment=None):
             if (next_start.isoformat(),task["at_time"])>(moment.date().isoformat(),moment.strftime("%H:%M")):
                 break
             key="group:%s:%s" % (task["id"],start)
-            rid=generate(db,"orders",start.isoformat(),(next_start-timedelta(days=1)).isoformat(),key,party=task["group_code"])
+            rid=scheduled("orders",start.isoformat(),(next_start-timedelta(days=1)).isoformat(),key,party=task["group_code"])
             if db.execute("SELECT state FROM job_reports WHERE id=?",(rid,)).fetchone()[0]!="完成":
                 break
             completed.append(rid)
             if task["cadence"] == "once":
                 db.execute("UPDATE job_group_schedules SET enabled=0 WHERE id=?", (task["id"],))
                 break
+            updated = db.execute("""UPDATE job_group_schedules SET next_start=? WHERE id=? AND next_start=?
+                AND enabled=1 AND at_time=?""",(next_start.isoformat(),task["id"],start.isoformat(),task["at_time"]))
+            if not updated.rowcount:
+                break
             start=next_start
-            db.execute("UPDATE job_group_schedules SET next_start=? WHERE id=?",(start.isoformat(),task["id"]))
-    return completed + revise_dirty(db,moment)
+    if split:
+        db.commit()
+    return completed + revise_dirty(db,moment,split=split)
 
 
-def scan_feed(db, folder):
+def scan_feed(db, folder, *, split=False):
     """Read immutable UTF-8 CSV drops from a server-managed, explicitly configured directory."""
     directory = Path(folder)
     if not directory.is_dir():
@@ -660,15 +768,21 @@ def scan_feed(db, folder):
                 if stat.st_size > LIMIT:
                     raise ValueError("文件超过 3 MiB")
                 raw = file.read_text(encoding="utf-8-sig")
+                if split:
+                    db.execute("BEGIN IMMEDIATE")
                 import_rows(db,kind,raw,"目录 / " + file.name[:120])
                 db.execute("""INSERT INTO job_feed_seen VALUES(?,?,?,?) ON CONFLICT(kind,filename)
                               DO UPDATE SET mtime_ns=excluded.mtime_ns,bytes=excluded.bytes""",
                            (kind,file.name,stat.st_mtime_ns,stat.st_size))
                 db.execute("DELETE FROM job_feed_failures WHERE kind=? AND filename=?", (kind,file.name))
             except (ValueError,UnicodeError,OSError) as err:
+                if split:
+                    db.rollback()
                 db.execute("""INSERT INTO job_feed_failures VALUES(?,?,?,?,?) ON CONFLICT(kind,filename)
                               DO UPDATE SET digest=excluded.digest,stamp=excluded.stamp,reason=excluded.reason""",
                            (kind,file.name,fingerprint,now().isoformat(timespec="seconds"),str(err)[:300]))
+            if split:
+                db.commit()
 
 
 def state(db):
@@ -677,6 +791,11 @@ def state(db):
     worker = db.execute("SELECT heartbeat FROM job_worker WHERE id=1").fetchone()
     heartbeat = worker[0] if worker else None
     recent = bool(worker and now()-datetime.fromisoformat(heartbeat)<timedelta(minutes=3))
+    imports = listing("""SELECT i.id,i.kind,i.source,i.stamp,i.count,d.summary,d.actor,d.reason,d.revision_id
+        FROM job_imports i LEFT JOIN job_import_details d ON d.import_id=i.id ORDER BY i.id DESC LIMIT 50""")
+    for batch in imports:
+        if batch["summary"]:
+            batch["summary"] = json.loads(batch["summary"])
     return {"schedules":listing("SELECT * FROM job_schedules ORDER BY kind"),
             "reports":listing("""SELECT r.id,r.kind,r.start_day,r.end_day,r.state,r.reason,r.stamp,r.attempts,
                 r.count,r.party,r.issue_day,r.origin_id,r.revision FROM job_reports r
@@ -687,7 +806,7 @@ def state(db):
             "parties":{"customer":[r[0] for r in db.execute("SELECT DISTINCT client FROM tr_groups ORDER BY client")],
                        "brand":[r[0] for r in db.execute("SELECT DISTINCT brand FROM tr_groups ORDER BY brand")]},
             "groups":[r[0] for r in db.execute("SELECT code FROM tr_groups ORDER BY code")],
-            "imports":listing("SELECT id,kind,source,stamp,count FROM job_imports ORDER BY id DESC LIMIT 50"),
+            "imports":imports,
             "failures":listing("SELECT kind,filename,stamp,reason FROM job_feed_failures ORDER BY stamp DESC LIMIT 10"),
             "worker_online": recent,"heartbeat": heartbeat,
             "notifications":notifications.status(db),
@@ -698,6 +817,12 @@ def api(db, method, path, data, query, *, start_write=None):
     if method == "GET":
         if path in ("/","/state",""):
             return state(db)
+        if path == "/import-changes":
+            batch_id = query.get("id")
+            if not isinstance(batch_id,str) or not re.fullmatch("[0-9]{1,18}",batch_id):
+                raise ValueError("请指定导入批次编号")
+            return {"rows":[dict(r) for r in db.execute("""SELECT line,account_id,day,old_spend,old_eligible,spend,eligible
+                FROM job_spend_changes WHERE import_id=? ORDER BY line""",(int(batch_id),))]}
         if path == "/group-schedules":
             return {"rows":[dict(r) for r in db.execute("SELECT * FROM job_group_schedules ORDER BY id")]}
         if path == "/template":
@@ -736,7 +861,9 @@ def api(db, method, path, data, query, *, start_write=None):
             state_row = db.execute("SELECT id,state,reason FROM job_reports WHERE id=?", (rid,)).fetchone()
             return dict(state_row)
         if path == "/import":
-            return import_rows(db,data.get("kind"),data.get("text"),"手工 / " + str(data.get("filename") or "粘贴文本")[:100])
+            return import_rows(db,data.get("kind"),data.get("text"),"手工 / " + str(data.get("filename") or "粘贴文本")[:100],
+                               actor=data.get("_actor","手工导入"), revision_id=data.get("revision_id"),
+                               revision_reason=data.get("revision_reason"))
         if path == "/generate":
             kind = data.get("kind")
             start = data.get("start") or data.get("end")

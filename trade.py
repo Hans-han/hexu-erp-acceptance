@@ -1,6 +1,9 @@
 """Distribution management. All monetary values are integer fen, all dates are Beijing business dates."""
+import csv
 import datetime as dt
+import io
 import json
+import re
 
 import fulfillment
 import promotions
@@ -563,6 +566,10 @@ def enter_payment(db,data,internal=False):
 
 
 def list_orders(db, query, limit=None, offset=0):
+    return [dict(row) for row in order_cursor(db, query, limit, offset)]
+
+
+def order_cursor(db, query, limit=None, offset=0):
     filters = []
     args = []
     for field in ("group_code", "client", "brand", "sku", "order_no", "status"):
@@ -584,7 +591,7 @@ def list_orders(db, query, limit=None, offset=0):
     if limit is not None:
         page = " LIMIT ? OFFSET ?"
         args.extend([limit,offset])
-    return rows(db, f"""WITH wanted(id) AS (
+    return db.execute(f"""WITH wanted(id) AS (
             SELECT o.id FROM tr_orders o JOIN tr_groups g ON g.code=o.group_code
             JOIN tr_promo_orders promo ON promo.order_id=o.id {where}
             ORDER BY o.ordered_on DESC,o.id DESC {page})
@@ -593,6 +600,62 @@ def list_orders(db, query, limit=None, offset=0):
         FROM ({SCOPED_LINES}) line JOIN tr_promo_orders p ON p.order_id=line.id
         LEFT JOIN tr_rules r ON r.id=p.rule_id LEFT JOIN tr_dispatch_errors e ON e.order_id=line.id
         ORDER BY line.ordered_on DESC,line.id DESC""", args)
+
+
+ORDER_CSV = (
+    ("source_id","来源行号"), ("order_no","原订单号"), ("line_no","订单行"), ("group_code","团号"),
+    ("client","客户"), ("brand","品牌"), ("sku","SKU"), ("warehouse","仓库"), ("ordered_on","日期"),
+    ("status","状态"), ("qty","件数"), ("refunded_qty","已退件数"), ("retail_cents","消费者实付单价（元）"),
+    ("supply_cents","供货单价（元）"), ("cost_cents","品牌单价（元）"), ("retail_total_cents","消费者实付行总额（元）"),
+    ("supply_total_cents","供货行总额（元）"), ("cost_total_cents","品牌行总额（元）"), ("net_sales_cents","净销售（元）"),
+    ("ar_cents","应收（元）"), ("ap_cents","应付（元）"), ("ordered_at","下单时刻（北京时间）"),
+    ("line_role","订单行属性"), ("mechanism_state","机制状态"), ("mechanism_version","机制版本"),
+    ("mechanism_summary","机制摘要"),
+)
+
+
+def csv_cell(key, value):
+    if value is None:
+        return ""
+    if key.endswith("_cents"):
+        return ("-" if value < 0 else "") + f"{abs(value)//100}.{abs(value)%100:02d}"
+    if key == "line_role":
+        return "赠品" if value == "gift" else "销售商品"
+    if key == "ordered_at":
+        value = value.replace("T", " ", 1)
+    # Quoting alone does not prevent spreadsheet formulas in user-supplied text.
+    if isinstance(value, str) and re.match(r"^[\s\x00-\x1f\ufeff]*[=+@-]", value):
+        return "'" + value
+    return value
+
+
+def order_snapshot(db, query):
+    """A single SELECT pins the same SQLite snapshot for all lines and totals."""
+    if "limit" in query or "offset" in query:
+        raise ValueError("订单快照不支持分页参数")
+    mode = query["snapshot"]
+    if mode == "csv":
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+        writer.writerow(label for _, label in ORDER_CSV)
+        count = 0
+        for row in order_cursor(db, query):
+            writer.writerow(csv_cell(key, row[key]) for key, _ in ORDER_CSV)
+            count += 1
+        return {"csv": output.getvalue(), "count": count}
+    if mode not in ("ar", "ap"):
+        raise ValueError("订单快照类型无效")
+    party, due_key, paid_key = (("client", "ar_cents", "received_cents") if mode == "ar"
+                                else ("brand", "ap_cents", "paid_cents"))
+    text_field(query, party, "往来单位")
+    keys = ("id", "order_no", "line_no", "item_name", "group_code", "sku", "ordered_on", due_key, paid_key)
+    lines = []
+    total = paid = 0
+    for row in order_cursor(db, query):
+        lines.append({k: row[k] for k in keys})
+        total += row[due_key]
+        paid += row[paid_key]
+    return {"rows": lines, "total": total, "paid": paid, "balance": total - paid}
 
 
 def group_summary(db):
@@ -716,7 +779,11 @@ def api(db,method,path,data,query):
     if method=="GET":
         if path=="/claims":
             if "offset" in query:
-                return fulfillment.pending_page(db,integer(query["offset"],"起始位置"),query.get("history")=="1")
+                history = query.get("history") == "1"
+                page = fulfillment.pending_page(db, integer(query["offset"], "起始位置"), history)
+                state = "IS NOT NULL" if history else "IS NULL"
+                page["total"] = db.execute(f"SELECT COUNT(*) FROM tr_claims WHERE assigned_group {state}").fetchone()[0]
+                return page
             return {"rows":fulfillment.pending(db,query.get("history")=="1")}
         if path=="/quotas":
             return {"rows":fulfillment.limits(db)}
@@ -729,6 +796,8 @@ def api(db,method,path,data,query):
         if path=="/overview":
             return overview(db)
         if path=="/orders":
+            if "snapshot" in query:
+                return order_snapshot(db, query)
             limit = integer(query.get("limit",50),"每页行数",1,200)
             offset = integer(query.get("offset",0),"偏移量")
             page = list_orders(db,query,limit+1,offset)

@@ -115,6 +115,22 @@ def import_payload(path):
     return payload
 
 
+def summary(client, command, offset=0):
+    """Share the browser's report cutoffs and integer amounts with the DM bot."""
+    if command == "pending":
+        return client.request("/api/trade/claims", query={"offset": offset})
+    if command == "overview":
+        report = client.request("/api/trade/overview")
+        return {k: report[k] for k in ("net_sales", "receivable", "payable", "missing_retail", "order_count")}
+    if command == "alerts":
+        report = client.request("/api/ads/report")
+        fields = ("client", "balance", "average", "days_left", "balance_date", "status")
+        rows = [{k: row[k] for k in fields} for row in report["clients"]
+                if row["status"] not in ("正常", "暂无消耗", "消耗日未开户")]
+        return {"date": report["date"], "balance_date": report["balance_date"], "rows": rows}
+    raise ClientError("未知汇总指令")
+
+
 def run(args):
     client = Client(args.url or os.getenv("ERP_URL", "http://127.0.0.1:8765"))
     if args.command == "sheet-import":
@@ -129,6 +145,8 @@ def run(args):
         return client.request("/api/v1/import", data=import_payload(args.file),
                               headers={"Authorization": "Bearer " + token})
     with client.session(args.user or os.getenv("ERP_CLI_USER"), args.demo) as identity:
+        if args.command in ("pending", "alerts", "overview"):
+            return summary(client, args.command, getattr(args, "offset", 0))
         if args.command == "product-add":
             return client.request("/api/products/list",
                                   data={"sku": args.sku, "name": args.name, "brand": args.brand},
@@ -160,6 +178,9 @@ def main(argv=None):
     sub.add_parser("bot", help="启动飞书机器人，使用独立只读账号和飞书授权")
     sub.add_parser("bot-check", help="检查只读账号及飞书机器人配置，输出分项 JSON 结果")
     sub.add_parser("health", help="检查 ERP 健康状态")
+    sub.add_parser("overview", help="累计订单与往来余额")
+    sub.add_parser("alerts", help="广告余额、共享钱包与数据缺失提醒")
+    sub.add_parser("pending", help="待认领订单行").add_argument("--offset", type=int, default=0)
     orders = sub.add_parser("orders", help="按条件分页查询订单")
     for key, text in (("query", "关键词"), ("group", "团号"), ("order-no", "订单号"), ("sku", "商品编码")):
         orders.add_argument("--" + key, help=text)

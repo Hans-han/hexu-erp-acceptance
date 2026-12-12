@@ -45,9 +45,9 @@
 1. 在服务器为运行同步的账号安装并授权吉客云官方 CLI。使用仅有查询权限的授权；账号密钥由 CLI 管理。
 2. 复制 `supplier_mapping.example.json` 到服务器配置目录。示例只给已公开的余额方法。所有 `REPLACE_` 字段需根据本租户授权接口的请求、回执和分页定义填写。日期截止参数必须表示期末余额，固定过滤指定供应商应付方向、账套和组织。账套含多币种时用 `currency.field` 校验逐条 `CNY`；`currency.fixed` 仅供已确认的单币种账套使用。
 3. `brands` 映射来源供应商唯一 ID 至 ERP 品牌。确认源金额以元或分表示，填写 `unit`。默认 `sign: 1` 表示来源正数就是应付，来源以贷方负数表示应付时设为 `-1`。余额是截至日的净应付余额。余额接口如果返回真实日期、版本，应分别映射 `fields.as_of`、`fields.revision`，移除相应 `*_source`。当接口按请求截止日出具余额且本身没有记录日期、版本，可显式使用 `requested_end`。这会将请求的北京时间截止时点作为本次观察版本，相同截止时点响应改变会报冲突。
-4. 有原始单据行权限时，在 `sources` 增加一个 `mode: documents` 的条目，填写真实 `method`、对应的吉客云 `official_doc`、`kind`、`scope`、金额单位、币种、品牌对应表与 `statuses`。方法必须明确是财务应付或采购结算的只读明细查询，程序对方法命名与操作动作作限制；如果官方实际方法不在允许范围，请核对方法定义后再扩展。筛选应排除草稿，覆盖审核通过、红字和后来作废的每个变更。只支持每页含完整单据及明细的接口。明细另行分页的接口须先按租户协议适配，否则使用完整 CSV。
+4. 有原始单据行权限时，在 `sources` 增加一个 `mode: documents` 的条目，填写真实 `method`、对应的吉客云 `official_doc`、`kind`、`scope`、金额单位、币种、品牌对应表与 `statuses`。方法必须明确是财务应付或采购结算的只读明细查询，程序对方法命名与操作动作作限制；如果官方实际方法不在允许范围，请核对方法定义后再扩展。筛选应排除草稿，覆盖审核通过、红字和后来作废的每个变更。单头内嵌完整明细时配置 `fields.lines`。明细需要二次分页查询时移除 `fields.lines`，配置下方的 `detail`。
 5. `request` 定义修改窗口的 `start`、`end`、页码 `page`、分页大小 `size` 真实参数名，可设置 `first_page` 为 0 或 1、`date_format` 为 `date` 或 `datetime`，以及 `fixed` 中的固定业务条件。`response` 定义成功标志路径 `code`、成功值 `success`、单据总数 `total`、当前单据列表 `records`。用带点号路径定位嵌套字段。
-6. 明细来源 `fields` 将 ERP 字段映射到**单头相对路径**。必填字段为 `brand, bill, revision, bill_on, effective_on, status, amount, lines, line_count`。可选 `unpaid`。`line_count` 应是来源完整单据的独立明细数。金额、状态均按原始单据核对。`revision` 可为正整数或北京时间秒级修改时点。若来源同秒可能多次修订，应使用能区分版本的序号。日期字段为 YYYY-MM-DD。
+6. 明细来源 `fields` 将 ERP 字段映射到**单头相对路径**。两种形式都须填 `brand, bill, revision, bill_on, effective_on, status, amount, line_count`。可选 `unpaid`。`line_count` 应是来源完整单据的独立明细数。金额、状态均按原始单据核对。`revision` 可为正整数或北京时间秒级修改时点。若来源同秒可能多次修订，应使用能区分版本的序号。日期字段为 YYYY-MM-DD。
 7. `line` 将 `line_id, line_amount` 及关联字段映射到**原单行相对路径**。支持 `order_source`、`order_no + order_line` 或 `native_order_id + native_order_line`。原生 ID 按与销售同步相同的 `tenant` 生成可关联引用。可另配 `sku`，原单有 SKU 时启用逐行核验。`scope` 指定源记录字段及允许值数组，若实际返回记录超出声明范围，整批终止。
 
 ```sh
@@ -56,3 +56,28 @@ python3 supplier_sync.py --db /data/erp.sqlite3 --mapping /run/config/supplier.j
 ```
 
 命令默认拉取并在本地事务内校验后回滚。加 `--apply` 即可提交到本地 ERP。可用 `--cli` 指定官方可执行文件、`--page-size` 指定每页条数。先用一张已审核原单、一张红字单、一个作废版本和同一天期末余额逐项比对平台，再开启定时同步。版本取自查询截止时点时，定时器应使用该业务日对应的北京时间。没有生产授权、字段字典及客户原始单据时能够验证本地对账链路，平台实账金额仍须在授权账套核验。
+
+### 按单头独立拉取多页明细
+
+在 `mode: documents` 来源内追加以下配置，保留原来的 `line` 字段映射。以下字段为合成示例。请按本租户授权的只读接口替换方法、文档地址与字段，不能直接用于生产账套。
+
+```json
+{
+  "detail": {
+    "method": "REPLACE_READ_ONLY_AP_DETAIL_METHOD",
+    "official_doc": "REPLACE_OFFICIAL_DOCUMENTATION_URL",
+    "request": {
+      "bind": {"docId": "key.id", "version": "revision"},
+      "page": "index", "size": "limit", "first_page": 0,
+      "fixed": {"org": "REPLACE_ORGANIZATION"}
+    },
+    "response": {"code": "ok", "success": 1, "total": "data.total", "records": "data.rows"},
+    "match": {"brand": "vendor", "bill": "number", "revision": "version", "currency": "currency"}
+  }
+}
+```
+
+- `request.bind` 把明细接口参数名映射到单头响应的相对字段路径。示例按单头 `key.id` 和原始版本号查询。每张单据独立从 `first_page` 开始，默认 1，分页大小沿用 `--page-size`。
+- `match` 中的供应商、原单号、版本路径相对于每一条明细，必须与单头一致。明细接口提供币种字段时可加 `currency` 核对人民币。来源无法提供稳定的逐行归属和版本时，请导入完整 CSV。
+- 每页明细总数都须等于单头 `line_count`。空页、超量、重复行号、版本漂移、金额不符或任一请求失败都会中止本次窗口。全部读取后才开始数据库写事务。同版本相同内容可重跑，内容冲突时整批回滚。
+- 用 `python3 -m unittest test_supplier_detail` 验证双层分页、异常中止、预演回滚与重跑。该测试使用合成回执，真实方法和字段仍须由租户验证。

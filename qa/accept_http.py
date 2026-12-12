@@ -171,7 +171,7 @@ def run_cases(http, password, token, day, mcp_token):
         active=get("/api/openapi.json")
         packaged=json.loads((ROOT/"openapi.json").read_text())
         return [active==packaged,len(active["paths"]),sum(len(ops) for ops in active["paths"].values())]
-    case("H07","运行时接口契约与发行包一致",[True,77,92],docs)
+    case("H07","运行时接口契约与发行包一致",[True,81,97],docs)
     sku="ACCEPT-T"
     get("/api/trade/groups",dict(code="M-G",name="导入验收",client="机器客户",brand="机器品牌",starts_on=day,ends_on=day,
         items=[dict(sku=sku,name="测试品",warehouse="代发仓",kind="代发",cost_cents=1500,supply_cents=2500)]))
@@ -188,6 +188,7 @@ def run_cases(http, password, token, day, mcp_token):
         def ingest(kind=kind,row=row):
             data=dict(kind=kind,rows=[row])
             one=get("/api/v1/import",data,bearer=token)
+            context[kind]=one["id"]
             two=get("/api/v1/import",data,bearer=token)
             return [one["count"],one["duplicate"],two["duplicate"],one["id"]==two["id"]]
         case("M%02d"%i,kind+" 首次导入及重投去重",[1,False,True,True],ingest)
@@ -305,6 +306,27 @@ def run_cases(http, password, token, day, mcp_token):
     case("H10","退出后会话失效",False,logoff)
     from qa.pilot_http import exercise
     exercise(http,case,password,day,mcp_token)
+    def controls():
+        login()
+        org=get("/api/parties?kind=customer")["rows"]
+        cid=next(r["id"] for r in org if r["name"]=="机器客户")
+        changes=get("/api/jobs/import-changes?id="+str(context["spend"]))["rows"]
+        csv=get("/api/trade/orders?snapshot=csv&order_no=M-SO")
+        user={"username":"qa-external","password":secrets.token_urlsafe(24)}
+        get("/api/staff/credentials",dict(user,operation="create",kind="customer",client=cid))
+        get("/api/login",user)
+        mine=get("/api/portal?start="+day+"&end="+day)
+        get("/api/dashboard",expected=403)
+        get("/api/portal?client=other",expected=400)
+        login()
+        return [mine["client"],mine["client_id"]==cid,csv["count"],len(changes)]
+    case("C01","客户本人门户、隔离与快照",["机器客户",True,1,1],controls)
+    def closing():
+        login()
+        through="2000-01-31"
+        get("/api/finance-control",dict(action="close",reason="独立测试库月结",through=through))
+        return get("/api/finance-control")["closed_through"]
+    case("C02","隔离测试库关账与回读","2000-01-31",closing)
     return checks
 
 def main():
@@ -348,7 +370,7 @@ def main():
     declared=json.loads((ROOT/"openapi.json").read_text())["paths"]
     coverage=sorted(f"{method} {name}" for method,name in paths if method.lower() in declared.get(name,{}))
     result={"executed_at":dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds"),
-        "base_release_zip_sha256":"4c75eb5add742fab12e0d42fef3119754f8d4d602cad791d91b7cd6e3892629e","app_release":"2026-12-11 Workbench MCP 版","os":platform.platform(),"python":platform.python_version(),
+        "app_release":"2026-12-12 客户门户与财务复核","os":platform.platform(),"python":platform.python_version(),
         "sqlite":sqlite3.sqlite_version,"cloud_status":"NOT_RUN" if args.transport=="pair" else "VERIFY_HOST_SEPARATELY","transport":args.transport,"server":"wsgiref","database":"独立空库，正式模式",
         "regression":regression,"http_summary":{"cases":len(suite),"passed":sum(c["status"]=="PASS" for c in suite),
         "requests":len(http.log),"documented_operations_exercised":len(coverage),"documented_total":sum(len(x) for x in declared.values())},

@@ -83,13 +83,8 @@ function modal(heading,html,{submitLabel='保存',onSubmit,onOpen,large=false}={
   return dlg;
 }
 
-function downloadCSV(filename, rows) {
-  const safe=v=>{
-    let text=String(v??'');
-    if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text="'"+text;
-    return '"'+text.replaceAll('"','""')+'"';
-  };
-  const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(row=>row.map(safe).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+function downloadCSV(filename, csv) {
+  const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
   const a=document.createElement('a'); a.href=url; a.download=filename; a.click();
   setTimeout(()=>URL.revokeObjectURL(url),1500);
 }
@@ -140,18 +135,6 @@ export async function renderTrade(page,ui) {
       if(err.name==='AbortError') return false;
       throw err;
     }
-  }
-  async function allOrders(query) {
-    const result=[];
-    let start=0;
-    do {
-      query.set('limit',200);
-      query.set('offset',start);
-      const page=await get('/orders?'+query);
-      result.push(...page.rows);
-      start=page.next_offset;
-    } while(start!=null);
-    return result;
   }
   if (tradePage) {
     if(state.orderGroup!==groupFilter) offset=0;
@@ -461,12 +444,13 @@ export async function renderTrade(page,ui) {
   async function partyDetails(v) {
     const selectedSide=side;
     const receive=side==='ar';
-    const lines=await allOrders(new URLSearchParams({[receive?'client':'brand']:v.party}));
+    const query=new URLSearchParams({snapshot:selectedSide,[receive?'client':'brand']:v.party});
+    const {rows:lines,total,paid:paidTotal,balance}=await get('/orders?'+query);
     if (!root.isConnected || side!==selectedSide) return;
     const due=o=>receive?o.ar_cents:o.ap_cents;
     const paid=o=>receive?o.received_cents:o.paid_cents;
     const detail=modal(v.party+' · '+(receive?'客户对账':'品牌对账'),
-      '<div class="tr-detail"><p>累计 '+h(money(v.total))+'</p><p>已核销 '+h(money(v.paid))+'</p><p><b>余额 '+h(money(v.balance))+'</b></p></div>'+
+      '<div class="tr-detail"><p>累计 '+h(money(total))+'</p><p>已核销 '+h(money(paidTotal))+'</p><p><b>余额 '+h(money(balance))+'</b></p></div>'+
       table(['原单 / 行','团次 / SKU','下单日','结算金额','已核销','余额'],lines.map(o=>[
         stacked(o.order_no,'行 '+o.line_no),stacked(o.group_code,o.sku),h(o.ordered_on),cash(money,due(o)),cash(money,paid(o)),cash(money,due(o)-paid(o))]))+
       '<div class="actions">'+(readonly?'':(lines.some(o=>due(o)>paid(o))?button('allocate',receive?'登记收款核销':'登记付款核销',true):'')+
@@ -528,11 +512,11 @@ export async function renderTrade(page,ui) {
         payments.map(v=>[h(v.ref),h(v.paid_on),h(v.side==='ar'?'收款':'付款'),h(v.party),stacked(v.order_no,'行 '+v.line_no),cash(money,v.amount)])),{large:true});return;
     }
     if (key==='export') {
-      const exported=await allOrders(orderFilter());
-      downloadCSV('分销订单_'+bjt()+'.csv',[['来源行号','原订单号','订单行','团号','客户','品牌','SKU','仓库','日期','状态','件数','已退件数',
-        '消费者实付单价（元）','供货单价（元）','品牌单价（元）','消费者实付行总额（元）','供货行总额（元）','品牌行总额（元）','净销售（元）','应收（元）','应付（元）','下单时刻（北京时间）','订单行属性','机制状态','机制版本','机制摘要'],...exported.map(o=>[o.source_id,o.order_no,o.line_no,
-          o.group_code,o.client,o.brand,o.sku,o.warehouse,o.ordered_on,o.status,o.qty,o.refunded_qty,toYuan(o.retail_cents),toYuan(o.supply_cents),
-          toYuan(o.cost_cents),toYuan(o.retail_total_cents),toYuan(o.supply_total_cents),toYuan(o.cost_total_cents),toYuan(o.net_sales_cents),toYuan(o.ar_cents),toYuan(o.ap_cents),localStamp(o.ordered_at),o.line_role==='gift'?'赠品':'销售商品',o.mechanism_state,o.mechanism_version,o.mechanism_summary])]);toast('已导出当前列表');
+      const query=orderFilter();
+      query.set('snapshot','csv');
+      const {csv,count}=await get('/orders?'+query);
+      downloadCSV('分销订单_'+bjt()+'.csv',csv);
+      toast('已导出 '+count+' 行订单');
     }
   }
   main();

@@ -20,10 +20,41 @@
                       "type": "integer"
                     },
                     "count": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "文件数据行数，包含跳过行"
                     },
                     "duplicate": {
                       "type": "boolean"
+                    },
+                    "summary": {
+                      "type": "object",
+                      "description": "按行统计。冲突或失败整批回滚并返回错误。",
+                      "properties": {
+                        "inserted": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "updated": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "duplicate": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "stale": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "conflict": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "failed": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
                     }
                   }
                 }
@@ -400,6 +431,17 @@
                             "spend"
                           ]
                         }
+                      },
+                      "revision_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{8,100}$",
+                        "description": "仅 spend 修订，与 revision_reason 成对填写。同编号同内容重试幂等。"
+                      },
+                      "revision_reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "修订原因"
                       }
                     }
                   },
@@ -1078,6 +1120,116 @@
         }
       }
     },
+    "/api/finance-control": {
+      "get": {
+        "summary": "finance-control",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "finance-control",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "enable",
+                      "approve",
+                      "reject",
+                      "close"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "through": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "close 时必填，已结束的月末"
+                  }
+                },
+                "required": [
+                  "action",
+                  "reason"
+                ]
+              },
+              "example": {
+                "action": "approve",
+                "reason": "与银行流水核对一致",
+                "id": 1
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/audit": {
       "get": {
         "summary": "audit",
@@ -1225,6 +1377,17 @@
                     "type": "string",
                     "format": "password",
                     "writeOnly": true
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "internal",
+                      "customer"
+                    ]
+                  },
+                  "client": {
+                    "type": "integer",
+                    "description": "新建客户账号时必填，取自 staff.clients"
                   }
                 },
                 "required": [
@@ -1708,6 +1871,142 @@
         ]
       }
     },
+    "/api/portal": {
+      "get": {
+        "summary": "portal",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/parties": {
+      "get": {
+        "summary": "parties",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/trade/orders": {
       "get": {
         "summary": "trade/orders",
@@ -1810,6 +2109,19 @@
             }
           },
           {
+            "name": "snapshot",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv",
+                "ar",
+                "ap"
+              ]
+            },
+            "description": "快照不可与分页混用，ar 指定 client，ap 指定 brand。"
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -1831,7 +2143,7 @@
             }
           }
         ],
-        "description": "按下单日、行号倒序。next_offset 为空表示已到末页；导出全部请使用报表接口。"
+        "description": "按下单日、行号倒序。next_offset 为空表示已到末页；导出当前筛选结果使用 snapshot=csv。"
       },
       "post": {
         "summary": "/api/trade/orders",
@@ -2439,6 +2751,46 @@
             "name": "kind",
             "in": "query",
             "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/jobs/import-changes": {
+      "get": {
+        "summary": "jobs/import-changes",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -3457,7 +3809,8 @@
               }
             }
           }
-        }
+        },
+        "description": "pooled_clients 为含归属客户的合并客户名数组，metric 指定非金额考核指标。"
       }
     },
     "/api/ads/confirmations": {
@@ -3499,7 +3852,8 @@
               }
             }
           }
-        }
+        },
+        "description": "指标填报传 metric_value、metric_reference、date，整数累计值须提供依据。"
       }
     },
     "/api/ads/repayments": {
@@ -4281,7 +4635,56 @@
         "summary": "/api/jobs/import",
         "responses": {
           "200": {
-            "description": "成功"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "description": "文件数据行数，包含跳过行"
+                    },
+                    "duplicate": {
+                      "type": "boolean"
+                    },
+                    "summary": {
+                      "type": "object",
+                      "description": "按行统计。冲突或失败整批回滚并返回错误。",
+                      "properties": {
+                        "inserted": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "updated": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "duplicate": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "stale": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "conflict": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "failed": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "字段或业务规则不符"
@@ -4311,7 +4714,47 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "kind",
+                  "text"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "orders",
+                      "stock",
+                      "retail",
+                      "refunds",
+                      "payments",
+                      "spend",
+                      "wallets",
+                      "accounts"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "filename": {
+                    "type": "string"
+                  },
+                  "review_only": {
+                    "type": "boolean",
+                    "description": "必须进入待复核，否则拒绝"
+                  },
+                  "revision_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{8,100}$",
+                    "description": "仅 spend 修订，与 revision_reason 成对填写。同编号同内容重试幂等。"
+                  },
+                  "revision_reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "修订原因"
+                  }
+                }
               }
             }
           }

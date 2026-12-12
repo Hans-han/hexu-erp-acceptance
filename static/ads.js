@@ -77,12 +77,14 @@ function formSpec(action, context, item, esc) {
   if (action === 'policy' || action === 'version') {
     const previous = action==='version';
     const accountsText = (item.account_ids || []).join(', ');
-    const tierText = (item.tiers || []).map(t=>(t.min/100).toFixed(2)+','+(t.bps/100)).join('\n');
+    const tierText = (item.tiers || []).map(t=>(item.metric?t.min:(t.min/100).toFixed(2))+','+(t.bps/100)).join('\n');
     return {title:previous?'登记新版条款':'新建返点政策', endpoint:'policies', amounts:['cap'],fields:
       (previous ? input('上一版本','previous_id',item.policy_id,esc,'text','readonly') : '') +
       ref('新版本编号','policy_id') + input('政策名称','name',item.name||'',esc) + pickClient +
       select('适用产品','product',productChoices,esc,item.product) +
       select('返点方向','layer',[['customer','我方返客户'],['agency','平台返我方（归属该客户）']],esc,item.layer) +
+      input('合并达档客户（仅平台返我方，含归属客户，逗号分隔）','pool',(item.pooled_clients||[]).join(', '),esc,'text','') +
+      input('考核指标与单位（如新客数，留空按金额达档）','metric',item.metric||'',esc,'text','maxlength="80"') +
       select('计提周期','cycle',[['monthly','自然月'],['quarterly','自然季度'],['contract','整个有效期累计']],esc,item.cycle) +
       dateField('生效日','start_date',previous?'':context.date.slice(0,7)+'-01') + dateField('失效日','end_date',previous?'':context.date) +
       input('政策出处或合同条款','reference',item.reference||'',esc,'text','maxlength="300"') +
@@ -90,11 +92,16 @@ function formSpec(action, context, item, esc) {
       select('计提基数','basis',[['eligible','已报合格消耗'],['spend','全部消耗']],esc,item.basis) +
       moneyField('基数计入比例（%）','ratio_pct',((item.ratio_bps??10000)/100).toFixed(2)) +
       select('阶梯算法','mode',[['flat','达标后全部按该档'],['progressive','按区间分段累进']],esc,item.mode) +
-      '<label>每行填写「门槛金额,费率%」<textarea name="tiers" rows="3" required placeholder="0,2&#10;100000,3.5">'+esc(tierText)+'</textarea></label>' +
+      '<label>每行填写「门槛（元或指标整数）,费率%」<textarea name="tiers" rows="3" required placeholder="0,2&#10;100000,3.5">'+esc(tierText)+'</textarea></label>' +
       moneyField('每个结算周期封顶（元，可留空）','cap',item.cap==null?'':(item.cap/100).toFixed(2),true) +
       select('奖励组合','combination',[['sole','独占，不与其他政策并计'],['stack','叠加，不同奖励组分别计提'],['highest','同一奖励组只取最高金额']],esc,item.combination) +
       input('奖励组名称（叠加、择高必填）','component',item.component||'',esc,'text','maxlength="160"')};
   }
+  if (action === 'metric') return { title:'登记累计指标', endpoint:'confirmations', fields:
+    input('政策编号','policy_id',item.policy_id,esc,'text','readonly') +
+    input('截至日期','date',item.metric_date,esc,'date','readonly') +
+    input('本期累计 · '+item.metric,'metric_value','',esc,'number','required min="0" max="10000000000000" step="1"') +
+    ref('指标出处（提交后不可覆盖）','metric_reference') };
   if (action === 'confirm') return { title:'登记实际返点',endpoint:'confirmations',fields:
     input('政策编号','policy_id',item.policy_id,esc,'text','readonly') +
     input('结算期间','period',item.period,esc,'text','readonly') +
@@ -146,14 +153,19 @@ function openForm(action, context, item, ui, onSaved) {
       if (action === 'policy' || action === 'version') {
         payload.account_ids=payload.scope.split(/[,，]/).map(x=>x.trim()).filter(Boolean);
         delete payload.scope;
+        payload.pooled_clients=payload.pool.split(/[,，]/).map(x=>x.trim()).filter(Boolean);
+        delete payload.pool;
+        payload.metric=payload.metric.trim();
         payload.ratio_bps=decimalParts(payload.ratio_pct);
         delete payload.ratio_pct;
         payload.tiers = payload.tiers.trim().split(/\r?\n/).map(line => {
           const parts = line.trim().split(/[,，]/);
-          if (parts.length !== 2) throw new Error('每行应填写起算金额和费率，用逗号分隔');
-          return { min: decimalParts(parts[0]), bps: decimalParts(parts[1].trim().replace(/%$/,'')) };
+          if (parts.length !== 2) throw new Error('每行应填写门槛和费率，用逗号分隔');
+          if (payload.metric && !/^\d+$/.test(parts[0].trim())) throw new Error('非金额指标门槛须为非负整数');
+          return { min: payload.metric ? Number(parts[0]) : decimalParts(parts[0]), bps: decimalParts(parts[1].trim().replace(/%$/,'')) };
         });
       }
+      if (action === 'metric') payload.metric_value = Number(payload.metric_value);
       if (action === 'limits') payload.low_days = Number(payload.low_days);
       if (action === 'wallet') {
         if (payload.clock) payload.observed_at = payload.date + 'T' + payload.clock + '+08:00';
@@ -186,7 +198,7 @@ function drawReport(result, ui) {
   const {esc} = ui;
   const cash = v => v == null ? '<span class="muted">待补</span>' : esc(ui.money(v));
   const customers = result.clients.map((c, idx) => [
-    esc(c.client),cash(c.spend),cash(c.month_spend),cash(c.average)+(c.avg_days ? '（'+c.avg_days+' 天）' : ''),cash(c.balance)+(c.balance_date && !c.balance_fresh ? '<br>快照 '+esc(c.balance_date) : ''),
+    esc(c.client),c.active_on_cutoff?cash(c.spend):'—',c.active_on_cutoff?cash(c.month_spend):'—',c.active_on_cutoff?cash(c.average)+(c.avg_days ? '（'+c.avg_days+' 天）' : ''):'—',cash(c.balance)+(c.balance_date && !c.balance_fresh ? '<br>快照 '+esc(c.balance_date) : ''),
     c.days_left == null ? '—' : esc(String(c.days_left)),badge(c.status,esc),
     command('limits','设阈值',false,'data-row="'+idx+'"')]);
   const wallets = result.wallets.map((w,i) => {
@@ -212,17 +224,20 @@ function drawRebates(result, ui) {
   const combine = {sole:'独占',stack:'叠加',highest:'组内择高'};
   const rows = result.rows.map((r,idx) => {
     const name = '<strong>'+esc(r.name)+'</strong><br><span class="muted">'+esc(r.policy_id)+' · V'+r.version_no+'</span>';
-    const base = cash(r.base) + (r.missing ? '<br><span class="badge warn">缺 '+r.missing+' 条账户日数据</span>' : '');
+    const metric = r.metric ? '<br>'+esc(r.metric)+' · '+(r.metric_value==null?'待填报':esc(String(r.metric_value))+' · '+esc(r.metric_reference)) : '';
+    const base = cash(r.base) + metric + (r.missing ? '<br><span class="badge warn">缺 '+r.missing+' 条账户日数据</span>' : '');
     const terms = '<details><summary>'+esc(combine[r.combination])+' · '+(r.mode==='flat'?'达档':'分段')+'</summary>'+
       '<p>'+esc(r.product==='*'?'全部产品':r.product)+' · '+(r.basis==='spend'?'全部消耗':'合格消耗')+' × '+(r.ratio_bps/100)+'%</p>'+
-      '<p>'+r.tiers.map(t=>cash(t.min)+' 起 '+(t.bps/100)+'%').join('<br>')+'</p>'+
+      '<p>'+r.tiers.map(t=>(r.metric?t.min:cash(t.min))+' 起 '+(t.bps/100)+'%').join('<br>')+'</p>'+
       (r.component?'<p>奖励组 '+esc(r.component)+'</p>':'')+
       (r.cap==null?'':'<p>周期封顶 '+cash(r.cap)+'</p>')+
       (r.reference?'<p>'+esc(r.reference)+'</p>':'')+
       (r.account_ids.length?'<p>限定 '+esc(r.account_ids.join('、'))+'</p>':'')+'</details>';
-    return [name,esc(r.client)+'<br>'+layer(r.layer),esc(r.period)+'<br><span class="muted">'+esc(r.period_start+' 至 '+r.period_end)+'</span>',
+    const pool = r.pooled_clients?.length ? '<br>合并 '+esc(r.pooled_clients.join('、')) : '';
+    const recordMetric = r.metric && r.metric_value==null ? command('metric','填报指标',false,'data-row="'+idx+'"') : '';
+    return [name,esc(r.client)+'<br>'+layer(r.layer)+pool,esc(r.period)+'<br><span class="muted">'+esc(r.period_start+' 至 '+r.period_end)+'</span>',
       terms,base,cash(r.estimated)+'<br><span class="muted">'+esc(r.decision)+'</span>',cash(r.actual),
-      r.difference==null?'—':cash(r.difference),command('confirm','登记实结',false,'data-row="'+idx+'"')];
+      r.difference==null?'—':cash(r.difference),recordMetric+command('confirm','登记实结',false,'data-row="'+idx+'"')];
   });
   const totals = result.totals.map(r=>[esc(r.client),layer(r.layer),esc(r.period),cash(r.estimated),
     cash(r.lower_bound_estimated)]);
@@ -230,7 +245,7 @@ function drawRebates(result, ui) {
     esc(v.name),esc(v.policy_id)+' · V'+v.version_no,esc(v.client),layer(v.layer),cycle[v.cycle],
     esc(v.start_date+' 至 '+v.effective_end),esc(v.previous_id||'—'),
     v.next_start?'—':command('version','建新版本',false,'data-row="'+i+'"')]);
-  return panel('各客户返点','按结算期间和返点方向分别汇总。',table(['客户','方向','结算期间','预估返点','据已报消耗可确认的下限'],totals,'当期暂无政策'))+
+  return panel('各客户返点','按结算期间和返点方向分别汇总。合并达档的返点整笔计入指定归属客户。',table(['客户','方向','结算期间','预估返点','据已报消耗可确认的下限'],totals,'当期暂无政策'))+
     panel('政策试算明细','金额来自所选日期及以前已报的消耗，缺报的期间显示待核。',table(
     ['政策版本','客户 / 方向','结算期间','计算规则','计提基数','计入金额','实际返点','期末差额','操作'],rows,'当期暂无生效政策'))+
     panel('政策版本','按生效日期保存条款和历史版本。',table(['名称','编号','客户','方向','周期','有效期','前版','操作'],versions));

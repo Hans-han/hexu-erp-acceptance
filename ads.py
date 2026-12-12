@@ -75,6 +75,15 @@ def init(db):
         combination TEXT NOT NULL, component TEXT NOT NULL, basis TEXT NOT NULL, ratio_bps INTEGER NOT NULL,
         cap INTEGER, reference TEXT NOT NULL, account_ids TEXT NOT NULL, UNIQUE(family_id,version_no)
     );
+    CREATE TABLE IF NOT EXISTS ad_policy_criteria (
+        policy_id TEXT PRIMARY KEY REFERENCES ad_policies(policy_id),
+        pooled_clients TEXT NOT NULL, metric TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ad_metric_snapshots (
+        policy_id TEXT NOT NULL REFERENCES ad_policy_criteria(policy_id),
+        date TEXT NOT NULL, value INTEGER NOT NULL CHECK(value>=0), reference TEXT NOT NULL,
+        PRIMARY KEY(policy_id,date)
+    );
     CREATE TABLE IF NOT EXISTS ad_wallet_allocations(
         wallet_id TEXT NOT NULL, effective_on TEXT NOT NULL, revision INTEGER NOT NULL,
         shares TEXT NOT NULL, reference TEXT NOT NULL,
@@ -157,6 +166,8 @@ def wallet_snapshot(db, data):
     observed = data.get("observed_at")
     if observed is not None:
         try:
+            if isinstance(observed, str) and observed.endswith("Z"):
+                observed = observed[:-1] + "+00:00"
             timestamp = datetime.fromisoformat(observed)
             if timestamp.tzinfo is None:
                 raise ValueError
@@ -164,13 +175,21 @@ def wallet_snapshot(db, data):
             if timestamp.date().isoformat() != day:
                 raise ValueError
             observed = timestamp.isoformat(timespec="microseconds")
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             raise ValueError("快照时间须含时区且与北京时间快照日期一致") from None
     written = db.execute("""INSERT INTO ad_wallets(wallet_id,date,balance,observed_at) VALUES (?,?,?,?)
         ON CONFLICT(wallet_id,date) DO UPDATE SET balance=excluded.balance,observed_at=excluded.observed_at
-        WHERE ad_wallets.observed_at IS NULL OR excluded.observed_at>=ad_wallets.observed_at""",
+        WHERE ad_wallets.observed_at IS NULL OR excluded.observed_at>ad_wallets.observed_at""",
         (wallet,day,balance,observed))
-    return {"ok": True, "stale": written.rowcount == 0}
+    if written.rowcount:
+        return {"ok": True, "stale": False}
+    current = db.execute("SELECT observed_at,balance FROM ad_wallets WHERE wallet_id=? AND date=?",
+                         (wallet, day)).fetchone()
+    if current["observed_at"] == observed:
+        if current["balance"] != balance:
+            raise ValueError("同一钱包同一采集时刻余额冲突，请核对原始凭证")
+        return {"ok": True, "stale": False, "duplicate": True}
+    return {"ok": True, "stale": True}
 
 
 def limit_settings(db, data):
@@ -247,10 +266,11 @@ def report(db, cutoff, balance_date):
     first = min(month_start, week_start)
     accounts = [dict(x) for x in db.execute("""
         SELECT a.*,c.low_balance,c.low_days FROM ad_accounts a JOIN ad_clients c USING(client)
-        WHERE start_date<=? ORDER BY client,account_id""", (date_key,))]
+        WHERE start_date<=? ORDER BY client,account_id""", (balance_date.isoformat(),))]
+    # Wallet ownership follows the balance day. Spend only includes active account-days.
     wallet_clients = defaultdict(set)
-    for row in db.execute("SELECT wallet_id,client FROM ad_accounts WHERE start_date<=?", (balance_date.isoformat(),)):
-        wallet_clients[row[0]].add(row[1])
+    for row in accounts:
+        wallet_clients[row["wallet_id"]].add(row["client"])
     wallet_records = {}
     current_wallet_rows = db.execute("""SELECT w.* FROM ad_wallets w JOIN
         (SELECT wallet_id,MAX(date) AS date FROM ad_wallets WHERE date<=? GROUP BY wallet_id) x
@@ -291,7 +311,7 @@ def report(db, cutoff, balance_date):
         active_since = max(week_start, asday(min(a["start_date"] for a in linked)))
         avg_days = (cutoff - active_since).days + 1
         week_sum = total_or_none(by_day[d] for d in days if d >= active_since)
-        average = rounded(Decimal(week_sum)/avg_days) if week_sum is not None else None
+        average = rounded(Decimal(week_sum)/avg_days) if avg_days > 0 and week_sum is not None else None
         wallet_ids = sorted({a["wallet_id"] for a in linked})
         unallocated = any(w in needs_allocation for w in wallet_ids)
         balance = total_or_none(wallet_values[w].get(client) for w in wallet_ids)
@@ -303,10 +323,11 @@ def report(db, cutoff, balance_date):
         elif balance is None: status = "余额待补"
         elif balance <= floor or (week_sum and balance*avg_days <= week_sum*low_days): status = "余额预警"
         elif not fresh: status = "余额待更新"
+        elif avg_days <= 0: status = "消耗日未开户"
         elif average is None: status = "消耗待补"
         elif average == 0: status = "暂无消耗"
         else: status = "正常"
-        clients.append({"client":client,"spend":by_day[cutoff],"month_spend":total_or_none(mvalues),
+        clients.append({"client":client,"spend":by_day[cutoff],"month_spend":total_or_none(mvalues) if mvalues else None, "active_on_cutoff":avg_days > 0,
                         "known_month_spend":sum(daily.get((a["account_id"],d.isoformat()),0)
                            for a in linked for d in days if d>=month_start and d.isoformat()>=a["start_date"]),
                         "missing_month_days":sum(v is None for v in mvalues),"average":average,"avg_days":avg_days if average is not None else 0,
@@ -314,8 +335,8 @@ def report(db, cutoff, balance_date):
                         "wallets":wallet_ids,"balance_date":min(dates) if all(dates) else None,"days_left":days_left,
                         "status":status,"low_balance":floor,"low_days":low_days})
     return {"date":date_key,"balance_date":balance_date.isoformat(),"clients":clients,"wallets":wallet_rows,
-            "accounts":[{**a,"spend":daily.get((a["account_id"],date_key))} for a in accounts],
-            "totals":{"spend":total_or_none(c["spend"] for c in clients),"month_spend":total_or_none(c["month_spend"] for c in clients),
+            "accounts":[{**a,"spend":daily.get((a["account_id"],date_key))} for a in accounts if a["start_date"]<=date_key],
+            "totals":{"spend":total_or_none(c["spend"] for c in clients if c["active_on_cutoff"]),"month_spend":total_or_none(c["month_spend"] for c in clients if c["active_on_cutoff"]),
                       "balance":total_or_none(w["balance"] for w in wallet_rows)},
             "trend":[{"date":d.isoformat(),"spend":total_or_none(all_daily[d])} for d in days if d>=week_start]}
 
@@ -340,15 +361,17 @@ def policy_registry(db, client=None):
         COALESCE(v.combination,'sole') AS combination, COALESCE(v.component,'') AS component,
         COALESCE(v.basis,'eligible') AS basis, COALESCE(v.ratio_bps,10000) AS ratio_bps,
         v.cap, COALESCE(v.reference,'') AS reference, COALESCE(v.account_ids,'[]') AS account_ids,
+        COALESCE(c.pooled_clients,'[]') AS pooled_clients, COALESCE(c.metric,'') AS metric,
         (SELECT MIN(n.start_date) FROM ad_policy_terms t JOIN ad_policies n USING(policy_id)
          WHERE t.previous_id=p.policy_id) AS next_start
-        FROM ad_policies p LEFT JOIN ad_policy_terms v USING(policy_id)"""
+        FROM ad_policies p LEFT JOIN ad_policy_terms v USING(policy_id) LEFT JOIN ad_policy_criteria c USING(policy_id)"""
     records = []
     for r in db.execute(query + (" WHERE p.client=?" if client else "") + " ORDER BY p.client,p.name,p.start_date",
                         (client,) if client else ()):
         item = dict(r)
         item["effective_end"] = min(item["end_date"], (asday(item["next_start"])-DAY).isoformat()) if item["next_start"] else item["end_date"]
         item["account_ids"] = json.loads(item["account_ids"])
+        item["pooled_clients"] = json.loads(item["pooled_clients"])
         item["tiers"] = json.loads(item["tiers"])
         records.append(item)
     return records
@@ -388,11 +411,31 @@ def add_policy(db, data):
     reference=reference.strip()
     cap = None if data.get("cap") is None else cents(data["cap"],"单周期封顶")
     ratio = cents(data.get("ratio_bps",10000),"基数计入比例（万分比）",upper=10000)
+    pool = data.get("pooled_clients", [])
+    if not isinstance(pool, list) or len(pool) > 500 or any(not isinstance(c, str) or not c.strip() for c in pool):
+        raise ValueError("请提供最多 500 个合并客户名称")
+    pool = sorted({c.strip() for c in pool})
+    if pool:
+        if layer != "agency" or client not in pool or len(pool) < 2:
+            raise ValueError("合并达档仅适用平台返我方，须包括归属客户及至少一名其他客户")
+        available_clients = {r[0] for r in db.execute(
+            "SELECT DISTINCT client FROM ad_accounts WHERE (?='*' OR product=?) AND start_date<=?",
+            (product, product, end.isoformat()))}
+        if not set(pool) <= available_clients:
+            raise ValueError("合并客户缺少有效的适用账户")
+    metric = data.get("metric", "")
+    if not isinstance(metric, str) or len(metric.strip()) > 80:
+        raise ValueError("考核指标名称最多 80 字")
+    metric = metric.strip()
+    if metric and mode != "flat":
+        raise ValueError("非金额指标只能按达档费率全额计提")
     ids = data.get("account_ids",[])
     if not isinstance(ids,list) or len(ids)>1000 or any(not isinstance(a,str) or not a.strip() for a in ids):
         raise ValueError("账户范围格式无效")
     ids = sorted({a.strip() for a in ids})
     if ids:
+        if pool:
+            raise ValueError("合并达档按所选客户的适用产品归集，不可另限账户")
         available = {r[0] for r in db.execute("""SELECT account_id FROM ad_accounts
                         WHERE client=? AND (?='*' OR product=?)""",(client,product,product))}
         if not set(ids) <= available:
@@ -400,12 +443,12 @@ def add_policy(db, data):
     prior = data.get("previous_id") or None
     if prior is not None:
         prior = required({"p":prior},"p","前一版本编号")
-    policies = policy_registry(db, client)
-    by_id = {p["policy_id"]:p for p in policies}
+    policies = policy_registry(db)
+    by_id = {p["policy_id"]:p for p in policies if p["client"] == client}
     details = {"policy_id":pid,"client":client,"name":name,"product":product,"start_date":start.isoformat(),
                "end_date":end.isoformat(),"mode":mode,"tiers":cleaned,"layer":layer,"cycle":cycle,
                "combination":combination,"component":component,"basis":basis,"cap":cap,"reference":reference,
-               "ratio_bps":ratio,"account_ids":ids,"previous_id":prior}
+               "ratio_bps":ratio,"account_ids":ids,"previous_id":prior,"pooled_clients":pool,"metric":metric}
     old = by_id.get(pid)
     if old:
         if all(old[k]==value for k,value in details.items()):
@@ -425,6 +468,8 @@ def add_policy(db, data):
                 raise ValueError("旧版已有实结或当期仍在计提，请从未结算的新周期起日切换")
         family, version = prev["family_id"], prev["version_no"] + 1
     for p in policies:
+        if set(pool or [client]).isdisjoint(p["pooled_clients"] or [p["client"]]):
+            continue
         if p["policy_id"] == prior or p["layer"] != layer or p["effective_end"] < start.isoformat() or p["start_date"] > end.isoformat():
             continue
         if p["product"] != "*" and product != "*" and p["product"] != product:
@@ -436,6 +481,7 @@ def add_policy(db, data):
         if component != p["component"]:
             continue
         comparable = (combination == p["combination"] == "highest" and product == p["product"]
+                      and pool == p["pooled_clients"] and client == p["client"]
                       and ids == p["account_ids"] and cycle == p["cycle"] and start.isoformat() == p["start_date"]
                       and end.isoformat() == p["effective_end"])
         if not comparable:
@@ -446,13 +492,16 @@ def add_policy(db, data):
     db.execute("""INSERT INTO ad_policy_terms(policy_id,family_id,version_no,previous_id,layer,cycle,combination,
                component,basis,ratio_bps,cap,reference,account_ids) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (pid,family,version,prior,layer,cycle,combination,component,basis,ratio,cap,reference,json.dumps(ids,ensure_ascii=False)))
+    if metric or pool:
+        db.execute("INSERT INTO ad_policy_criteria(policy_id,pooled_clients,metric) VALUES(?,?,?)",
+                   (pid, json.dumps(pool, ensure_ascii=False), metric))
     return {"ok":True,"duplicate":False,"version_no":version}
 
 
-def rebate_value(base, mode, tiers):
+def rebate_value(base, mode, tiers, attainment=None):
     units = 0
     for i, tier in enumerate(tiers):
-        if base < tier["min"]:
+        if (base if attainment is None else attainment) < tier["min"]:
             break
         if mode == "flat":
             units = base * tier["bps"]
@@ -478,8 +527,10 @@ def rebates(db, cutoff):
                                (r["policy_id"],key)).fetchone()
         if r["cycle"] == "contract" and confirmed and (cutoff - period_end).days > 60:
             continue
-        accounts = list(db.execute("""SELECT account_id,start_date FROM ad_accounts WHERE client=?
-                    AND (?='*' OR product=?) AND start_date<=?""",(r["client"],r["product"],r["product"],upper.isoformat())))
+        clients = r["pooled_clients"] or [r["client"]]
+        params = ",".join("?" for _ in clients)
+        accounts = list(db.execute(f"""SELECT account_id,start_date FROM ad_accounts WHERE client IN ({params})
+                    AND (?='*' OR product=?) AND start_date<=?""",(*clients,r["product"],r["product"],upper.isoformat())))
         if r["account_ids"]:
             scope = set(r["account_ids"])
             accounts = [a for a in accounts if a[0] in scope]
@@ -496,16 +547,24 @@ def rebates(db, cutoff):
             count += observed
             raw += amount
         base = (raw*r["ratio_bps"]+5000)//10000
-        known = rebate_value(base,r["mode"],r["tiers"])
+        metric_value = None
+        if r["metric"]:
+            snapshot = db.execute("SELECT value,reference FROM ad_metric_snapshots WHERE policy_id=? AND date=?",
+                                  (r["policy_id"],upper.isoformat())).fetchone()
+            metric_value = snapshot["value"] if snapshot else None
+            r.update(metric_value=metric_value,metric_date=upper.isoformat(),
+                     metric_reference=snapshot["reference"] if snapshot else None)
+        missing_metric = bool(r["metric"]) and metric_value is None
+        known = 0 if missing_metric else rebate_value(base,r["mode"],r["tiers"],metric_value)
         lower_bound = known
-        if expected != count and r["mode"] == "flat":
+        if expected != count and r["mode"] == "flat" and not r["metric"]:
             # A later flat tier may lower the rate on the entire base.
             for tier in r["tiers"]:
                 if tier["min"] > base:
                     lower_bound = min(lower_bound,(tier["min"]*tier["bps"]+5000)//10000)
         if r["cap"] is not None:
             lower_bound = min(lower_bound,r["cap"])
-        candidate = known if accounts and expected == count else None
+        candidate = known if accounts and expected == count and not missing_metric else None
         capped = min(candidate,r["cap"]) if candidate is not None and r["cap"] is not None else candidate
         r.update(raw_base=raw,base=base,missing=expected-count,accounts=len(accounts),
                  gross=candidate,candidate=capped,estimated=capped,lower_bound_estimated=lower_bound,actual=confirmed[0] if confirmed else None,
@@ -550,6 +609,21 @@ def confirm_rebate(db, data):
     if ((p["cycle"]=="contract" and not start <= day <= end) or p["start_date"]>end.isoformat()
             or p["effective_end"]<start.isoformat() or data.get("period",key)!=key):
         raise ValueError("该结算期间与此版本的有效期不一致")
+    if "metric_value" in data:
+        if not p["metric"] or "amount" in data or not data.get("date") or not p["start_date"] <= day.isoformat() <= p["effective_end"]:
+            raise ValueError("请单独填报指标及政策生效期间的截止日")
+        value = data["metric_value"]
+        if type(value) is not int or not 0 <= value <= MAX_CENTS:
+            raise ValueError("累计指标须为非负整数且不超过 10 的 13 次方")
+        reference = required(data,"metric_reference","指标出处")
+        inserted = db.execute("""INSERT INTO ad_metric_snapshots(policy_id,date,value,reference) VALUES(?,?,?,?)
+            ON CONFLICT(policy_id,date) DO NOTHING""",(pid,day.isoformat(),value,reference))
+        if not inserted.rowcount:
+            old = db.execute("SELECT value,reference FROM ad_metric_snapshots WHERE policy_id=? AND date=?",
+                             (pid,day.isoformat())).fetchone()
+            if tuple(old) != (value,reference):
+                raise ValueError("同日指标与已有记录冲突，请核对来源")
+        return {"ok":True,"period":key,"duplicate":not inserted.rowcount}
     amount = cents(data.get("amount"),"实结返点")
     db.execute("""INSERT INTO ad_confirmations VALUES (?,?,?) ON CONFLICT(policy_id,month)
                 DO UPDATE SET amount=excluded.amount""",(pid,key,amount))
@@ -626,7 +700,7 @@ def api(db,method,path,data,query):
             if path=="/overview":
                 return {**result["totals"],"trend":result["trend"],
                         "alerts":[{"client":c["client"],"message":c["status"],"level":"warn"}
-                                  for c in result["clients"] if c["status"] not in ("正常","暂无消耗")]}
+                                  for c in result["clients"] if c["status"] not in ("正常","暂无消耗","消耗日未开户")]}
             return result
         if path=="/policy-list":return {"rows":policy_registry(db)}
         if path=="/allocation-history":

@@ -292,7 +292,12 @@ def upload(db, data, sku, start_write=None):
         raise ValueError('演示文稿上限为 16 MiB，独立图片上限为 4 MiB')
     images = []
     if title.lower().endswith('.ppt'):
-        kind, mime, content = 'ppt', 'application/vnd.ms-powerpoint', product_ppt.slides_text(raw)
+        kind, mime = 'ppt', 'application/vnd.ms-powerpoint'
+        assets = []
+        content = product_ppt.slides_text(raw, validate_image=image_type, images=assets)
+        for number, (image_mime, media) in enumerate(assets,1):
+            suffix = '.png' if image_mime == 'image/png' else '.jpg'
+            images.append((title[:72] + ' · 图片' + str(number) + suffix,image_mime,media))
     elif title.lower().endswith('.pptx'):
         mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
         kind, content = 'pptx', slides_text(raw)
@@ -320,7 +325,7 @@ def upload(db, data, sku, start_write=None):
     result = add_source(db,sku,kind,title,content,mime=mime,blob=raw)
     for label, image_mime, image in images:
         add_source(db,sku,'image',label,mime=image_mime,blob=image)
-    if kind == 'pptx':
+    if kind in ('ppt','pptx'):
         result['imported_images'] = len(images)
     return result
 

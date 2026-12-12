@@ -24,6 +24,9 @@ from wsgiref.simple_server import make_server
 
 import notifications
 import access
+import portal
+import party_registry
+import finance_control
 import workbench_mcp
 import integration_api
 import ads
@@ -139,6 +142,9 @@ def initialize():
         initialize_audit(db)
         for module in MODULES.values():
             module.init(db)
+        portal.init(db)
+        party_registry.init(db)
+        finance_control.init(db)
         with db:
             if not current:
                 db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'admin')",
@@ -188,7 +194,7 @@ def session(db, environ):
     sid = cookie_value(environ)
     if not sid:
         return None
-    return db.execute("""SELECT u.id,u.name,CASE WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
+    return db.execute("""SELECT u.id,u.name,CASE WHEN EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id) THEN 'customer' WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
         JOIN erp_users u ON u.id=s.user_id LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)""",
                       (fingerprint(sid), int(time.time()))).fetchone()
 
@@ -303,7 +309,10 @@ def login(db, environ, data):
     db.execute("INSERT INTO erp_sessions VALUES(?,?,?,?)",
                (fingerprint(sid), user["id"], csrf, now + SESSION_SECONDS))
     job=db.execute("SELECT job FROM erp_job_roles WHERE user_id=?",(user["id"],)).fetchone()
-    return session_info({**dict(user),"role":job[0] if job and user["role"]=="editor" else user["role"], "csrf": csrf}), [session_cookie(sid, SESSION_SECONDS)]
+    role = job[0] if job and user["role"]=="editor" else user["role"]
+    if db.execute("SELECT 1 FROM portal_users WHERE user_id=?", (user["id"],)).fetchone():
+        role = "customer"
+    return session_info({**dict(user),"role":role, "csrf": csrf}), [session_cookie(sid, SESSION_SECONDS)]
 
 
 def json_bytes(value):
@@ -314,6 +323,8 @@ def route(environ):
     path, method = environ.get("PATH_INFO", "/"), environ.get("REQUEST_METHOD", "GET").upper()
     if method not in ("GET", "HEAD", "POST"):
         raise ResponseError(405, "请求方法不支持")
+    if path in ("/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-protected-resource"):
+        return workbench_mcp.metadata(environ)
     if path == "/mcp":
         return workbench_mcp.endpoint(environ)
     if path == "/healthz" and method in ("GET","HEAD"):
@@ -402,6 +413,22 @@ def route(environ):
             if path == "/api/logout" and method == "POST":
                 db.execute("DELETE FROM erp_sessions WHERE token_hash=?", (fingerprint(cookie_value(environ)),))
                 value, headers = {"ok": True}, [session_cookie("",0)]
+            elif who["role"]=="customer":
+                if method!="GET" or path!="/api/portal":
+                    raise ResponseError(403,"客户账号仅可访问本人的门户")
+                value=portal.read(db,who["id"],query)
+            elif path=="/api/portal":
+                raise ResponseError(403,"请使用客户账号")
+            elif path=="/api/parties" and method=="GET":
+                value=party_registry.list_parties(db,query)
+            elif path=="/api/finance-control":
+                if who["role"] not in ("admin","finance"):
+                    raise ResponseError(403,"仅财务或管理员可访问")
+                value=finance_control.api(db,method,data if method=="POST" else query,who,MODULES)
+            elif method=="POST" and finance_control.requires_review(db,path,data):
+                value=finance_control.submit(db,path,data,who)
+            elif method=="POST" and path=="/api/jobs/import" and data.get("review_only") is True:
+                raise ResponseError(409,"请先启用双人审批")
             elif path=="/api/audit" and method=="GET":
                 if who["role"]!="admin":
                     raise ResponseError(403,"仅管理员可查询审计")
@@ -420,6 +447,10 @@ def route(environ):
                 if operation=="create":
                     db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'viewer')",
                         (username,new_hash))
+                    if data.get("kind")=="customer":
+                        portal.bind(db,username,data.get("client"),who["id"])
+                    elif data.get("kind") not in (None,"internal","staff"):
+                        raise ValueError("请选择账号类型")
                 elif operation=="reset":
                     target=db.execute("SELECT id FROM erp_users WHERE name=? AND role!='admin'",(username,)).fetchone()
                     if not target:
@@ -459,8 +490,12 @@ def route(environ):
                     raise ResponseError(403,"仅管理员可分配岗位")
                 if method=="POST":
                     integration_api.assign_role(db,data,who["id"])
-                value={"rows":[dict(r) for r in db.execute("""SELECT name,COALESCE(j.job,u.role) AS role,u.id NOT IN (SELECT user_id FROM erp_disabled_users) AS enabled FROM erp_users u
+                value={"rows":[dict(r) for r in db.execute("""SELECT name,
+                    CASE WHEN pc.id IS NOT NULL THEN 'customer' ELSE COALESCE(j.job,u.role) END AS role,
+                    pc.client,u.id NOT IN (SELECT user_id FROM erp_disabled_users) AS enabled FROM erp_users u
+                    LEFT JOIN portal_users pu ON pu.user_id=u.id LEFT JOIN portal_clients pc ON pc.id=pu.client_id
                     LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY name""")]}
+                value["clients"]=portal.clients(db)
             elif path=="/api/integrations" and method=="GET":
                 value=integration_api.status(db)
             elif path == "/api/dashboard" and method == "GET":
@@ -501,6 +536,7 @@ def route(environ):
 def application(environ, start_response):
     try:
         status, body, media, extras = route(environ)
+        jobs.wake_after_commit(environ, status)
     except Exception as e:
         if isinstance(e, ResponseError):
             status, msg = e.status, e.message
@@ -510,6 +546,8 @@ def application(environ, start_response):
             status, msg = 400, str(e) or "提交的内容无效"
         elif isinstance(e, LookupError):
             status, msg = 404, "未找到指定记录或字段"
+        elif isinstance(e, sqlite3.IntegrityError) and str(e) in ("会计期间已关闭","须经双人审批","客户账号不可授予内部岗位"):
+            status, msg = 409, str(e)
         elif isinstance(e, sqlite3.IntegrityError):
             status, msg = 409, "记录冲突，请检查是否重复或关联数据不存在"
         elif isinstance(e, sqlite3.OperationalError) and "locked" in str(e):

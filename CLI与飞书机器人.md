@@ -53,3 +53,15 @@ python3 erp_cli.py sheet-import --spreadsheet-token "$SHEET_TOKEN" --sheet-id "$
 默认预览。先核对业务类型、数据行数和批次摘要，确认后用同一命令追加 `--apply --expect-digest "$PREVIEW_DIGEST"`。提交时需在操作员环境设置 ERP_URL 与受限 ERP_IMPORT_TOKEN。先登记 accounts，再登记 spend 与 wallets。在网站「消耗与余额」选择相应日期，核对当日、月累计、钱包余额与快照日期。完全相同的批次重投会返回重复回执。
 
 此流程用于指定范围的单次导入。来源若是飞书多维表格（Bitable），要另行核实表类型、字段和授权，再接入记录接口。签名群日报和员工私聊查询各自独立运行。
+
+## 业务汇总与授权
+
+| CLI 子命令 | 飞书私聊 | 口径 |
+|---|---|---|
+| `pending --offset 0` | 待认领 | 待认领订单行，CLI 使用 next_offset 翻页 |
+| `alerts` | 余额预警 | 昨日消耗、今日余额，包含缺失信息、快照日期和共享钱包待分配等提醒 |
+| `overview` | 经营汇总 | 累计净销售、应收应付余额、缺少零售价的行数 |
+
+例如运行 `python3 erp_cli.py --demo alerts`。CLI 金额单位为分，机器人显示元。机器人最多列出 8 行。
+
+上述三条飞书指令默认关闭。将有权查看跨客户经营数据的员工 open_id 同时加入 ERP_FEISHU_ALLOWED_OPEN_IDS 和 ERP_FEISHU_REPORT_OPEN_IDS，均用逗号分隔。普通白名单用户保留原有订单、库存、商品精确查询。

@@ -69,7 +69,7 @@ class Compound:
             length = int.from_bytes(entry[64:66], 'little')
             require(2 <= length <= 64 and length % 2 == 0)
             name = entry[:length-2].decode('utf-16le')
-            if entry[66] == 2 and name in ('PowerPoint Document','Current User'):
+            if entry[66] == 2 and name in ('PowerPoint Document','Current User','Pictures'):
                 require(name not in self.names)
                 self.names[name] = entry
             pending.extend((word(entry,68),word(entry,72)))
@@ -110,7 +110,62 @@ class Compound:
         return result[:size]
 
 
-def slides_text(data):
+def picture_assets(compound, doc, groups, wanted, records, validate):
+    """Only follow live slide picture properties through the current OfficeArt store."""
+    if not wanted or len(groups) != 1 or "Pictures" not in compound.names:
+        return []
+    stores = []
+    for _,kind,a,b in records(*groups[0]):
+        if kind == 0xf000:  # OfficeArtDggContainer
+            for tag,child,i,j in records(a,b):
+                if child == 0xf001:
+                    stores.append((tag >> 4,i,j))
+    if len(stores)!=1:
+        return []
+    count, start, end = stores[0]
+    entries = list(records(start,end))
+    if count != len(entries) or count > 4095:
+        return []
+    pictures = compound.read("Pictures")
+    formats = {5:(0xf01d,0x46a,"image/jpeg"),6:(0xf01e,0x6e0,"image/png")}
+    result = []
+    visited = set()
+    budget = 16 * 1024 * 1024
+    for idx,(_,kind,a,b) in enumerate(entries,1):
+        if idx not in wanted or kind != 0xf007 or b-a < 36 or not word(doc,a+24):
+            continue
+        if doc[a] not in formats:
+            continue
+        expected, instance, mime = formats[doc[a]]
+        offset = word(doc,a+28)
+        if offset in visited or offset+8 > len(pictures):
+            continue
+        visited.add(offset)
+        tag, blip, length = struct.unpack_from('<HHI',pictures,offset)
+        if blip != expected or tag not in (instance<<4,(instance+1)<<4):
+            continue
+        # One or two 16-byte UIDs, followed by the raster tag.
+        skip = 17 if tag == instance<<4 else 33
+        size = length-skip
+        if not 0 < size <= min(2*1024*1024,budget) or offset+8+length > len(pictures):
+            continue
+        if word(doc,a+20)!=length+8 or doc[a+2:a+18]!=pictures[offset+8:offset+24]:
+            continue
+        budget -= size
+        blob = pictures[offset+8+skip:offset+8+length]
+        try:
+            if validate(blob) != mime:
+                continue
+        except ValueError:
+            continue
+        if (mime,blob) not in result:
+            result.append((mime,blob))
+        if len(result)==8:
+            break
+    return result
+
+
+def slides_text(data, *, validate_image=None, images=None):
     compound = Compound(data)
     doc = compound.read('PowerPoint Document')
     user = compound.read('Current User')
@@ -171,16 +226,31 @@ def slides_text(data):
         encoding = 'utf-16le' if kind == 4000 else 'latin-1'
         return doc[a:min(b,a+2*MAX_TEXT)].decode(encoding,errors='replace').replace('\r','\n').replace('\x0b','\n').strip()
 
+    groups = []
+    wanted = set()
+    props_left = 100000
+
     def shape_text(start,end,depth=0):
+        nonlocal props_left
         require(depth <= 40)
         for tag,kind,a,b in records(start,end):
             if kind in (4000,4008):
                 yield decode_atom(kind,a,b)
+            elif kind == 0xf00b and validate_image:  # OfficeArtFOPT
+                n = tag >> 4
+                if n <= props_left and 6*n <= b-a:
+                    props_left -= n
+                    for at in range(a,a+6*n,6):
+                        prop, index = struct.unpack_from('<HI',doc,at)
+                        if prop in (0x4104,0x4186) and 1 <= index <= 4095:
+                            wanted.add(index)
             elif tag & 15 == 15 or kind == 0xf00d:
                 yield from shape_text(a,b,depth+1)
 
     slides=[]
     for tag,kind,a,b in records(start,end):
+        if kind == 1035:
+            groups.append((a,b))
         if kind == 4080 and tag >> 4 == 0:
             for _,kind,i,j in records(a,b):
                 if kind == 1011:
@@ -208,4 +278,10 @@ def slides_text(data):
                         return '\n'.join(out)[:MAX_TEXT]
         if seen_text:
             out.append('')
+    if validate_image and images is not None:
+        try:
+            images.extend(picture_assets(compound,doc,groups,wanted,records,validate_image))
+        except ValueError:
+            # A damaged optional drawing stream must not prevent text recovery.
+            pass
     return '\n'.join(out).strip()[:MAX_TEXT]

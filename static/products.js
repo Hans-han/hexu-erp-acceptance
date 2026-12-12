@@ -21,6 +21,33 @@ function getEncoded(file) {
     reader.readAsDataURL(file);
   });
 }
+// Only explicitly pasted text and image files are read. No remote resource is fetched.
+export async function localPreview({url,title,content},files,encode=getEncoded) {
+  const source=new URL(url);
+  if(source.protocol!=='https:' || source.username || source.password || source.port)
+    throw new Error('请填写不含账号和密码的 HTTPS 来源网址');
+  if(!title.trim() || (!content.trim() && !files.length))throw new Error('请填写标题，并粘贴文字或选择商品图');
+  if(files.length>2)throw new Error('最多选择两张商品图');
+  for(const file of files){
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type) || !file.size || file.size>1024*1024)
+      throw new Error('仅支持每张不超过 1 MiB 的 PNG、JPEG、WebP 图片');
+  }
+  // Login redirects and signed URLs frequently carry credentials outside the origin.
+  const origin=source.origin+'/';
+  const images=await Promise.all(files.map(async (file,i)=>({
+    title:title.slice(0,110)+' 配图 '+(i+1),url:origin,mime:file.type,base64:await encode(file)
+  })));
+  return {url:origin,requested_url:origin,title,content,images,
+    image_note:'仅保留来源站点域名。请确认正文与图片中没有个人信息或凭证，再保存。'};
+}
+
+export function shareApproved(draft,file,device=navigator) {
+  if(!draft?.approved_at)throw new Error('仅可分享已定稿版本');
+  if(!device.share || !device.canShare?.({files:[file]}))
+    throw new Error('当前设备不支持原生文件分享，请下载版本 PNG');
+  return device.share({files:[file],title:draft.snapshot.title});
+}
+
 async function getBlob(ui, id) {
   const file = await ui.api(endpoint + '/asset?id=' + encodeURIComponent(id));
   const chars = atob(file.base64);
@@ -117,6 +144,7 @@ export async function renderProducts(page,ui) {
   const frame=document.createElement('div');
   frame.className='prod-module stack';root.replaceChildren(frame);
   let products=[], selected='', detail=null, groupRows=[], section='sources', mode='', viewDraft=null, search='', run=0;
+  let pasted=[], shareReady=null;
   let offset=0, nextOffset=null;
   let groupError=false, pending=false, draftRendered=false, webPreview=null, sourceAddress='';
   const canWrite=['admin','editor','operations'].includes(ui.role);
@@ -184,6 +212,14 @@ export async function renderProducts(page,ui) {
         (webPreview.image_note?'<small class="muted">'+e(webPreview.image_note)+'</small>':'')+
         '<div class="actions"><button class="btn primary">确认存入商品资料</button><button type="button" class="btn secondary" data-mode="link">换一个网址</button></div></form>';
     }
+    if(mode==='capture')return '<form class="prod-entry prod-form" data-form="capture">'+
+      '<p>请在原网站自行登录，复制有权使用的商品文字与图片。这里不会读取浏览器登录信息，来源仅保留域名。</p>'+
+      '<label>来源站点<input name="url" type="url" required maxlength="2048" placeholder="https://example.com" autocomplete="off"></label>'+
+      '<label>标题<input name="title" required maxlength="160"></label>'+
+      '<label>粘贴正文或截图<textarea name="content" rows="6" maxlength="24000"></textarea></label>'+
+      '<label>也可选择本机商品图（合计最多 2 张，每张 1 MiB）<input type="file" multiple name="pictures" accept="image/png,image/jpeg,image/webp"></label>'+
+      '<small data-pasted>尚未粘贴图片</small><div class="actions"><button type="button" class="btn" data-action="clear-pasted">清空粘贴图片</button>'+
+      '<button class="btn primary">本机预览，暂不上传</button></div></form>';
     if(mode==='link')return '<form class="prod-entry prod-form" data-form="web-read"><label>公开商品或品牌网址<input name="url" type="url" required maxlength="2048" placeholder="https://" value="'+e(sourceAddress)+'"></label>'+
       '<label class="prod-checkbox"><input type="checkbox" name="include_images" checked>同时提取公开商品图</label>'+
       '<div class="actions"><button class="btn primary">读取网页并预览</button><button class="btn secondary" type="button" data-mode="manual">手工摘录</button></div></form>';
@@ -194,6 +230,7 @@ export async function renderProducts(page,ui) {
     return '';
   }
   function paint(){
+    pasted=[];shareReady=null;
     draftRendered=false;
     const p=detail?.product;
     const history=detail?.changes?.length ? '<details class="prod-entry"><summary>最近修改记录（'+detail.changes.length+'）</summary>'+
@@ -211,9 +248,9 @@ export async function renderProducts(page,ui) {
       (canWrite?'<button class="btn secondary" type="button" data-mode="edit">编辑档案</button>':'')+'</div>'+
       (mode==='edit'?formHtml():'')+history+
       '<div class="prod-tabs"><button class="'+(section==='sources'?'is-active':'')+'" type="button" data-tab="sources">资料与笔记</button><button class="'+(section==='poster'?'is-active':'')+'" type="button" data-tab="poster">海报工作区</button></div>'+
-      (section==='sources'?(canWrite?'<div class="prod-tools actions"><button class="btn secondary" type="button" data-mode="note">写笔记</button><button class="btn secondary" type="button" data-mode="link">添加网页资料</button><button class="btn secondary" type="button" data-mode="file">上传品牌资料</button></div>':'')+
+      (section==='sources'?(canWrite?'<div class="prod-tools actions"><button class="btn secondary" type="button" data-mode="note">写笔记</button><button class="btn secondary" type="button" data-mode="link">添加网页资料</button><button class="btn secondary" type="button" data-mode="capture">粘贴登录后网页资料</button><button class="btn secondary" type="button" data-mode="file">上传品牌资料</button></div>':'')+
         (mode==='new'||mode==='edit'?'':formHtml())+'<div class="prod-sources">'+sourceCards(detail.sources)+'</div>':
-        editor()+(detail.drafts.length?'<h3>已保存的海报</h3><div class="prod-versions">'+detail.drafts.map(d=>'<article><div><strong>'+e(d.snapshot.title)+'</strong><small>V'+d.version+' · '+e(trimmedDate(d.created))+(d.approved_at?' · 已定稿':' · 草稿')+'</small></div>'+(canWrite && !d.approved_at?'<button class="btn secondary" type="button" data-approve="'+d.id+'">确认定稿</button>':'')+'<button class="btn secondary" type="button" data-restore="'+d.id+'">继续编辑</button><button class="btn secondary" type="button" data-saved="'+d.id+'">下载版本 PNG</button></article>').join('')+'</div>':'')):
+        editor()+(detail.drafts.length?'<h3>已保存的海报</h3><div class="prod-versions">'+detail.drafts.map(d=>'<article><div><strong>'+e(d.snapshot.title)+'</strong><small>V'+d.version+' · '+e(trimmedDate(d.created))+(d.approved_at?' · 已定稿':' · 草稿')+'</small></div>'+(canWrite && !d.approved_at?'<button class="btn secondary" type="button" data-approve="'+d.id+'">确认定稿</button>':'')+'<button class="btn secondary" type="button" data-restore="'+d.id+'">继续编辑</button><button class="btn secondary" type="button" data-saved="'+d.id+'">下载版本 PNG</button>'+(canWrite && d.approved_at?'<button type="button" class="btn secondary" data-share="'+d.id+'">准备分享定稿</button>':'')+'</article>').join('')+'</div>':'')):
       '<p class="empty">选择或新建一个商品以管理资料。</p>')+'</section></div>';
     if(section==='poster' && p) { editorInfo(); renderPreview().catch(err=>status(err.message)); }
   }
@@ -249,6 +286,15 @@ export async function renderProducts(page,ui) {
       saveBlob(blob,name.replace(/[\\/:*?"<>|]/g,'_')+'.png');resolve();
     },'image/png'));
   }
+  frame.addEventListener('paste',ev=>{
+    if(!ev.target.matches('[data-form="capture"] textarea') || pending)return;
+    const files=Array.from(ev.clipboardData?.files||[]);
+    if(!files.length)return; // Standard textarea paste only accepts plain text.
+    ev.preventDefault();
+    if(pasted.length+files.length>2){status('最多粘贴两张图片');return;}
+    pasted.push(...files);
+    q('[data-pasted]').textContent='已粘贴 '+pasted.length+' 张图片，点击本机预览核对。';
+  });
   frame.addEventListener('input', ev=>{
     if(ev.target.closest('[data-form="poster"]')){
       drawing++;draftRendered=false; q('[data-action="png"]').disabled=true;
@@ -271,6 +317,34 @@ export async function renderProducts(page,ui) {
       else if(button.dataset.approve){await post('/approve',{sku:selected,draft_id:button.dataset.approve});await fresh();status('该版本已定稿');}
       else if(button.dataset.download){ const {blob,name}=await getBlob(ui,button.dataset.download);saveBlob(blob,name); }
       else if(button.dataset.restore){ viewDraft=byId(detail.drafts,button.dataset.restore);paint(); }
+      else if(button.dataset.action==='clear-pasted'){
+        pasted=[];q('[data-pasted]').textContent='尚未粘贴图片';
+      }
+      else if(button.dataset.share && canWrite){
+        const draft=byId(detail.drafts,button.dataset.share);
+        if(!draft?.approved_at)throw new Error('仅可分享已定稿版本');
+        if(shareReady?.id===draft.id){
+          // A second click preserves the user gesture even on slow image downloads.
+          try{await shareApproved(draft,shareReady.file);status('已交给系统分享面板');}
+          catch(err){if(err.name==='AbortError')status('已取消分享');else throw err;}
+          return;
+        }
+        if(!navigator.share || !navigator.canShare || !window.isSecureContext)
+          throw new Error('当前环境不支持原生分享，请使用 HTTPS 或下载版本 PNG');
+        pending=true;button.disabled=true;
+        try{
+          const canvas=document.createElement('canvas');
+          await draw(canvas,draft.snapshot,ui);
+          const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+          if(!blob)throw new Error('无法生成定稿 PNG');
+          if(!button.isConnected)return;
+          const file=new File([blob],'poster-V'+draft.version+'.png',{type:'image/png'});
+          if(!navigator.canShare({files:[file]}))throw new Error('设备不支持分享 PNG，请下载版本 PNG');
+          for(const other of frame.querySelectorAll('[data-share]'))other.textContent='准备分享定稿';
+          shareReady={id:draft.id,file};
+          button.textContent='选择分享目标 · V'+draft.version;
+        }finally{pending=false;button.disabled=false;}
+      }
       else if(button.dataset.saved){
         const draft=byId(detail.drafts,button.dataset.saved), canvas=document.createElement('canvas');
         await draw(canvas,draft.snapshot,ui);await downloadCanvas(canvas,selected+'-V'+draft.version);
@@ -298,6 +372,10 @@ export async function renderProducts(page,ui) {
     if(button)button.disabled=true;
     try{
       if(type==='search'){search=data.q.trim();offset=0;mode='';viewDraft=null;await fresh(false);return;}
+      if(type==='capture'){
+        webPreview=await localPreview(data,[...pasted,...form.elements.pictures.files]);
+        mode='web-save';paint();return;
+      }
       if(type==='web-read'){
         sourceAddress=data.url;status('正在读取公开网页…');
         webPreview=await post('/web-preview',{sku:selected,url:data.url,include_images:form.elements.include_images.checked});

@@ -15,6 +15,7 @@ import uuid
 
 EVENT = "im.message.receive_v1"
 HELP = "可用指令：订单 <订单号>、库存 <SKU>、商品 <SKU>、帮助。"
+REPORTS = {"待认领":"pending", "余额预警":"alerts", "经营汇总":"overview"}
 DAY = 86400
 MAX_ROWS = 8
 
@@ -46,7 +47,39 @@ def display(value):
     return " ".join(str(value).split())[:100]
 
 
-def answer(text, query):
+def amount(value):
+    if value is None:
+        return "待确认"
+    return f"{'-' if value < 0 else ''}{abs(value)//100:,}.{abs(value)%100:02d} 元"
+
+
+def report_text(cmd, report):
+    if cmd == "经营汇总":
+        return (f"分销累计 · {report['order_count']} 单 · 净销售 {amount(report['net_sales'])}\n"
+                f"应收余额 {amount(report['receivable'])} · 应付余额 {amount(report['payable'])}\n"
+                f"缺零售价 {report['missing_retail']} 行，销售额以已录入数据为准。")
+    rows = report["rows"]
+    if cmd == "待认领":
+        count = report.get("total", str(len(rows)) + ("+" if report.get("next_offset") is not None else ""))
+        lines = [f"待认领 {count} 行"]
+        for r in rows[:MAX_ROWS]:
+            lines.append(f"{display(r['order_no'])} · {display(r['sku'])} · {display(r['qty'])} 件")
+    else:
+        lines = [f"消耗截至 {report['date']} · 余额截至 {report['balance_date']} · 需关注 {len(rows)} 家"]
+        for r in rows[:MAX_ROWS]:
+            lines.append(f"{display(r['client'])} · {display(r['status'])} · {amount(r['balance'])}"
+                         f"（快照 {display(r['balance_date'])}） · 预计可投天数 {display(r['days_left'])}")
+    if len(rows) > MAX_ROWS or report.get("next_offset") is not None:
+        lines.append("更多记录请在 ERP 工作台查看。")
+    return "\n".join(lines)
+
+
+def answer(text, query, reports=False):
+    if reports and text.strip() in REPORTS:
+        cmd = text.strip()
+        return report_text(cmd, query(cmd, ""))
+    if reports and text.strip() == "帮助":
+        return HELP + "汇总指令：" + "、".join(REPORTS) + "。"
     pieces = text.strip().split(maxsplit=1)
     if len(pieces) != 2 or pieces[0] not in ("订单", "库存", "商品"):
         return HELP
@@ -100,7 +133,9 @@ def handle(event, users, db, query, reply, now=None):
     if not claimed.rowcount:
         return "duplicate"
     try:
-        text = answer(event["content"], query)
+        report_users = os.getenv("ERP_FEISHU_REPORT_OPEN_IDS", "")
+        reports = bool(report_users) and event["sender_id"] in allowlist(report_users)
+        text = answer(event["content"], query, reports)
     except Exception:
         logging.warning("ERP 查询失败；请检查只读账号和服务状态")
         text = "ERP 暂时无法查询。请稍后重发指令或联系管理员。"
@@ -134,11 +169,13 @@ def reply_lark(mid, text, key):
 
 
 def query_erp(cmd, key):
-    from erp_cli import Client
+    from erp_cli import Client, summary
     client = Client(os.environ["ERP_URL"])
     with client.session(os.environ["ERP_FEISHU_ERP_USER"], password=os.environ["ERP_FEISHU_ERP_PASSWORD"]) as identity:
         if identity["role"] != "viewer":
             raise ValueError("飞书机器人需要只读 ERP 账号")
+        if cmd in REPORTS:
+            return summary(client, REPORTS[cmd])
         if cmd == "订单":
             return client.request("/api/trade/orders", query={"order_no":key,"limit":MAX_ROWS+1})
         if cmd == "商品":

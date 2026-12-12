@@ -1,0 +1,24 @@
+services:
+  monitor:
+    image: hexu-erp:${ERP_IMAGE_TAG:-local}
+    command: ["python", "monitor.py", "--interval", "300"]
+    environment:
+      ERP_DB: /data/${ERP_DB_NAME:-erp.sqlite3}
+      ERP_URL: https://${ERP_DOMAIN:?Set ERP_DOMAIN in .env}
+      ERP_MONITOR_ENABLED: ${ERP_MONITOR_ENABLED:-0}
+      ERP_MONITOR_WEBHOOK: ${ERP_MONITOR_WEBHOOK:-}
+      ERP_MONITOR_SECRET: ${ERP_MONITOR_SECRET:-}
+    volumes:
+      - erp-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

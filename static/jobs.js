@@ -39,7 +39,12 @@ export async function renderJobs(page,ui) {
     <td>${r.state==="完成"?`<button type="button" class="btn secondary" data-download="${e(r.id)}">下载 Excel</button>`:r.state==="失败"?`<button type="button" class="btn secondary" data-retry="${e(r.id)}">重新生成</button>`:""}
     ${r.issue_day?`<button type="button" class="btn secondary" aria-expanded="false" data-versions="${e(r.id)}">版本记录</button>`:""}</td></tr>
     ${r.issue_day?`<tr hidden id="job-versions-${e(r.id)}"><td colspan="6"></td></tr>`:""}`);
-  const imports=data.imports.map(r=>`<tr><td>${e(types[r.kind])}</td><td>${e(r.source)}</td><td class="num">${e(r.count)}</td><td>${e(stamp(r.stamp))}</td></tr>`);
+  const summary=s=>s?`新增 ${s.inserted} · 更新 ${s.updated} · 重复 ${s.duplicate} · 过期跳过 ${s.stale}`:"历史批次";
+  const imports=data.imports.map(r=>`<tr><td>#${r.id} ${e(types[r.kind])}</td>
+    <td>${e(r.source)} ${e(r.actor||"")}${r.revision_id?`<div>修订 ${e(r.revision_id)} · ${e(r.reason)}</div>`:""}</td>
+    <td class="num">${e(r.count)}</td><td>${e(summary(r.summary))}
+    ${r.kind==="spend"&&r.summary?`<button type="button" class="btn secondary" data-diff="${r.id}">查看金额变动</button>`:""}</td>
+    <td>${e(stamp(r.stamp))}</td></tr>`);
   root.innerHTML=`<div class="stack">
   <section class="panel"><div class="panel-head"><h2>数据接入</h2><span class="badge">${data.feed_configured?"已配置文件接入":"手工导入"}</span></div>
     <p class="muted">可按模板导入分销和投放数据。配置接入目录后，调度进程会自动读取新增文件。</p></section>
@@ -49,6 +54,8 @@ export async function renderJobs(page,ui) {
       <label>CSV 文件<input type="file" name="file" accept=".csv,text/csv"></label>
       <p class="muted">UTF-8 编码；金额单位为分。使用模板前请替换示例行。售后和核销用原始订单行号匹配；同一流水的全部分摊行放在一个文件内。</p>
       <p class="muted" data-retail-help hidden>用订单来源行号匹配终端实付。已有历史退款时，在 refund_amounts 单元格内按售后来源单号填入 JSON，例如 {"REF-1":1200}。</p>
+      <label hidden data-correction>消耗修订原因（选填）<input name="reason" maxlength="200" placeholder="仅需重新应用历史文件时填写">
+      <span class="muted">填写后按独立批次修订已有消耗，保留修改前后的金额。常规导入请留空。</span></label>
       <div class="actions"><button type="button" class="btn secondary" data-template>下载模板</button><button class="btn primary" type="submit">导入数据</button></div><div role="status" aria-live="polite"></div>
     </form></section>
     <section class="panel"><div class="panel-head"><h2>生成报表</h2></div>
@@ -71,7 +78,7 @@ export async function renderJobs(page,ui) {
     <p class="muted">余额取出报日可用的最新快照。最近心跳 ${e(stamp(data.heartbeat)||"尚无记录")}。</p>
     <p>飞书日报推送 ${ui.role==="admin"?'<a href="#connections">核对送达与补发</a>':""} <span class="badge">${e(data.notifications.state)}</span></p>
     ${data.notifications.recent.length?table(["报表日期","版本","发送状态","尝试次数","更新时间"],data.notifications.recent.slice(0,5).map(r=>`<tr><td>${e(r.day)}</td><td>#${e(r.report_id)} · V${e(r.revision)}</td><td>${e(r.status)}</td><td>${e(r.attempts)}</td><td>${e(stamp(r.updated))}</td></tr>`),""):""}</section>
-  <section class="panel"><div class="panel-head"><h2>导入记录</h2></div>${table(["类型","来源","文件行数","导入时间"],imports,"尚无导入记录。")}</section>
+  <section class="panel"><div class="panel-head"><h2>导入记录</h2></div>${table(["类型","来源与操作人","文件行数","处理结果","导入时间"],imports,"尚无导入记录。")}<div data-changes></div></section>
   ${data.failures.length?`<section class="panel"><h2>自动接入异常</h2>${table(["类型","文件","说明"],data.failures.map(r=>`<tr><td>${e(types[r.kind])}</td><td>${e(r.filename)}</td><td>${e(r.reason)}</td></tr>`),"")}</section>`:""}</div>`;
   const imp=root.querySelector("#job-import");
   const exp=root.querySelector("#job-export");
@@ -84,7 +91,24 @@ export async function renderJobs(page,ui) {
   if(viewer){imp.querySelector('[type=submit]').disabled=true;exp.querySelector('[type=submit]').disabled=true;}
   if(operations || finance || viewer)for(const b of root.querySelectorAll('[data-retry]'))b.disabled=true;
   if(finance || viewer)for(const b of root.querySelectorAll('.job-schedule button'))b.disabled=true;
-  imp.elements.kind.onchange=()=>{imp.querySelector("[data-retail-help]").hidden=imp.elements.kind.value!=="retail";};
+  imp.elements.kind.onchange=()=>{
+    imp.querySelector("[data-retail-help]").hidden=imp.elements.kind.value!=="retail";
+    imp.querySelector("[data-correction]").hidden=imp.elements.kind.value!=="spend";
+  };
+  imp.elements.kind.onchange();
+  root.querySelectorAll("[data-diff]").forEach(btn=>{btn.onclick=async()=>{
+    try {
+      const {rows}=await ui.api("/api/jobs/import-changes?id="+btn.dataset.diff);
+      const box=root.querySelector("[data-changes]");
+      const money=n=>n===null?"—":(n/100).toFixed(2);
+      box.innerHTML=`<h3>批次 #${e(btn.dataset.diff)} 金额变动（元）</h3>`+
+        table(["行","账户","日期","原消耗","新消耗","原合格消耗","新合格消耗"],
+          rows.map(r=>`<tr><td>${r.line}</td><td>${e(r.account_id)}</td><td>${e(r.day)}</td><td>${money(r.old_spend)}</td><td>${money(r.spend)}</td><td>${money(r.old_eligible)}</td><td>${money(r.eligible)}</td></tr>`),"没有金额变动");
+      box.scrollIntoView({block:"start"});
+    } catch(err) {ui.toast(err.message);}
+  };});
+  let revisionId;
+  imp.addEventListener("change",()=>{revisionId=null;});
   async function getReport(id) {
     const item=await ui.api("/api/jobs/reports/"+id+"/download");
     const binary=atob(item.content);
@@ -109,8 +133,15 @@ export async function renderJobs(page,ui) {
     const button=imp.querySelector("[type=submit]");
     button.disabled=true;
     try {
-      const result=await post(ui,"/import",{kind:imp.elements.kind.value,text:await file.text(),filename:file.name});
-      ui.toast(result.duplicate?"此文件已导入，无重复记账":`已导入 ${result.count} 行`);
+      const body={kind:imp.elements.kind.value,text:await file.text(),filename:file.name};
+      const reason=imp.elements.reason.value.trim();
+      if(body.kind==="spend" && reason) {
+        if(!confirm("确认按此文件修订历史消耗？此操作将覆盖对应账户和日期的现有金额。"))return;
+        revisionId ||= globalThis.crypto?.randomUUID?.()||("rev-"+Date.now()+"-"+Math.random().toString(36).slice(2));
+        Object.assign(body,{revision_id:revisionId,revision_reason:reason});
+      }
+      const result=await post(ui,"/import",body);
+      ui.toast(result.duplicate?"此批次已处理，无重复记账":summary(result.summary));
       await ui.refresh();
     } catch (err) {formInfo(imp,err.message,true);} finally {button.disabled=false;}
   };
