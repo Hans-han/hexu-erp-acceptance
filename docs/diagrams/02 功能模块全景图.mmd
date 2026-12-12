@@ -1,0 +1,31 @@
+flowchart TB
+    ERP["合旭 ERP"]
+
+    ERP --> A["工作台"]
+    ERP --> B["分销业务"]
+    ERP --> C["广告业务"]
+    ERP --> D["运营工具"]
+
+    A --> A1["01 经营总览"]
+
+    B --> B1["02 开团管理"]
+    B --> B2["03 订单明细"]
+    B --> B3["04 库存管理"]
+    B --> B4["05 应收应付"]
+    B --> B5["06 品牌原单对账"]
+    B --> B6["07 认领与配额"]
+
+    C --> C1["08 消耗与余额"]
+    C --> C2["09 返点核算"]
+    C --> C3["10 垫款回款"]
+    C --> C4["11 客户预存"]
+
+    D --> D1["12 商品资料"]
+    D --> D2["13 数据与任务"]
+    D --> D3["14 接口与岗位"]
+
+    style ERP fill:#172554,color:#fff
+    style A fill:#0369a1,color:#fff
+    style B fill:#047857,color:#fff
+    style C fill:#7c3aed,color:#fff
+    style D fill:#b45309,color:#fff

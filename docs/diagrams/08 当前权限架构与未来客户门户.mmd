@@ -1,0 +1,31 @@
+flowchart TB
+    A["ERP 身份认证"]
+
+    A --> B["内部员工"]
+    A --> C["外部客户"]
+    A --> D["系统服务账号"]
+
+    B --> E["管理员 admin"]
+    B --> F["综合编辑 editor"]
+    B --> G["运营 operations"]
+    B --> H["财务 finance"]
+    B --> I["只读 viewer"]
+
+    E --> J["账号管理、审计、全部业务"]
+    F --> K["综合业务操作"]
+    G --> L["订单、库存、商品、广告录入"]
+    H --> M["核销、返点、预存、退款"]
+    I --> N["内部数据查询"]
+
+    C -.-> O["客户身份绑定"]
+    O -.-> P["仅访问所属客户数据"]
+    P -.-> Q["客户账单与余额"]
+
+    D --> R["MCP、CLI、机器人"]
+    R --> S["按授权调用接口"]
+
+    style E fill:#be123c,color:#fff
+    style C fill:#d97706,color:#fff
+    style O fill:#d97706,color:#fff
+    style P fill:#d97706,color:#fff
+    style Q fill:#d97706,color:#fff

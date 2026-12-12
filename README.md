@@ -8,6 +8,42 @@
 
 本版新增订单认领、配额、误出库撤销、分团账期报表、预存款及岗位权限。[业务接口与联调手册](接口与联调.md) 包含机器接口调用示例、平台配置和验收边界。
 
+## 业务模块总流程图
+
+绿色为分销，紫色为广告与预存，蓝色为接入、权限和报表。箭头表示业务关联，外部平台需单独配置授权。
+
+```mermaid
+flowchart TB
+  A["吉客云 · 巨量与千川 · 飞书表格 · 手工录入"] --> B["数据与任务 · 校验与去重"]
+  B --> C["分销业务"]
+  B --> D["广告业务"]
+  C --> E["开团管理"]
+  E --> F["订单明细"]
+  E --> P["商品资料 · 海报"]
+  F --> G["认领与配额"]
+  G --> H["库存管理 · 出库与售后"]
+  H --> I["应收应付"]
+  I --> J["品牌原单对账"]
+  D --> K["消耗与余额"]
+  K --> L["返点核算"]
+  D --> M["垫款回款"]
+  N["客户预存"] --> M
+  N --> I
+  I & J & L & M --> O["经营总览与结算报表"]
+  O --> Q["Excel · 飞书日报"]
+  R["接口与岗位 · 授权与审计"] -.-> B
+  R -.-> I
+  R -.-> K
+  classDef trade fill:#d1fae5,color:#064e3b,stroke:#059669
+  classDef ad fill:#ede9fe,color:#4c1d95,stroke:#7c3aed
+  classDef report fill:#dbeafe,color:#1e3a8a,stroke:#2563eb
+  class C,E,F,G,H,I,J,P trade
+  class D,K,L,M,N ad
+  class B,O,Q,R report
+```
+
+[查看全部 14 张图与 Mermaid 源文件](docs/diagrams/README.md) · [下载总图源码](docs/diagrams/00%20业务模块总流程图.mmd)
+
 ## 本地试用
 
 环境为 macOS 或 Linux，Python 3.9 及以上。Mac 可直接双击项目内的“启动演示.command”，它会启动独立的演示数据库、本地网页及定时任务，并自动打开浏览器。在终端中也可执行 `python3 demo.py`。需要固定端口时，在解压后的项目目录运行下列命令。

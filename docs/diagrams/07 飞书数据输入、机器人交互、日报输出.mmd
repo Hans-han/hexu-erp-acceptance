@@ -1,0 +1,44 @@
+flowchart TB
+    subgraph Input["数据输入"]
+        A["飞书电子表格"]
+        B["选择工作表与数据范围"]
+        C["字段映射与导入预览"]
+        D["确认导入"]
+        A --> B --> C --> D
+    end
+
+    subgraph Interaction["机器人交互"]
+        E["员工发送消息"]
+        F["飞书机器人"]
+        G["身份白名单"]
+        H["ERP CLI 查询"]
+        E --> F --> G --> H
+    end
+
+    subgraph Core["ERP 核心"]
+        I["ERP API"]
+        J[("业务数据库")]
+        K["业务计算"]
+        I --> K --> J
+    end
+
+    subgraph Output["自动输出"]
+        L["定时任务"]
+        M["生成日报"]
+        N["飞书群通知"]
+        O{"发送状态"}
+        P["已送达"]
+        Q["待确认与人工补发"]
+        L --> M --> N --> O
+        O --> P
+        O --> Q
+        Q --> N
+    end
+
+    D --> I
+    H <--> I
+    J --> L
+
+    style I fill:#2563eb,color:#fff
+    style J fill:#047857,color:#fff
+    style Q fill:#d97706,color:#fff

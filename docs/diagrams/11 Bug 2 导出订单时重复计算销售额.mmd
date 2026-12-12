@@ -1,0 +1,14 @@
+sequenceDiagram
+    participant F as 财务人员
+    participant W as ERP 网页
+    participant D as 数据库
+    participant O as 运营人员
+
+    F->>W: 导出全部订单
+    W->>D: 查询前 200 条
+    D-->>W: 返回 200 条
+    O->>D: 新增一笔订单
+    W->>D: 从第 201 条继续查询
+    D-->>W: 返回 2 条
+    W-->>F: 导出 202 行
+    Note over F,D: 只有 201 个唯一订单行 ID

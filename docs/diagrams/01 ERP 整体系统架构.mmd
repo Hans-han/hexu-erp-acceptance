@@ -1,0 +1,51 @@
+flowchart TB
+    subgraph Users["用户与操作入口"]
+        A["超级管理员"]
+        B["运营人员"]
+        C["财务人员"]
+        D["AI 助手"]
+    end
+
+    subgraph Front["交互层"]
+        E["ERP 网页工作台"]
+        F["飞书机器人"]
+        G["CLI 命令行"]
+        H["Workbench MCP"]
+    end
+
+    subgraph API["服务层"]
+        I["Python API Server"]
+        J["身份认证与权限控制"]
+        K["业务校验与审计"]
+    end
+
+    subgraph Business["核心业务层"]
+        L["分销与订单"]
+        M["广告与返点"]
+        N["库存与履约"]
+        O["财务与结算"]
+        P["商品与素材"]
+    end
+
+    subgraph Data["数据与后台任务"]
+        Q[("SQLite 数据库")]
+        R["Worker 定时任务"]
+        S["报表与通知"]
+        T["备份与恢复"]
+    end
+
+    A & B & C --> E
+    B & C --> F
+    D --> G & H
+    F --> G
+    E & G & H --> I
+    I --> J --> K
+    K --> L & M & N & O & P
+    L & M & N & O & P --> Q
+    R <--> Q
+    R --> S
+    Q --> T
+
+    style I fill:#2563eb,color:#fff
+    style Q fill:#047857,color:#fff
+    style R fill:#7c3aed,color:#fff

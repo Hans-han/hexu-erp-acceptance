@@ -1,0 +1,48 @@
+flowchart TB
+    subgraph Client["访问入口"]
+        A["内部 ERP 工作台"]
+        B["外部客户门户"]
+        C["飞书机器人"]
+        D["AI 与 MCP"]
+    end
+
+    subgraph Gateway["访问控制"]
+        E["HTTPS 与反向代理"]
+        F["统一身份认证"]
+        G["角色与客户数据权限"]
+    end
+
+    subgraph Services["业务应用"]
+        H["ERP API"]
+        I["订单与履约"]
+        J["广告与资金"]
+        K["财务与审批"]
+        L["异步任务"]
+    end
+
+    subgraph Storage["数据基础设施"]
+        M[("PostgreSQL")]
+        N[("Redis")]
+        O["阿里云 OSS"]
+        P["异地备份"]
+    end
+
+    subgraph Monitor["生产保障"]
+        Q["运行监控"]
+        R["异常告警"]
+        S["独立审计记录"]
+    end
+
+    A & B & C & D --> E
+    E --> F --> G --> H
+    H --> I & J & K & L
+    I & J & K --> M
+    L --> N
+    L --> O
+    M --> P
+    H --> Q --> R
+    K --> S
+
+    style M fill:#047857,color:#fff
+    style G fill:#be123c,color:#fff
+    style H fill:#2563eb,color:#fff

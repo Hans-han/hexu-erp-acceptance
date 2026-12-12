@@ -1,0 +1,16 @@
+erDiagram
+    tr_groups ||--o{ tr_orders : 包含订单
+    tr_orders ||--o{ tr_refunds : 售后记录
+    tr_orders ||--o{ tr_payments : 核销明细
+    tr_vouchers ||--o{ tr_payments : 分配凭证
+    tr_orders ||--o{ tr_stock_moves : 库存变动
+
+    ad_accounts ||--o{ ad_spend : 每日消耗
+    ad_accounts }o--o{ ad_wallets : 按钱包编号关联
+    ad_advances ||--o{ ad_repayments : 回款
+
+    deposits ||--o{ deposit_uses : 预存分配
+    deposit_uses ||--o{ deposit_adjustments : 冲正记录
+
+    erp_users ||--o{ erp_sessions : 登录会话
+    erp_users ||--o{ erp_audit : 操作记录
