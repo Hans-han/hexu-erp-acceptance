@@ -298,3 +298,10 @@ PLAYWRIGHT_PACKAGE="$qa_dir/node_modules/playwright" node qa/smoke-browser.mjs
 
 - 正式环境使用 GET /api/reconcile（可带 day）读取已同步的全域日耗。POST /api/reconcile 提交 day、advertiser_id、expected_version、cost_cents、reason，金额以分为单位。版本过期返回 409。更正追加记录，不回写平台、不改变已入账金额或确认过的返点。
 - 公开预览只使用样例，修改和历史保存在当前浏览器标签页，关闭标签页后丢弃。请勿在预览站填写客户信息。
+
+### 工作区快捷操作
+
+- 顶栏「快速跳转」或 ⌘ K / Ctrl K 打开页面搜索。输入「利润」可找到返点核算。方向键选择，Enter 打开，Esc 取消。搜索范围为侧栏当前可见的业务页面。
+- 拖动页签排序，或聚焦后用 Alt + 左右方向键移动，Delete 关闭。经营总览固定在首位。页签顺序、滚动位置只在当前工作区保留，切换时重新请求业务数据。
+- 双击千川「当前对账金额」或点修改。输入金额后按 Enter 填原因，用 ⌘ S / Ctrl S 保存。保存成功后用服务端返回的 change 更新金额和历史。版本冲突或回执不明时先读取最新记录，核对保留的草稿，再决定是否提交。系统不自动重发写请求。
+- 可选前端回归测试使用 Node 22.13+ 和 jsdom 26，在项目根目录执行 `node qa/reconcile-ui.cjs`。jsdom 仅用于测试，生产服务无需 Node。

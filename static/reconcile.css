@@ -41,3 +41,13 @@
  .rc-daily td:nth-child(5):before{content:"差额"}
  .rc-daily .rc-actions{width:100%;justify-content:end}
 }
+.rc-daily td[data-amount]{cursor:text}
+.rc-daily td[data-amount]:hover{background:var(--soft);box-shadow:inset 0 0 0 1px var(--pine)}
+.rc-daily .rc-actions button:focus-visible{outline:2px solid var(--pine);outline-offset:2px}
+.rc-daily .rc-hint{margin:0;text-align:center}
+.rc-daily dialog [data-compare][hidden]{display:none}
+@media (prefers-reduced-motion:no-preference){
+ .rc-daily tr.rc-saved td[data-amount]{animation:rc-confirm 1.4s ease-out}
+ @keyframes rc-confirm{from{background:#caeddc}to{background:transparent}}
+}
+@media (hover:none){.rc-daily .rc-hint{display:none}}

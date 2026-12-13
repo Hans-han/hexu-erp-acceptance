@@ -66,3 +66,7 @@
 #audit-filter{grid-template-columns:minmax(0,1fr)}
 #audit-filter > *{min-width:0}
 #audit-results{overflow-x:auto}
+
+#workspace-tabs .workspace-tab[data-drop=before]{box-shadow:inset 3px 0 var(--forest)}
+#workspace-tabs .workspace-tab[data-drop=after]{box-shadow:inset -3px 0 var(--forest)}
+#workspace-tabs [role=tab]:focus-visible{outline:2px solid var(--forest);outline-offset:-3px}

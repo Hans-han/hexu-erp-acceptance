@@ -83,3 +83,15 @@
 .hx-client .hx-measure span{font-size:11px;padding:0 7px;border-radius:6px;flex:none}
 .hx-normal{background:#e6f4ed;color:#126850}
 .hx-watch{background:#fff0db;color:#8f4516}
+
+/* Reserve an actual slot in the phone header instead of covering the last table column. */
+@media(max-width:540px){
+  #app[data-view] .topbar{padding-right:60px;min-height:54px}
+  #app .topbar-right .demo-dot{white-space:nowrap}
+  #app .topbar-right #row-density{display:none}
+  .hx-chat button.hx-launch,.hx-chat button.hx-launch:hover{
+    position:absolute;top:6px;bottom:auto;right:10px;width:42px;min-height:42px;
+    padding:0;box-shadow:none;z-index:10
+  }
+  #app:is(.nav-open,.wall-mode) ~ .hx-chat .hx-launch{visibility:hidden}
+}

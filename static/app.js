@@ -1,5 +1,7 @@
 import {mountAssistant} from './assistant.js';
-let disposeAssistant;
+import {installCommands} from './commands.js';
+let disposeAssistant, disposeCommands, displayedTab;
+if ('scrollRestoration' in history) history.scrollRestoration='manual';
 const app = document.getElementById('app');
 const notices = document.getElementById('notices');
 const symbols = {
@@ -98,7 +100,7 @@ async function api(path,options={}){
       session={...session,authenticated:false,csrf:null};
       login('登录已过期，请重新登录。');
     }
-    throw new Error(data.error || '请求失败，请稍后重试。');
+    throw Object.assign(new Error(data.error || '请求失败，请稍后重试。'),{status:r.status});
   }
   if(data?.pending_approval)throw new Error('已提交审批 #'+data.pending_approval+'，尚未入账（接口与岗位中复核）');
   return data;
@@ -108,6 +110,8 @@ function drawError(root,error,retry){
   root.querySelector('button').onclick=retry;
 }
 function login(note=''){
+  disposeCommands?.();disposeCommands=null;
+  displayedTab=null;
   disposeAssistant?.();disposeAssistant=null;
   pageController?.abort();
   delete app.dataset.view;
@@ -151,6 +155,8 @@ async function logout(){
   catch(error){toast(error.message,'error');}
 }
 function shell(){
+  disposeCommands?.();disposeCommands=null;
+  displayedTab=null;
   disposeAssistant?.();disposeAssistant=null;
   if(session.role==='customer'){
     app.setAttribute('aria-busy','false');
@@ -163,7 +169,8 @@ function shell(){
   const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
   app.setAttribute('aria-busy','false');
   restoreDensity();
-  app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
+  app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" data-commands aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k" aria-label="快速跳转">'+icon('search',15)+'<span>快速跳转</span><kbd>⌘ K</kbd></button><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
+  disposeCommands=installCommands(app);
   const search=app.querySelector('.nav-search input');
   function filterMenu(){
     const term=search.value.trim().toLowerCase();
@@ -226,7 +233,7 @@ function renderPageTabs(page){
   }).join('');
   const current=openPages.find(item=>item.page===page);
   if(current){
-    if(current.address!==address)current.state={};
+    if(current.address!==address){current.state={};current.scroll=null;}
     current.address=address;
   }else openPages.push({page,address,state:{}});
   host.innerHTML=openPages.map(item=>{
@@ -245,10 +252,56 @@ function renderPageTabs(page){
     if(active)location.hash=openPages[Math.max(0,pos-1)].address;
     else renderPageTabs(page);
   };
+  // The home tab stays fixed. Only drags originating in this tab strip can reorder it.
+  function moveTab(from,to){
+    if(from<1||to<1||to>=openPages.length||from===to)return;
+    const [moved]=openPages.splice(from,1);
+    openPages.splice(to,0,moved);
+    renderPageTabs(page);
+    host.querySelector('#tab-'+moved.page).focus();
+    toast(pageNames[moved.page]+' 已移到第 '+(to+1)+' 个页签');
+  }
+  let dragged=null;
+  const entries=[...host.querySelectorAll('.workspace-tab')];
+  entries.forEach((entry,index)=>{
+    const link=entry.querySelector('a');
+    link.draggable=index>0;
+    if(!index)return;
+    link.title='拖动排序，或按 Alt + 左右方向键移动';
+    link.ondragstart=e=>{
+      dragged=index;
+      e.dataTransfer.effectAllowed='move';
+      e.dataTransfer.setData('text/plain',link.textContent);
+    };
+    link.ondragend=()=>{dragged=null;entries.forEach(el=>el.removeAttribute('data-drop'));};
+    entry.ondragover=e=>{
+      if(dragged===null||dragged===index)return;
+      e.preventDefault();
+      entry.dataset.drop=dragged<index?'after':'before';
+    };
+    entry.ondragleave=e=>{if(!entry.contains(e.relatedTarget))entry.removeAttribute('data-drop');};
+    entry.ondrop=e=>{
+      if(dragged===null)return;
+      e.preventDefault();
+      moveTab(dragged,index);
+    };
+  });
   host.onkeydown=event=>{
     if(!event.target.matches('[role=tab]'))return;
     const tabs=[...host.querySelectorAll('[role=tab]')];
     const index=tabs.indexOf(event.target);
+    if(event.altKey&&['ArrowLeft','ArrowRight'].includes(event.key)){
+      event.preventDefault();
+      moveTab(index,index+(event.key==='ArrowLeft'?-1:1));
+      return;
+    }
+    if(event.key==='Delete'&&index>0){
+      event.preventDefault();
+      const selected=event.target.getAttribute('aria-selected')==='true';
+      event.target.parentNode.querySelector('button').click();
+      if(!selected)host.querySelector('[aria-selected=true]')?.focus();
+      return;
+    }
     const next={ArrowLeft:(index+tabs.length-1)%tabs.length,ArrowRight:(index+1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
     if(next===undefined)return;
     event.preventDefault();
@@ -272,6 +325,9 @@ function toggleNav(open){
 async function display(){
   if(!session.authenticated)return;
   pageController?.abort();
+  if(displayedTab?.ready){
+    displayedTab.scroll={y:window.scrollY,tables:[...app.querySelectorAll('#main .table-wrap')].map(el=>[el.scrollLeft,el.scrollTop])};
+  }
   pageController=new AbortController();
   const version=++revision;
   const page=route();
@@ -295,9 +351,11 @@ async function display(){
   app.querySelector('#crumb-current').textContent=pageNames[page];
   app.querySelector('#crumb-section').textContent=sections.find(([,items])=>items.some(([key])=>key===page))[0];
   renderPageTabs(page);
+  displayedTab=openPages.find(item=>item.page===page);
+  displayedTab.ready=false;
   main.innerHTML='<div class="page-heading"><div><h1>'+esc(pageNames[page])+'</h1>'+(page==='dashboard'?'<p class="heading-meta"></p>':'')+'</div>'+(page==='dashboard'?'<a class="btn utility-button" href="#jobs">'+icon('jobs',16)+' 数据与任务</a>':'')+'</div><div id="work-panel" role="tabpanel" aria-labelledby="tab-'+page+'" class="module-root"><div class="loading-row">正在读取数据…</div></div>';
   const root=main.querySelector('.module-root');
-  const ui={root,signal:pageController.signal,api,esc,money,toast,tabState:openPages.find(item=>item.page===page).state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
+  const ui={root,signal:pageController.signal,api,esc,money,toast,tabState:displayedTab.state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
     if(page==='mobile'){
@@ -365,6 +423,15 @@ async function display(){
     }else{
       const {renderProducts}=await import('./products.js');await renderProducts(page,ui);
     }
+    if(version!==revision)return;
+    const position=displayedTab.scroll;
+    if(position && !root.querySelector('.error-panel')){
+      root.querySelectorAll('.table-wrap').forEach((el,i)=>{
+        if(position.tables[i]) [el.scrollLeft,el.scrollTop]=position.tables[i];
+      });
+      if(!window.scrollY)window.scrollTo(0,position.y);
+    }
+    displayedTab.ready=true;
   }catch(error){if(version===revision)drawError(root,error,display);}
 }
 function kpi(label,value,glyph,url,extra,accent=false){

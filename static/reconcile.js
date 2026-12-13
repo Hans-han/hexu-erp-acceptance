@@ -21,6 +21,7 @@ function saveSample(row,cost,reason){
   const change={actor:'本页模拟',time:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}),
     before_cents:row.effective_cents,after_cents:cost,version:row.version+1,reason};
   sessionStorage.setItem(keyFor(row),JSON.stringify([change,...fresh.history]));
+  return change;
 }
 
 export async function renderReconcile(ui){
@@ -32,7 +33,18 @@ export async function renderReconcile(ui){
   const canEdit=()=>data.demo===true||data.editable===true;
   const button=(title,action,index)=>'<button type="button" data-op="'+action+'" data-index="'+index+'">'+title+'</button>';
 
-  function draw(){
+  function cells(r,i){
+    const diff=difference(r);
+    return '<td><strong>'+e(r.customer)+'</strong><small>'+e(r.advertiser_id)+'</small></td>'+
+      '<td class="num">'+e(money(r.cost_cents))+'</td><td class="num"'+(canEdit()?' data-amount="'+i+'" title="双击修改对账金额"':'')+'><b>'+e(money(r.effective_cents))+'</b>'+
+      (changed(r)?'<small>修正 '+e(signed(r.effective_cents-r.cost_cents))+'</small>':'')+'</td>'+
+      '<td class="num">'+(diff==null?'<span class="badge">未入账</span>':e(money(r.ledger_cents)))+'</td>'+
+      '<td class="num">'+(diff===0?'<span class="badge good">一致</span>':'<span class="rc-gap">'+e(signed(diff))+'</span>')+'</td>'+
+      '<td><div class="rc-actions">'+(canEdit()?button('修改','edit',i):'')+button('历史 ('+r.version+')','history',i)+'</div></td>';
+  }
+
+  function draw(edited=null){
+    const previous=visible;
     const term=q('[data-search]').value.trim().toLowerCase(),filter=q('[data-status]').value;
     state.term=term;state.filter=filter;
     visible=data.rows.filter(r=>(!term||[r.customer,r.advertiser_id].some(s=>String(s).toLowerCase().includes(term)))
@@ -43,15 +55,13 @@ export async function renderReconcile(ui){
     const metrics=[['平台原始消耗',money(original)],['当前对账金额',money(current)],['净修正额',signed(current-original)],['已修正账户',visible.filter(changed).length+' / '+visible.length]];
     q('[data-summary]').innerHTML=metrics.map(([name,value])=>'<div><span>'+name+'</span><strong>'+e(value)+'</strong></div>').join('');
     q('[data-count]').textContent='筛选结果 '+visible.length+' / '+data.rows.length+' 个账户';
-    q('tbody').innerHTML=visible.map((r,i)=>{
-      const diff=difference(r);
-      return '<tr><td><strong>'+e(r.customer)+'</strong><small>'+e(r.advertiser_id)+'</small></td>'+
-        '<td class="num">'+e(money(r.cost_cents))+'</td><td class="num"><b>'+e(money(r.effective_cents))+'</b>'+
-        (changed(r)?'<small>修正 '+e(signed(r.effective_cents-r.cost_cents))+'</small>':'')+'</td>'+
-        '<td class="num">'+(diff==null?'<span class="badge">未入账</span>':e(money(r.ledger_cents)))+'</td>'+
-        '<td class="num">'+(diff===0?'<span class="badge good">一致</span>':'<span class="rc-gap">'+e(signed(diff))+'</span>')+'</td>'+
-        '<td><div class="rc-actions">'+(canEdit()?button('修改','edit',i):'')+button('历史 ('+r.version+')','history',i)+'</div></td></tr>';
-    }).join('');
+    const body=q('tbody');
+    if(edited && visible.length===previous.length && visible.every((item,i)=>item===previous[i])){
+      const index=visible.indexOf(edited);
+      if(index!==-1)body.rows[index].innerHTML=cells(edited,index);
+    }else{
+      body.innerHTML=visible.map((r,i)=>'<tr>'+cells(r,i)+'</tr>').join('');
+    }
     q('.table-wrap').hidden=!visible.length;
     q('[data-empty]').hidden=!!visible.length;
     q('[data-empty]').textContent=data.rows.length?'没有符合条件的账户，请调整筛选。':
@@ -77,7 +87,14 @@ export async function renderReconcile(ui){
     q('[data-day]').onchange=event=>reload(event.target.value);
     q('[data-refresh]').onclick=()=>reload(data.day);
     q('[data-latest]').onclick=()=>reload('');
-    q('[data-status]').onchange=q('[data-search]').oninput=draw;
+    q('[data-status]').onchange=q('[data-search]').oninput=()=>draw();
+    q('tbody').ondblclick=event=>{
+      const cell=event.target.closest('[data-amount]');
+      if(cell&&!loading&&canEdit()){
+        q('tbody').rows[cell.dataset.amount].querySelector('[data-op=edit]').focus({preventScroll:true});
+        open(visible[cell.dataset.amount],'edit');
+      }
+    };
     q('tbody').onclick=event=>{
       const b=event.target.closest('button[data-op]');
       if(b&&!loading)open(visible[b.dataset.index],b.dataset.op);
@@ -85,7 +102,7 @@ export async function renderReconcile(ui){
     draw();
   }
 
-  async function reload(day,afterSave=false){
+  async function reload(day){
     if(loading)return;
     loading=true;
     const filters=q('.rc-filters');
@@ -95,19 +112,32 @@ export async function renderReconcile(ui){
       if(signal.aborted)return;
       if(next.demo===true)next.rows=next.rows.map(sample);
       data=next;state.day=data.day;
-      if(afterSave)state.filter='all';
       paint();
     }catch(err){
       if(signal.aborted)return;
       if(!data)throw err;
       q('[data-day]').value=data.day||'';
-      toast((afterSave?'已保存，请重新刷新。':'加载失败。')+err.message,'error');
+      toast('加载失败。'+err.message,'error');
     }finally{loading=false;if(filters)filters.disabled=false;}
   }
 
-  function open(r,op){
+  function updateRow(row,previous,mark){
+    const oldIndex=visible.indexOf(previous);
+    data.rows[data.rows.indexOf(previous)]=row;
+    // Keep the active filter. A resolved discrepancy may leave the list.
+    draw(row===previous?row:null);
+    const index=visible.indexOf(row);
+    const next=index===-1?Math.min(Math.max(oldIndex,0),visible.length-1):index;
+    const tr=q('tbody').rows[next];
+    if(index!==-1&&mark)tr.classList.add('rc-saved');
+    const focus=tr?.querySelector('[data-op=edit]')||q('[data-status]');
+    focus.focus({preventScroll:!!tr});
+    return index!==-1;
+  }
+
+  function open(r,op,draft=null){
     const modal=q('dialog'),edit=op==='edit'&&canEdit();
-    const history=(r.history||[]).map(h=>'<li><strong>'+e(money(h.before_cents))+' → '+e(money(h.after_cents))+'</strong><p>'+e(h.reason)+'</p><small>'+e(h.actor)+' · '+e(h.time)+' · 版本 '+e(h.version)+'</small></li>').join('');
+    const history=edit?null:(r.history||[]).map(h=>'<li><strong>'+e(money(h.before_cents))+' → '+e(money(h.after_cents))+'</strong><p>'+e(h.reason)+'</p><small>'+e(h.actor)+' · '+e(h.time)+' · 版本 '+e(h.version)+'</small></li>').join('');
     modal.innerHTML=`<div class="rc-bar"><h2 id="rc-title">${edit?'修改对账金额':'修正历史'}</h2><button type="button" data-close>关闭</button></div>
       <strong>${e(r.customer)}</strong><small>${e(r.advertiser_id)} · ${e(data.day)}</small>
       <p class="rc-origin">平台原值 ${e(money(r.cost_cents))}　当前 ${e(money(r.effective_cents))}</p>
@@ -115,7 +145,10 @@ export async function renderReconcile(ui){
         ${changed(r)?'<button type="button" data-restore>恢复原值</button>':''}
         <label>修改原因<textarea name="reason" required maxlength="160" placeholder="填写差额原因或核对依据"></textarea></label>
         <p>${data.demo?'模拟修改只保存在本标签页。':'保存后记录经办人和修改历史，不影响正式账本及返点。'}</p>
-        <div class="form-error" role="alert"></div><button type="submit" class="primary">${data.demo?'保存模拟修改':'保存修改'}</button></form>`:
+        <div class="form-error" role="alert"></div>
+        <button type="button" data-compare hidden>读取最新金额并保留输入</button>
+        <button type="submit" class="primary" aria-keyshortcuts="Control+S Meta+S">${data.demo?'保存模拟修改':'保存修改'}</button>
+        <small class="rc-hint">Enter 前往原因 · Ctrl / ⌘ + S 保存 · Esc 取消</small></form>`:
         history?'<ol>'+history+'</ol>':'<p>尚无修改记录。</p>'}`;
     let busy=false;
     modal.oncancel=ev=>{if(busy)ev.preventDefault();};
@@ -123,29 +156,85 @@ export async function renderReconcile(ui){
     modal.showModal();
     if(!edit)return;
     const form=q('dialog form'),amount=form.elements.amount;
+    const message=q('dialog .form-error'),submit=q('dialog [type=submit]'),compare=q('[data-compare]');
+    const saveText=submit.textContent;
+    const controls=modal.querySelectorAll('button,input,textarea');
+    function lock(value){
+      busy=value;
+      controls.forEach(el=>el.disabled=value);
+      submit.disabled=value||!compare.hidden;
+    }
+    if(draft){
+      amount.value=draft.amount;
+      form.elements.reason.value=draft.reason;
+      message.textContent='最新对账金额为 '+money(r.effective_cents)+'，请重新核对后再保存。';
+    }
     amount.select();
     if(q('[data-restore]'))q('[data-restore]').onclick=()=>{amount.value=amountText(r.cost_cents);form.elements.reason.focus();};
+    form.onkeydown=ev=>{
+      if(ev.isComposing)return;
+      if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='s'){
+        ev.preventDefault();
+        ev.stopPropagation();
+        if(!ev.repeat&&!submit.disabled)form.requestSubmit();
+      }else if(ev.target===amount&&ev.key==='Enter'){
+        ev.preventDefault();
+        form.elements.reason.focus();
+      }
+    };
+    // Never retry a contested write automatically. Require a fresh review.
+    compare.onclick=async()=>{
+      if(busy)return;
+      lock(true);
+      try{
+        const latest=await get(data.day);
+        if(signal.aborted)return;
+        const row=latest.rows.find(x=>x.advertiser_id===r.advertiser_id);
+        if(!latest.editable||latest.demo!==data.demo||!row||row.customer!==r.customer||row.cost_cents!==r.cost_cents)
+          throw Error('权限或原始数据已变化，请关闭后刷新核实。');
+        const input={amount:amount.value,reason:form.elements.reason.value};
+        modal.close();
+        updateRow(row,r,false);
+        open(row,'edit',input);
+      }catch(err){
+        if(!signal.aborted)message.textContent=err.message;
+      }finally{lock(false);}
+    };
     form.onsubmit=async ev=>{
       ev.preventDefault();
-      if(busy)return;
+      if(busy||submit.disabled)return;
       const reason=form.elements.reason.value.trim();
-      const controls=modal.querySelectorAll('button,input,textarea');
+      let change;
       try{
         const cost=parseFen(amount.value);
         if(cost===r.effective_cents)throw Error('修改后金额与当前一致。');
         if(!reason)throw Error('请填写修改原因。');
-        busy=true;
-        controls.forEach(el=>el.disabled=true);
-        if(data.demo===true)saveSample(r,cost,reason);
-        else if(data.editable===true)await api(endpoint,{method:'POST',signal,body:{day:data.day,advertiser_id:r.advertiser_id,expected_version:r.version,cost_cents:cost,reason}});
-        else throw Error('当前账号只可查看。');
-        if(signal.aborted)return;
-        modal.close();
-        toast(data.demo?'模拟修改已保存到本标签页':'已保存修正，平台原值保持不变');
-        await reload(data.day,true);
+        lock(true);
+        submit.textContent='正在保存…';
+        message.textContent='';
+        if(data.demo===true)change=saveSample(r,cost,reason);
+        else if(data.editable===true){
+          const result=await api(endpoint,{method:'POST',signal,body:{day:data.day,advertiser_id:r.advertiser_id,expected_version:r.version,cost_cents:cost,reason}});
+          change=result.change;
+          if(!change||change.version!==r.version+1||change.after_cents!==cost)
+            throw Error('保存结果待核实，请读取最新金额。');
+        }else throw Error('当前账号只可查看。');
       }catch(error){
-        if(!signal.aborted)modal.querySelector('.form-error').textContent=error.message;
-      }finally{busy=false;controls.forEach(el=>el.disabled=false);}
+        if(signal.aborted)return;
+        message.textContent=error.message;
+        if(busy&&!data.demo&&(error.status===409||!error.status||error.status>=500))compare.hidden=false;
+        lock(false);
+        submit.textContent=saveText;
+        (compare.hidden?amount:compare).focus();
+        return;
+      }
+      if(signal.aborted)return;
+      modal.close();
+      r.effective_cents=change.after_cents;
+      r.version=change.version;
+      r.history.unshift(change);
+      const shown=updateRow(r,r,true);
+      toast((data.demo?'模拟修改已保存到本标签页':'已保存修正，平台原值保持不变')+(shown?'':'。该账户已移出当前筛选结果。'));
     };
   }
   await reload(ui.params?.get('day')||state.day||'');

@@ -25,12 +25,14 @@ class CorrectDaily(unittest.TestCase):
         self.assertEqual(call(path)['day'],day)
         edit=dict(source,cost_cents=2000,expected_version=0,reason='核对原始报表',_actor='冒名')
         call(path,edit,use_csrf=False,expected=403)
-        self.assertEqual(call(path,edit)['version'],1)
+        receipt=call(path,edit)
+        self.assertEqual(receipt['version'],1)
         call(path,edit,expected=409)
         with closing(server.connect()) as db, db:
             qianchuan_import.apply_daily(db,[source])
             self.assertTrue(db.execute("SELECT 1 FROM erp_trace WHERE action='千川日耗 / 更正' AND result='ok'").fetchone())
         row=call(path+'?day='+day)['rows'][0]
+        self.assertEqual(receipt['change'],row['history'][0])
         self.assertEqual((row['effective_cents'],row['cost_cents'],row['history'][0]['actor']),(2000,2500,'center-test-admin'))
         pw=secrets.token_urlsafe(30)
         call('/api/staff/credentials',dict(operation='create',username='read-only',password=pw))

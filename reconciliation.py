@@ -86,8 +86,11 @@ def correct(db, data):
         raise ValueError("千川日耗版本已变化，请刷新后重新核对")
     if before==amount:
         raise ValueError("更正金额与当前金额相同")
+    stamp = datetime.now(ads.SHANGHAI).isoformat(timespec="seconds")
     db.execute("""INSERT INTO qianchuan_corrections
         (day,advertiser_id,version,before_cents,after_cents,reason,actor,changed_at)
         VALUES(?,?,?,?,?,?,?,?)""",
-        (day,key,version+1,before,amount,reason,actor,datetime.now(ads.SHANGHAI).isoformat(timespec='seconds')))
-    return dict(ok=True, version=version+1, before_cents=before, after_cents=amount)
+        (day,key,version+1,before,amount,reason,actor,stamp))
+    change = dict(version=version+1, before_cents=before, after_cents=amount,
+                  reason=reason, actor=actor, time=stamp)
+    return dict(ok=True, version=version+1, before_cents=before, after_cents=amount, change=change)
