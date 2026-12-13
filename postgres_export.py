@@ -21,6 +21,7 @@ TYPES = {'INTEGER': 'bigint', 'TEXT': 'text', 'BLOB': 'bytea'}
 SCHEMA = 'hexu_restore'
 # Only predicates used by the ERP are translated. Do not copy executable SQLite DDL.
 CHECKS = {
+    'cost_cents>=0', 'version>0', 'before_cents>=0', 'after_cents>=0 AND after_cents!=before_cents',
     "role IN ('admin','editor','viewer')", "job IN ('operations','finance')",
     "(host_uid IS NULL) != (user_id IS NULL)", "role IN ('sale','gift')",
     'capacity>=0', 'amount>0', 'spend>=0', 'eligible BETWEEN 0 AND spend',

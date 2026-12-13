@@ -338,7 +338,7 @@ export async function renderAds(page, ui) {
     ]);
     if (version!==serial || !root.contains(view)) return;
     const context = { date: result.date, balance_date:result.balance_date, accounts: accountList || result.accounts, wallets:result.wallets };
-    const primary = page==='ads' ? command('spend','登记消耗',true)+command('wallet','更新余额')+command('account','新增账户') :
+    const primary = page==='ads' ? '<a class="btn secondary" href="#reconcile">千川日耗核对</a>'+command('spend','登记消耗',true)+command('wallet','更新余额')+command('account','新增账户') :
       page==='rebates' ? command('policy','新建返点政策',true) : command('advance','新增垫款',true);
     view.innerHTML = '<div class="toolbar"><form class="actions" data-filter>' +
       input(page==='ads'?'消耗日期':'查看截至','date',day,esc,'date') +

@@ -32,6 +32,15 @@ def validate_mapping(db, advertiser_id, day):
     return row[0]
 
 
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS qianchuan_daily (
+        day TEXT NOT NULL, advertiser_id TEXT NOT NULL REFERENCES ad_accounts(account_id),
+        customer TEXT NOT NULL REFERENCES ad_clients(client),
+        cost_cents INTEGER NOT NULL CHECK(cost_cents>=0),
+        recorded_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(day,advertiser_id))""")
+
+
 def apply_daily(db, rows):
     """Stage one atomic batch. Totals include replays but count each account/day once."""
     if not isinstance(rows, list) or not rows:
@@ -40,12 +49,7 @@ def apply_daily(db, rows):
     nested = db.in_transaction
     db.execute("SAVEPOINT qianchuan_stage" if nested else "BEGIN IMMEDIATE")
     try:
-        db.execute("""CREATE TABLE IF NOT EXISTS qianchuan_daily (
-            day TEXT NOT NULL, advertiser_id TEXT NOT NULL REFERENCES ad_accounts(account_id),
-            customer TEXT NOT NULL REFERENCES ad_clients(client),
-            cost_cents INTEGER NOT NULL CHECK(cost_cents>=0),
-            recorded_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY(day,advertiser_id))""")
+        init(db)
         inserted = 0
         costs = {}
         for row in rows:

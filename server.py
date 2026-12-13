@@ -32,6 +32,7 @@ import finance_control
 import workbench_mcp
 import integration_api
 import center
+import reconciliation
 import feishu_sso
 import ads
 import jobs
@@ -167,6 +168,7 @@ def initialize():
             elif demo_mode():
                 supplier.seed(db)  # An existing v1 demo already contains its sample orders.
         center.init(db)
+        reconciliation.init(db)
         feishu_sso.init(db)
         audit_log.init(db)
         path.chmod(0o600)
@@ -482,6 +484,19 @@ def route(environ):
                     db.execute("BEGIN IMMEDIATE")
                     audit_log.begin(db,environ)
                     value=dict(answer=answer,detail=detail,model=data["model"],tools=[tool] if tool else [])
+            elif path=="/api/reconcile" and method=="GET":
+                demo = demo_mode()
+                if not demo and not access.permits(who["role"],path,{}):
+                    raise ResponseError(403,"当前岗位无权查看千川原始对账明细")
+                value = reconciliation.read(db, day=query.get("day"), demo=demo)
+                value.update(demo=demo, editable=demo or access.permits(who["role"],path,{}))
+            elif path=="/api/reconcile" and method=="POST":
+                if demo_mode():
+                    raise ResponseError(403,"公开演示只能在当前浏览器模拟修改")
+                environ["erp.action"]="千川日耗 / 更正"
+                value=reconciliation.correct(db,data)
+                environ["erp.info"]=dict(account_id=data["advertiser_id"],day=data["day"],
+                    before_cents=value["before_cents"],after_cents=value["after_cents"],version=value["version"])
             elif path=="/api/center" and method=="GET":
                 if "daily" in query:
                     if who["role"]!="admin" or demo_mode():

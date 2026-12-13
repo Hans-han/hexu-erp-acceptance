@@ -323,7 +323,7 @@ export async function renderCenter(ui){
       '<p>订单和应付每天先复核昨日，再采集今日。消耗取昨日，余额和库存取实时快照。修改配置后需重新预览并开启。</p>'+
       '<button type="button" data-op="schedule">应用定时设置</button></section></div></div>':
       '<p class="cc-readonly">'+(model.demo?'演示环境仅展示状态和历史，不连接真实平台。':'当前岗位仅可查看通道状态与任务记录。')+'</p>')+
-      (editable&&isDaily()?'<section class="cc-card"><div class="cc-between"><h3>千川全域对账</h3><button type="button" data-daily>查询所选日已同步数据</button></div>'+
+      (editable&&isDaily()?'<section class="cc-card"><div class="cc-between"><h3>千川全域对账</h3><a class="btn secondary" href="#reconcile">核对与更正</a><button type="button" data-daily>查询所选日已同步数据</button></div>'+
         '<div data-check></div><div data-reconciliation aria-live="polite"></div></section>':'')+
       '<section class="cc-card"><div class="cc-between"><h3>运行记录</h3><small>按通道筛选最近 50 条任务</small></div><div class="cc-log"></div></section></div>';
     if(editable&&!isAuth())drawFields();

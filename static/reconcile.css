@@ -1,0 +1,43 @@
+.rc-daily{container-type:inline-size;font-variant-numeric:tabular-nums}
+.rc-daily .rc-bar,.rc-daily .rc-filters,.rc-daily .rc-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rc-daily .rc-bar{justify-content:space-between;margin-bottom:14px}
+.rc-daily h2{color:var(--forest)}
+.rc-daily small,.rc-daily p{display:block;color:var(--muted);font-size:12px;line-height:1.65;margin-top:4px;overflow-wrap:anywhere}
+.rc-daily .rc-filters{margin:18px 0;border:0;padding:0;align-items:end;min-width:0}
+.rc-daily .rc-filters label{min-width:0}
+.rc-daily label:has([data-search]){flex:1;min-width:180px}
+.rc-daily [data-summary]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:9px;overflow:hidden;margin-bottom:21px}
+.rc-daily [data-summary] div{background:#f6f9f8;padding:15px;color:var(--muted);font-size:12px}
+.rc-daily [data-summary] strong{display:block;color:var(--forest);font-size:clamp(17px,2cqw,24px);margin-top:6px;overflow-wrap:anywhere}
+.rc-daily [data-summary] div:nth-child(2),.rc-daily [data-summary] div:nth-child(2) strong{background:var(--forest);color:white}
+.rc-daily td b,.rc-daily td.num small{color:var(--pine)}
+.rc-daily .rc-gap{color:var(--amber)}
+.rc-daily table{min-width:760px}
+.rc-daily td:first-child{max-width:230px;overflow-wrap:anywhere}
+.rc-daily .rc-actions{flex-wrap:nowrap;gap:5px;white-space:nowrap}
+.rc-daily .rc-actions button[data-op=edit]{color:var(--pine);background:var(--soft)}
+.rc-daily dialog{border:1px solid var(--line);border-radius:14px;width:min(440px,95vw);padding:22px;color:var(--ink);box-shadow:0 13px 60px #112a252d;overflow-wrap:anywhere}
+.rc-daily dialog::backdrop{background:#132f296b}
+.rc-daily .rc-origin{padding:12px;background:var(--soft);color:var(--pine);border-radius:6px;margin:14px 0}
+.rc-daily dialog form{display:grid;gap:12px}
+.rc-daily dialog ol{list-style:none;padding:0;margin:0}
+.rc-daily dialog li{border-bottom:1px solid var(--line);padding:12px 0}
+.rc-daily dialog li p{color:var(--ink);white-space:pre-wrap}
+@container (max-width:700px){
+ .rc-daily [data-summary],.rc-daily .rc-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .rc-daily [data-summary] div{padding:11px}
+ .rc-daily label:has([data-search]){grid-column:1/-1;min-width:0}
+ .rc-daily table{min-width:0}
+ .rc-daily thead{display:none}
+ .rc-daily tbody,.rc-daily tr{display:block}
+ .rc-daily tr{border-top:1px solid var(--line);padding:12px 0}
+ .module-root .rc-daily tbody td{display:flex;align-items:center;justify-content:space-between;border:none;padding:5px 0;max-width:none;flex-wrap:wrap}
+ .rc-daily td:first-child{gap:6px}
+ .rc-daily td small{margin:0}
+ .rc-daily td.num:before{font-size:12px;color:var(--muted)}
+ .rc-daily td:nth-child(2):before{content:"平台原值"}
+ .rc-daily td:nth-child(3):before{content:"当前对账金额"}
+ .rc-daily td:nth-child(4):before{content:"ERP 账本"}
+ .rc-daily td:nth-child(5):before{content:"差额"}
+ .rc-daily .rc-actions{width:100%;justify-content:end}
+}

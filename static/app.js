@@ -34,12 +34,13 @@ symbols.board='<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M8.5 4v
 symbols.fulfillment=symbols.check;
 symbols.connections=symbols.user;
 symbols.center='<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M10 6h7v5m-3 7H7v-5"/>';
+symbols.reconcile='<path d="M4 3h16v18H4zM8 8h8M8 12h4m-4 4 2 2 5-5"/>';
 symbols.cashdesk=symbols.cash;
 symbols.mobile='<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/>';
 const sections = [
   ['工作台',[['dashboard','经营总览'],['board','作业看板'],['mobile','飞书工作台']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
-  ['广告业务',[['ads','消耗与余额'],['rebates','返点核算'],['advances','垫款回款'],['cashdesk','客户预存']]],
+  ['广告业务',[['ads','消耗与余额'],['reconcile','千川日耗核对'],['rebates','返点核算'],['advances','垫款回款'],['cashdesk','客户预存']]],
   ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位']]],
 ];
 const pageNames = Object.fromEntries(sections.flatMap(s=>s[1]));
@@ -302,6 +303,9 @@ async function display(){
     if(page==='mobile'){
       const {renderMobile}=await import('./mobile.js');
       if(version===revision)await renderMobile({...ui,openAssistant:(id,text)=>disposeAssistant?.open(id,text)});
+    }else if(page==='reconcile'){
+      const {renderReconcile}=await import('./reconcile.js');
+      if(version===revision)await renderReconcile(ui);
     }else if(page==='center'){
       const {renderCenter}=await import('./center.js');
       if(version===revision)await renderCenter(ui);
