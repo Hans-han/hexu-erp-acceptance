@@ -319,6 +319,10 @@ export async function renderAds(page, ui) {
   const {root,esc,api} = ui;
   let day = page === 'advances' ? shanghaiDate() : shanghaiDate(-1);
   let balanceDay = shanghaiDate();
+  const requested=ui.params?.get('date'), balance=ui.params?.get('balance_date');
+  const isoDay=s=>/^\d{4}-\d{2}-\d{2}$/.test(s);
+  if(isoDay(requested))day=requested;
+  if(isoDay(balance)&&balance>=day)balanceDay=balance;
   const view = document.createElement('div');
   view.className = 'stack';
   root.replaceChildren(view);
@@ -341,6 +345,13 @@ export async function renderAds(page, ui) {
       (page==='ads' ? input('余额截至','balance_date',balanceDay,esc,'date') : '') +
       '<button type="submit" class="btn secondary">查询</button></form><div class="actions">'+primary+'</div></div>' +
       (page==='ads' ? drawReport(result,ui) : page==='rebates'?drawRebates(result,ui):drawAdvances(result,ui));
+    if(page==='rebates'){
+      const {mountProfit}=await import('./profit.js');
+      if(version!==serial || !root.contains(view))return;
+      const host=document.createElement('section');
+      view.prepend(host);
+      mountProfit(host,ui,accountList,day);
+    }
     const operational=new Set(['account','spend','wallet','limits']);
     view.querySelectorAll('[data-ad-action]').forEach(b=>{
       const allowed=operational.has(b.dataset.adAction)?'operations':'finance';

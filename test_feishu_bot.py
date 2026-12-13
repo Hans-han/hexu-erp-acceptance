@@ -88,6 +88,27 @@ class FeishuBot(unittest.TestCase):
         self.assertEqual(args[args.index("--as")+1],"bot")
         self.assertNotIn("ERP_FEISHU_ERP_PASSWORD",run.call_args.kwargs["env"])
 
+    def test_scoped_mobile_and_desktop_entry(self):
+        settings={"ERP_FEISHU_AGENT_SCOPES":json.dumps({"ou_test":["ads"]}),
+                  "ERP_FEISHU_REPORT_OPEN_IDS":"ou_test","ERP_FEISHU_WEB_URL":"https://erp.example.com"}
+        with patch.dict(os.environ,settings):
+            for i,cmd in enumerate(["订单 TEST","库存 SKU","商品 SKU","经营汇总","分销 待认领"]):
+                self.handle(dict(self.event,content=cmd,message_id=f"om_scope{i}"))
+                self.assertIn("未开通",self.reply.call_args.args[1])
+            self.query.assert_not_called()
+            self.query.return_value=dict(answer="日报",tools=["get_ad_report"],
+                detail=dict(date="2026-12-11",balance_date="2026-12-11",client="private"))
+            self.handle(dict(self.event,content="广告 昨天的消耗",message_id="om_ads"))
+            self.query.assert_called_once_with("ads","昨天的消耗")
+            reply=self.reply.call_args.args[1]
+            self.assertIn("https://erp.example.com/#ads?date=2026-12-11&balance_date=2026-12-11",reply)
+            self.assertNotIn("private",reply)
+            self.assertNotIn("分销",bot.agent_reply("ou_test","菜单",self.query))
+            self.assertIn("未开通",bot.agent_reply("ou_other","菜单",self.query))
+            os.environ["ERP_FEISHU_AGENT_SCOPES"]=json.dumps({"ou_test":["distribution"]})
+            self.assertIn("未开通",bot.agent_reply("ou_test","余额预警",self.query))
+            self.assertIn("未开通",bot.agent_reply("ou_test","广告 返点",self.query))
+
     def test_exact_lookup_through_running_erp_and_viewer_only(self):
         import secrets
         import server
@@ -116,6 +137,11 @@ class FeishuBot(unittest.TestCase):
                             self.assertIn(command,self.reply.call_args.args[1])
                         self.assertIn(product["name"],self.reply.call_args.args[1])
                         self.assertIn("修订 0",self.reply.call_args.args[1])
+                        with patch.dict(os.environ,{"ERP_FEISHU_AGENT_SCOPES":json.dumps({"ou_test":["distribution","ads"]})}):
+                            for i,(cmd,expected) in enumerate([("广告 昨天的消耗","广告日报"),("分销 有哪些待认领订单","待认领")]):
+                                event=dict(self.event,message_id=f"om_dual{i}",content=cmd)
+                                self.assertEqual(bot.handle(event,self.users,self.db,bot.query_erp,self.reply,self.now),"sent")
+                                self.assertIn(expected,self.reply.call_args.args[1])
                         with contextlib.closing(server.connect()) as db, db:
                             db.execute("UPDATE erp_users SET role='admin' WHERE name='bot-reader'")
                         with self.assertRaisesRegex(ValueError,"只读"):

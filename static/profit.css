@@ -1,0 +1,48 @@
+.jp-profit { container-type: inline-size; font-variant-numeric: tabular-nums }
+.jp-profit :is(label,select,input,form,div) { min-width: 0 }
+.jp-profit :is(select,input) { width: 100% }
+.jp-head, .jp-buttons, .jp-result-head, .jp-line, .jp-charge {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.jp-head h2 { font-size: 17px; color: var(--forest) }
+.jp-head label { width: min(100%, 355px) }
+.jp-profit small, .jp-profit .jp-note { font-size: 12px; color: var(--muted); line-height: 1.6 }
+.jp-periods, .jp-rates, .jp-bases, .jp-pair {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px;
+}
+.jp-periods { grid-template-columns: repeat(3,minmax(0,1fr)); margin: 15px 0 }
+.jp-pair { border-radius: 8px; background: #f4f6f6; padding: 12px; align-items: end }
+.jp-pair.jp-active { background: #edf6f0 }
+.jp-pair.jp-active label { color: var(--forest) }
+.jp-rates { grid-template-columns: repeat(3,minmax(0,1fr)) minmax(0,1.5fr) }
+.jp-charge { margin-top: 6px; gap: 5px; flex-wrap: nowrap }
+.jp-charge select { width: 72px; flex-shrink: 0 }
+.jp-buttons { margin-top: 15px }
+.jp-profit .jp-notice { padding: 10px 12px; margin-top: 12px; background: #fff6e5; color: #804815; border-radius: 6px }
+.jp-result-head { margin: 18px 0 10px; background: var(--forest-deep); color: white; padding: 14px 16px; border-radius: 8px }
+.jp-result-head.jp-loss { background: #833f34 }
+.jp-result-head strong { font-size: 24px; line-height: 1.35; overflow-wrap: anywhere }
+.jp-result-head small { color: #ffffffce; display: block }
+.jp-bases p { background: #f4f6f6; border-radius: 6px; padding: 10px 12px; overflow-wrap: anywhere }
+.jp-line { padding: 10px 3px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.jp-line:last-child { border: 0 }
+.jp-line small { flex: 1; min-width: 220px }
+.jp-line b { margin-left: auto; color: var(--forest) }
+.jp-line.jp-debit b { color: #9b402b }
+@container (max-width: 940px) {
+  .jp-periods { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .jp-pair:first-child { grid-column: 1/-1 }
+  .jp-rates { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+@container (max-width: 610px) {
+  .jp-periods, .jp-bases { grid-template-columns: minmax(0,1fr) }
+  .jp-pair { padding: 9px; gap: 6px }
+  .jp-head label, .jp-buttons button { width: 100% }
+  .jp-line small { order: 3; flex-basis: 100%; min-width: 0 }
+  .jp-line { gap: 4px }
+  .jp-rates label:last-child { grid-column: 1/-1 }
+  .jp-rates label:nth-child(3) { grid-column: 1/-1 }
+}
+@container (max-width: 315px) {
+  .jp-pair { grid-template-columns: minmax(0,1fr) }
+}

@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import json
 import prepayments
+import ad_profit
 
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -107,6 +108,7 @@ def init(db):
         db.execute("ALTER TABLE ad_wallets ADD COLUMN observed_at TEXT")
     init_versions(db)
     prepayments.init(db)
+    ad_profit.init(db)
     if "account_id" not in {r[1] for r in db.execute("PRAGMA table_info(ad_advances)")}:
         db.execute("ALTER TABLE ad_advances ADD COLUMN account_id TEXT REFERENCES ad_accounts(account_id)")
     if "owner" not in {row[1] for row in db.execute("PRAGMA table_info(ad_advances)")}:
@@ -809,7 +811,10 @@ def advances(db, cutoff):
 
 
 def api(db,method,path,data,query):
-    writers={"/deposit-adjustments":prepayments.adjust,"/deposits":prepayments.register,"/deposit-applications":prepayments.apply,"/accounts":account,"/spend":spend_row,"/wallets":wallet_snapshot,"/limits":limit_settings,
+    if method=="GET" and path=="/profits":
+        return ad_profit.history(db,query)
+    writers={"/profit-preview":ad_profit.preview, "/profits":ad_profit.save,
+             "/deposit-adjustments":prepayments.adjust,"/deposits":prepayments.register,"/deposit-applications":prepayments.apply,"/accounts":account,"/spend":spend_row,"/wallets":wallet_snapshot,"/limits":limit_settings,
              "/allocations":wallet_allocation,"/policies":add_policy,"/confirmations":confirm_rebate,"/advances":add_advance,"/repayments":repay}
     if method=="POST" and path in writers:
         return writers[path](db,data)

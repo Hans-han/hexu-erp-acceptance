@@ -114,6 +114,16 @@ def execute(db, who, name, args, scopes=None):
     _, method, endpoint, fields = CATALOG[name]
     if not tool_allowed(who, name, scopes):
         raise ValueError("当前岗位或 MCP 配置不允许此操作")
+    validate_args(fields,args)
+    if method == "POST":
+        result = trade.api(db, method, "/" + endpoint, dict(args, _actor=who["name"]), {})
+        db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+                   (who["id"], "MCP " + name))
+        return result
+    return _read(db,name,args,method,endpoint)
+
+
+def validate_args(fields,args):
     if not isinstance(args, dict) or set(args) - fields.keys() or (fields.keys() - {"offset"}) - args.keys():
         raise ValueError("工具参数与契约不一致")
     for key, value in args.items():
@@ -121,11 +131,17 @@ def execute(db, who, name, args, scopes=None):
             raise ValueError("文本字段须为 1 至 256 个字符")
         if fields[key] == "integer" and (type(value) != int or not 0 <= value <= 2**63-1):
             raise ValueError("数量或偏移量须为非负整数")
-    if method == "POST":
-        result = trade.api(db, method, "/" + endpoint, dict(args, _actor=who["name"]), {})
-        db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
-                   (who["id"], "MCP " + name))
-        return result
+
+
+def read_tool(db,name,args):
+    _,method,endpoint,fields=CATALOG[name]
+    if method!="GET":
+        raise ValueError("仅支持只读查询")
+    validate_args(fields,args)
+    return _read(db,name,args,method,endpoint)
+
+
+def _read(db,name,args,method,endpoint):
     if endpoint.startswith("ads/"):
         import ads
         return ads.api(db, method, endpoint[3:], {}, args)

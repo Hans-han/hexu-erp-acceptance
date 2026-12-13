@@ -88,19 +88,19 @@ def decode_response(response, rpc_id, deadline):
     return json.loads(raw)
 
 
-def discover(secret):
+def open_session(secret, *, budget=25, request_timeout=8, transport=None):
     host, target, auth = mcp_config(secret)
     headers = {**auth, 'Content-Type':'application/json', 'Accept':'application/json, text/event-stream'}
-    deadline = time.monotonic() + 25
+    deadline = time.monotonic() + budget
 
     def post(method, params, rpc_id=None):
         body = dict(jsonrpc='2.0', method=method, params=params)
         if rpc_id is not None:
             body['id'] = rpc_id
-        timeout = min(8, deadline - time.monotonic())
+        timeout = min(request_timeout, deadline - time.monotonic())
         if timeout <= 0:
             raise TimeoutError
-        conn = http.client.HTTPSConnection(host, timeout=timeout)
+        conn = (transport or http.client.HTTPSConnection)(host, timeout=timeout)
         try:
             conn.request('POST', target, json.dumps(body), headers)
             with conn.getresponse() as response:
@@ -125,6 +125,11 @@ def discover(secret):
         raise CenterError('巨量 MCP 协议不兼容或未开放工具列表')
     headers['MCP-Protocol-Version'] = result['protocolVersion']
     post('notifications/initialized', {})
+    return post
+
+
+def discover(secret):
+    post = open_session(secret)
     page = post('tools/list', {}, 2)
     tools = page.get('tools')
     if not isinstance(tools, list) or not tools or not all(isinstance(t.get('name'), str) and t['name'] for t in tools):

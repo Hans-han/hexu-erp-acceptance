@@ -23,6 +23,7 @@ const templates={
     sources:[{"mode":"balances","method":"fin-fbs.unitbalance.get","unit":"yuan","sign":1,"currency":{"fixed":"CNY"},"scope":{"REPLACE_DIRECTION_FIELD":["REPLACE_AP_VALUE"]},"brands":{"REPLACE_SUPPLIER_ID":"ERP中的品牌名称"},"request":{"end":"REPLACE_END_DATE_PARAM","page":"REPLACE_PAGE_PARAM","size":"REPLACE_SIZE_PARAM","date_format":"date","first_page":1,"fixed":{"REPLACE_SCOPE_PARAM":"REPLACE_AP_VALUE"}},"response":{"code":"REPLACE_CODE_PATH","success":"REPLACE_SUCCESS_VALUE","total":"REPLACE_TOTAL_PATH","records":"REPLACE_ROWS_PATH"},"fields":{"brand":"REPLACE_SUPPLIER_ID_PATH","balance":"REPLACE_ENDING_PAYABLE_BALANCE_PATH"},"as_of_source":"requested_end","revision_source":"requested_end"}],
   }},
   spend:{agent_id:'',account_ids:[''],eligible_field:'cash_cost',unit:'fen'},
+  qianchuan_mcp:{account_ids:['']},
   qianchuan_spend:{
     accounts:[{id:'',product:'巨量千川',balance_endpoint:'qianchuan'}],
     qianchuan_spend:{records:'list',fields:['stat_cost'],spend:'stat_cost',eligible:'stat_cost',unit:'yuan',filtering:{}}
@@ -38,11 +39,11 @@ const templates={
 const authChannels=['jackyun_auth','ocean_mcp'];
 const platforms=[
   {name:'吉客云',channels:['jackyun','stock','supplier']},
-  {name:'巨量引擎与千川',channels:['spend','qianchuan_spend','account_balance','wallet']},
+  {name:'巨量引擎与千川',channels:['spend','qianchuan_spend','qianchuan_mcp','account_balance','wallet']},
   {name:'平台授权',channels:authChannels}
 ];
 const realtime=new Set(['stock','account_balance','wallet']);
-const spend=new Set(['spend','qianchuan_spend']);
+const spend=new Set(['spend','qianchuan_spend','qianchuan_mcp']);
 const labels={
   agent_id:'代理商 ID',account_ids:'广告账户 ID',account_id:'账户 ID',account_type:'账户类型',wallets:'钱包编号对应关系',
   wallet:'ERP 钱包编号',wallet_id:'钱包编号字段',available_balance:'可用余额字段',eligible_field:'合格消耗字段',
@@ -135,6 +136,7 @@ export async function renderCenter(ui){
   const current=()=>channels().find(c=>c.channel===selected);
   const choices=p=>p.channels.map(key=>channels().find(c=>c.channel===key)).filter(Boolean);
   const isAuth=()=>authChannels.includes(selected);
+  const isDaily=()=>selected==='qianchuan_mcp';
   const isJack=()=>selected==='jackyun_auth'||platforms[0].channels.includes(selected);
   const dateDefault=()=>spend.has(selected)?dayBefore(model.today):model.today;
   const q=sel=>root.querySelector(sel);
@@ -154,20 +156,38 @@ export async function renderCenter(ui){
     selected=channel;tabState.channel=channel;paint();
   }
   function drawFields(){
+    if(isDaily()&&!advanced){
+      const ids=config.account_ids;
+      q('[data-editor]').innerHTML='<label>采集范围<select name="scope"><option value="ids">指定投放账户</option>'+
+        '<option value="all"'+(!ids.length?' selected':'')+'>ERP 已绑定的全部千川账户（含后续新增）</option></select></label>'+
+        '<label>千川投放账户 ID（每行一个）<textarea rows="5" name="ids" spellcheck="false"'+disabled(!ids.length)+'>'+
+        e(ids.join('\n'))+'</textarea></label><p>最多 50 个账户。填写方舟投放账户 ID 后保存并测试，核对开户主体后再绑定客户。勿填代理商或店铺 ID。</p>';
+      q('[data-toggle]').textContent='高级 JSON';
+      return;
+    }
     editor=fieldEditor(config,e);
     q('[data-editor]').innerHTML=advanced?
       '<label class="cc-raw">配置 JSON（不含凭证）<textarea rows="14" spellcheck="false">'+e(JSON.stringify(config,null,2))+'</textarea></label>':
       '<div class="cc-fields">'+editor.html+'</div>';
     q('[data-toggle]').textContent=advanced?'返回字段编辑':'高级 JSON';
   }
-  function readFields(){
+  function readFields(saving=false){
     if(advanced){
       let value;
       try{value=JSON.parse(q('.cc-raw textarea').value);}
       catch{throw Error('请检查配置 JSON 的括号、引号和逗号');}
       if(!value || value.channel!==selected)throw Error('配置的 channel 必须为 '+selected);
       config=value;
+    }else if(isDaily()){
+      const all=q('[name=scope]').value==='all';
+      const ids=all?[]:q('[name=ids]').value.trim().split(/[\s,，]+/);
+      config={channel:selected,account_ids:ids};
     }else config=editor.read(q('[data-editor]'));
+    if(isDaily()){
+      const ids=config.account_ids;
+      if(!Array.isArray(ids)||ids.length>50||ids.some(id=>typeof id!=='string'||(saving||id)&&!/^\d+$/.test(id))||new Set(ids).size!==ids.length)
+        throw Error('请填写最多 50 个不重复的投放账户 ID。JSON 中请将每个数字 ID 写成字符串。');
+    }
     return config;
   }
   function credential(){
@@ -192,6 +212,7 @@ export async function renderCenter(ui){
     const blocked=gated(), c=current(), stale=version!==c.version;
     const day=isAuth()?model.today:q('[name=day]').value;
     const badDay=!day||day>dateDefault();
+    if(isDaily())q('[data-daily]').disabled=badDay||submitting||current().busy;
     q('[data-op=test]').disabled=blocked||badDay;
     if(!isAuth()){
       q('[data-op=preview]').disabled=blocked||badDay;
@@ -209,8 +230,36 @@ export async function renderCenter(ui){
       b.disabled=blocked||!r||(r.action==='sync'&&!canSync(safeDay(r.day)));
     }
   }
+  async function showDaily(){
+    const output=q('[data-reconciliation]'),day=q('[name=day]').value;
+    if(!day||day>dateDefault())throw Error('请选择昨日或更早的业务日期');
+    const pending=document.createElement('p');
+    pending.textContent='正在查询已同步数据…';
+    output.replaceChildren(pending);
+    try{
+      const {rows}=await api(endpoint+'?daily='+encodeURIComponent(day),{signal});
+      if(signal?.aborted||!pending.isConnected)return;
+      if(!rows.length){pending.textContent=day+' 暂无已同步数据，请先预览并同步。';return;}
+      const total=rows.reduce((sum,r)=>sum+r.cost_cents,0);
+      output.innerHTML='<p>'+e(day)+' · '+rows.length+' 个账户 · 全域合计 '+e(ui.money(total))+'</p>'+
+        '<div class="table-wrap"><table><thead><tr><th>客户</th><th>千川投放账户 ID</th><th>全域消耗</th><th>ERP 账本</th><th>差额（全域减账本）</th></tr></thead><tbody>'+
+        rows.map(r=>'<tr><td>'+e(r.customer)+'</td><td>'+e(r.advertiser_id)+'</td><td>'+e(ui.money(r.cost_cents))+
+          '</td><td>'+(r.ledger_cents==null?'暂无账本记录':e(ui.money(r.ledger_cents)))+'</td><td>'+e(ui.money(r.difference_cents))+'</td></tr>').join('')+
+        '</tbody></table></div><p>账本可能包含其他投放类型，差额仅供核对。</p>';
+    }catch(error){
+      if(pending.isConnected&&!signal?.aborted){pending.remove();throw error;}
+    }
+  }
   function update(){
     const c=current(), history=runs();
+    if(editable&&isDaily()){
+      const check=model.qianchuan_check;
+      q('[data-check]').innerHTML=!check?'': '<h3>最近一次账户核对 · '+e(check.day)+'</h3>'+
+        '<div class="table-wrap"><table><thead><tr><th>投放 ID</th><th>平台开户主体</th><th>ERP 客户</th><th>核对结果</th></tr></thead><tbody>'+
+        check.rows.map(r=>'<tr><td>'+e(r.advertiser_id)+'</td><td>'+e(r.company)+'</td><td>'+e(r.customer||'未绑定')+'</td><td>'+
+          (r.matched?'一致':'需人工核实')+'</td></tr>').join('')+'</tbody></table></div>';
+    }
+    if(editable&&isDaily()&&c.busy)q('[data-reconciliation]').replaceChildren();
     const host=q('.cc-log');
     q('.cc-status').textContent=stateName(c);
     q('.cc-version').textContent='配置版本 '+c.version+' · '+(isAuth()?'仅手动测试':c.interval?'每 '+c.interval+' 分钟':'定时已关');
@@ -248,7 +297,7 @@ export async function renderCenter(ui){
     const live=realtime.has(selected);
     version=c.version;
     config=clone(c.config||{channel:selected,...templates[selected]});
-    const status=c.has_secret?'已配置，留空沿用原凭证':isJack()?'留空优先使用吉客云共享授权，未配置时使用服务端 CLI':'请填写平台访问令牌';
+    const status=c.has_secret?'已配置，留空沿用原凭证':isJack()?'留空优先使用吉客云共享授权，未配置时使用服务端 CLI':isDaily()?'请填写千川 MCP 的 API Key':'请填写平台访问令牌';
     const secretInput=(name,label)=>'<label>'+label+'<input name="'+name+'" type="password" autocomplete="new-password" placeholder="不回显已保存凭证"></label>';
     root.innerHTML='<div class="cc-home"><div class="cc-nav"><nav aria-label="接入平台">'+platforms.filter(p=>choices(p).length).map(p=>
       '<button type="button" data-channel="'+e(choices(p)[0].channel)+'" aria-pressed="'+(platform===p)+'">'+e(p.name)+
@@ -260,8 +309,8 @@ export async function renderCenter(ui){
       '<p class="cc-notice" role="status" aria-live="polite"></p>'+
       (editable?isAuth()?authPanel(secretInput):'<div class="cc-grid"><section class="cc-card cc-config"><div class="cc-between"><h3>授权与字段映射</h3>'+
       '<button type="button" data-toggle>高级 JSON</button></div><p>'+status+'</p><div class="cc-fields cc-secret">'+
-      (isJack()?secretInput('app_key','应用 Key')+secretInput('app_secret','应用 Secret'):'<div class="cc-wide">'+secretInput('token','访问令牌 Access Token')+'</div>')+
-      '</div><p>凭证仅填在授权栏。请用真实账套、平台编号和字段替换示例。</p>'+
+      (isJack()?secretInput('app_key','应用 Key')+secretInput('app_secret','应用 Secret'):'<div class="cc-wide">'+secretInput('token',isDaily()?'千川 MCP API Key':'访问令牌 Access Token')+'</div>')+
+      '</div><p>凭证仅填在授权栏。'+(isDaily()?'仅读取全域投放消耗，暂存用于对账，不改写账本、合格消耗或返点。':'请用真实账套、平台编号和字段替换示例。')+'</p>'+
       '<div data-editor></div><div class="cc-between cc-bottom"><button type="button" data-op="clear">清除配置</button>'+
       '<button type="button" class="primary" data-op="save">保存配置</button></div></section>'+
       '<div class="cc-side"><section class="cc-card"><div class="cc-between"><h3>手动任务</h3><button type="button" data-op="test">测试连接</button></div>'+
@@ -274,6 +323,8 @@ export async function renderCenter(ui){
       '<p>订单和应付每天先复核昨日，再采集今日。消耗取昨日，余额和库存取实时快照。修改配置后需重新预览并开启。</p>'+
       '<button type="button" data-op="schedule">应用定时设置</button></section></div></div>':
       '<p class="cc-readonly">'+(model.demo?'演示环境仅展示状态和历史，不连接真实平台。':'当前岗位仅可查看通道状态与任务记录。')+'</p>')+
+      (editable&&isDaily()?'<section class="cc-card"><div class="cc-between"><h3>千川全域对账</h3><button type="button" data-daily>查询所选日已同步数据</button></div>'+
+        '<div data-check></div><div data-reconciliation aria-live="polite"></div></section>':'')+
       '<section class="cc-card"><div class="cc-between"><h3>运行记录</h3><small>按通道筛选最近 50 条任务</small></div><div class="cc-log"></div></section></div>';
     if(editable&&!isAuth())drawFields();
     update();
@@ -306,7 +357,7 @@ export async function renderCenter(ui){
       if(!data.secret)throw Error('请填写完整的应用凭证');
       if(c.configured&&!confirm('确认替换「'+c.name+'」的云端凭证？'))return;
     }else if(action==='save'){
-      data.config=readFields();data.secret=credential();data.interval=0;
+      data.config=readFields(true);data.secret=credential();data.interval=0;
       if(c.interval&&!confirm('保存会关闭本通道定时任务，需要重新预览并开启。继续保存？'))return;
     }else if(action==='clear'){
       if(!confirm(isAuth()?'确认清除「'+c.name+'」云端凭证？使用该凭证的通道可能受影响。':'清除「'+c.name+'」配置及凭证并停止定时任务？此操作无法撤销。'))return;
@@ -348,9 +399,13 @@ export async function renderCenter(ui){
   }
   root.oninput=ev=>{
     if(ev.target.closest('.cc-config'))dirty=true;
+    if(editable&&isDaily()&&ev.target.name==='day')q('[data-reconciliation]').replaceChildren();
     applyGates();
   };
-  root.onchange=()=>applyGates();
+  root.onchange=ev=>{
+    if(editable&&isDaily()&&ev.target.name==='scope')q('[name=ids]').disabled=ev.target.value==='all';
+    applyGates();
+  };
   root.onclick=async ev=>{
     const button=ev.target.closest('button');
     if(!button||submitting||button.disabled)return;
@@ -362,7 +417,8 @@ export async function renderCenter(ui){
       }else if('reload' in d){
         if(!dirty||confirm('重新载入会放弃未保存的修改，是否继续？'))await reload(true);
       }else if(editable){
-        if('toggle' in d){
+        if('daily' in d&&isDaily())await showDaily();
+        else if('toggle' in d){
           readFields();advanced=!advanced;drawFields();
         }else if('array' in d){
           readFields();

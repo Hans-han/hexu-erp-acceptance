@@ -14,4 +14,4 @@ COPY *.py ./
 COPY static ./static
 USER 10001:10001
 EXPOSE 8000
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "3", "--timeout", "90", "--access-logfile", "-", "--error-logfile", "-", "server:application"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "3", "--timeout", "90", "--access-logfile", "-", "--access-logformat", "%(h)s %(m)s %(U)s %(s)s %(b)s", "--error-logfile", "-", "server:application"]

@@ -75,6 +75,39 @@ class ServerSuite(unittest.TestCase):
     def login(self):
         self.assertEqual(self.b.call("/api/login", {"username":"demo","password":self.demo_password})[0], 200)
 
+    def test_profit_http_preview_and_concurrent_save(self):
+        from ads import today, DAY
+        self.login()
+        d = today()
+        body = dict(client="山野研究所", quality_bps=1000, first_bps=1000, customer_bps=100,
+                    ref_start=str(d-14*DAY), ref_end=str(d-8*DAY), start=str(d-7*DAY), end=str(d-DAY))
+        path = "/api/ads/profit-preview"
+        self.assertEqual(Browser().call(path, body)[0], 401)
+        self.assertEqual(self.b.call(path, body, csrf=False)[0], 403)
+        status, result = self.b.call(path, body)
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["material_pct"], 0.5)
+        body.update(version=result["version"], _actor="伪造")
+        barrier = Barrier(2)
+
+        def save():
+            browser = Browser()
+            browser.sid, browser.csrf = self.b.sid, self.b.csrf
+            barrier.wait(timeout=5)
+            return browser.call("/api/ads/profits", body)
+
+        with ThreadPoolExecutor(2) as pool:
+            requests = [pool.submit(save) for _ in range(2)]
+            records = [f.result() for f in requests]
+        self.assertEqual([s for s,_ in records], [200,200], records)
+        self.assertEqual(records[0][1]["id"], records[1][1]["id"])
+        self.assertEqual(records[0][1]["actor"], "demo")
+        self.assertEqual(self.b.call("/api/ads/profits", dict(body, quality_bps=900))[0], 409)
+        status, history = self.b.call("/api/ads/profits?client=山野研究所")
+        self.assertEqual(status, 200)
+        self.assertEqual(history["rows"], [records[0][1]])
+
     def test_demo_quick_login_is_confined_to_local_demo(self):
         self.assertEqual(self.b.call("/api/login", {"demo":True},host="localhost")[1]["username"], "demo")
         self.assertEqual(self.b.call("/api/login", {"demo":True,"username":"other"},host="localhost")[0],400)

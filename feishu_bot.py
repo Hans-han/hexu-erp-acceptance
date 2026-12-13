@@ -121,6 +121,71 @@ def open_receipts(path):
     return db
 
 
+AGENT_HELP = {
+    "ads": "广告助手 · 昨天的广告消耗、余额预警、查询返点、查询垫款",
+    "distribution": "分销助手 · 订单 <订单号>、库存 <SKU>、商品 <SKU>、待认领、经营汇总",
+}
+PAGES = {
+    "get_ad_report": "ads", "get_rebates": "rebates", "get_advances": "advances",
+    "get_stock": "inventory", "find_order": "orders", "get_overview": "dashboard",
+    "get_settlement": "settlements", "get_supplier_bills": "supplier",
+    "list_pending_claims": "fulfillment",
+}
+
+
+def agent_reply(sender, text, query):
+    from feishu_cards import render
+    # In scoped mode never fall through to legacy permissions, including old commands.
+    scopes = json.loads(os.environ["ERP_FEISHU_AGENT_SCOPES"])
+    enabled = scopes.get(sender, []) if isinstance(scopes, dict) else []
+    if not isinstance(enabled, list) or not enabled or any(k not in AGENT_HELP for k in enabled):
+        return "未开通业务助手，请联系管理员。"
+    text = text.strip()
+    help_text = "禾序 ERP · 只读查询\n" + "\n".join(AGENT_HELP[k] for k in AGENT_HELP if k in enabled)
+    if text in ("帮助", "菜单", "你好", ""):
+        return render(help_text)
+    prefix = re.match(r'^(广告|分销)(?:助手)?[：:\s]*',text)
+    if prefix:
+        agent = "ads" if prefix[1]=="广告" else "distribution"
+        text = text[prefix.end():].strip()
+    elif re.search("消耗|余额预警|返点|垫款|回款|可投|返利",text):
+        agent = "ads"
+    elif re.search("订单|库存|商品|经营汇总|待认领|应收|应付|品牌原单",text):
+        agent = "distribution"
+    elif len(enabled)==1:
+        agent = enabled[0]
+    else:
+        return render(help_text)
+    if agent not in enabled:
+        return "当前账号未开通此业务。发送“帮助”查看可用查询。"
+    if not text:
+        return render(AGENT_HELP[agent])
+    if agent=="distribution" and text.split()[0] in ("订单","库存","商品"):
+        view = {"订单": "orders", "库存": "inventory", "商品": "products"}[text.split()[0]]
+        return render(answer(text, query), view)
+    if (agent=="ads" and text=="余额预警") or (agent=="distribution" and text in ("经营汇总","待认领")):
+        report = query(text, "")
+        view = {"余额预警": "ads", "待认领": "fulfillment", "经营汇总": "dashboard"}[text]
+        return render(report_text(text, report), view, report)
+    response = query(agent,text)
+    result = response["answer"]
+    origin = os.getenv("ERP_FEISHU_WEB_URL","")
+    tools = response.get("tools",[])
+    if os.getenv("ERP_FEISHU_CARDS") == "1":
+        view = PAGES.get(tools[0]) if tools else None
+        return render(result, view, response.get("detail"))
+    if origin and tools and tools[0] in PAGES:
+        from erp_cli import checked_url
+        from urllib.parse import urlencode
+        origin = checked_url(origin)
+        if not origin.startswith("https://"):
+            raise ValueError("飞书明细入口必须为 HTTPS")
+        detail = response.get("detail",{})
+        params = {k:detail[k] for k in ("date","balance_date") if re.fullmatch(r"\d{4}-\d{2}-\d{2}",str(detail.get(k,"")))}
+        result += "\n查看业务页 " + origin + "/#" + PAGES[tools[0]] + ("?"+urlencode(params) if params else "")
+    return result
+
+
 def handle(event, users, db, query, reply, now=None):
     now = int(time.time() if now is None else now)
     if not authorized(event, users, now):
@@ -135,7 +200,10 @@ def handle(event, users, db, query, reply, now=None):
     try:
         report_users = os.getenv("ERP_FEISHU_REPORT_OPEN_IDS", "")
         reports = bool(report_users) and event["sender_id"] in allowlist(report_users)
-        text = answer(event["content"], query, reports)
+        if "ERP_FEISHU_AGENT_SCOPES" in os.environ:
+            text = agent_reply(event["sender_id"], event["content"], query)
+        else:
+            text = answer(event["content"], query, reports)
     except Exception:
         logging.warning("ERP 查询失败；请检查只读账号和服务状态")
         text = "ERP 暂时无法查询。请稍后重发指令或联系管理员。"
@@ -161,8 +229,12 @@ def lark_env():
 
 
 def reply_lark(mid, text, key):
+    flags = ["--text", "-"]
+    if isinstance(text, dict):
+        flags = ["--msg-type", "interactive", "--content", "-"]
+        text = json.dumps(text, ensure_ascii=False)
     result = subprocess.run(["lark-cli","im","+messages-reply","--as","bot","--message-id",mid,
-                             "--text","-","--idempotency-key",key,"--format","json"],
+                             *flags,"--idempotency-key",key,"--format","json"],
                             input=text, text=True, capture_output=True, timeout=12, env=lark_env())
     if result.returncode or json.loads(result.stdout).get("ok") is not True:
         raise RuntimeError("飞书回复未确认")
@@ -174,6 +246,9 @@ def query_erp(cmd, key):
     with client.session(os.environ["ERP_FEISHU_ERP_USER"], password=os.environ["ERP_FEISHU_ERP_PASSWORD"]) as identity:
         if identity["role"] != "viewer":
             raise ValueError("飞书机器人需要只读 ERP 账号")
+        if cmd in AGENT_HELP:
+            return client.request("/api/assistant", data=dict(agent=cmd,model="builtin",
+                messages=[dict(role="user",content=key)]), headers={"X-CSRF-Token":identity["csrf"]})
         if cmd in REPORTS:
             return summary(client, REPORTS[cmd])
         if cmd == "订单":

@@ -20,7 +20,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie, CookieError
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from wsgiref.simple_server import make_server
+from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import notifications
 import access
@@ -32,6 +32,7 @@ import finance_control
 import workbench_mcp
 import integration_api
 import center
+import feishu_sso
 import ads
 import jobs
 import products
@@ -166,6 +167,7 @@ def initialize():
             elif demo_mode():
                 supplier.seed(db)  # An existing v1 demo already contains its sample orders.
         center.init(db)
+        feishu_sso.init(db)
         audit_log.init(db)
         path.chmod(0o600)
 
@@ -197,7 +199,7 @@ def session_info(row):
 
 def session(db, environ):
     sid = cookie_value(environ)
-    if not sid:
+    if not sid or not feishu_sso.session_valid(sid):
         return None
     return db.execute("""SELECT u.id,u.name,CASE WHEN EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id) THEN 'customer' WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
         JOIN erp_users u ON u.id=s.user_id LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)""",
@@ -330,6 +332,8 @@ def route(environ):
         raise ResponseError(405, "请求方法不支持")
     if path in ("/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-protected-resource"):
         return workbench_mcp.metadata(environ)
+    if path in feishu_sso.PATHS:
+        return feishu_sso.endpoint(environ)
     if path == "/mcp":
         return workbench_mcp.endpoint(environ)
     if path == "/healthz" and method in ("GET","HEAD"):
@@ -418,8 +422,8 @@ def route(environ):
                     raise ResponseError(403,"账号管理权限校验失败")
                 check_user(data.get("username"),data.get("password"))
                 new_hash=hash_password(data["password"])
-            preview=path=="/api/jobs/import" and data.get("preview") is True
-            prepare_first = (path in ("/api/jobs/generate","/api/products/assets","/api/products/web-preview")
+            preview=path=="/api/ads/profit-preview" or (path=="/api/jobs/import" and data.get("preview") is True)
+            prepare_first = (path in ("/api/assistant","/api/jobs/generate","/api/products/assets","/api/products/web-preview")
                              or bool(re.fullmatch(r"/api/jobs/reports/\d+/retry",path)))
             if path != "/api/login":
                 db.execute("BEGIN" if prepare_first or preview else "BEGIN IMMEDIATE")
@@ -430,6 +434,7 @@ def route(environ):
         if path == "/api/session" and method == "GET":
             value = session_info(who)
             value["local_demo"] = local_demo_allowed(environ)
+            value["feishu_sso"] = not demo_mode() and feishu_sso.enabled()
         elif path == "/api/login" and method == "POST":
             value, headers = login(db, environ, data)
             audit_log.identify(environ,value["username"])
@@ -459,8 +464,32 @@ def route(environ):
                 value=portal.read(db,who["id"],query)
             elif path=="/api/portal":
                 raise ResponseError(403,"请使用客户账号")
+            elif path=="/api/assistant":
+                import assistant
+                if method=="GET":
+                    value=assistant.options(who,demo_mode())
+                else:
+                    # No transaction during provider I/O. Recheck identity before any ERP read.
+                    db.commit()
+                    tool,args=assistant.plan(data,who,demo_mode(),environ)
+                    db.execute("BEGIN")
+                    current=session(db,environ)
+                    if not current or current["id"]!=who["id"] or current["role"]!=who["role"]:
+                        raise ResponseError(403,"会话或权限已变化，请重新登录")
+                    detail={}
+                    answer=assistant.render(db,tool,args,detail)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    audit_log.begin(db,environ)
+                    value=dict(answer=answer,detail=detail,model=data["model"],tools=[tool] if tool else [])
             elif path=="/api/center" and method=="GET":
-                value=center.status(db,who["role"]=="admin",demo_mode())
+                if "daily" in query:
+                    if who["role"]!="admin" or demo_mode():
+                        raise ResponseError(403,"仅正式环境管理员可以查阅千川对账明细")
+                    import qianchuan_import
+                    value={"rows":qianchuan_import.list_daily(db,query["daily"])}
+                else:
+                    value=center.status(db,who["role"]=="admin",demo_mode())
             elif path=="/api/center" and method=="POST":
                 if who["role"]!="admin" or demo_mode():
                     raise ResponseError(403,"仅正式环境管理员可以管理连接")
@@ -581,7 +610,7 @@ def route(environ):
                     value=jobs.api(db,method,subpath,data,query,prepared=parsed_csv)
                 else:
                     value = MODULES[parts[2]].api(db, method, subpath, data, query)
-                if method == "POST":
+                if method == "POST" and path != "/api/ads/profit-preview":
                     db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,?)",
                                (who["id"], path[:200], dt.datetime.now(dt.timezone.utc).isoformat()))
         if method=="POST" and preview:
@@ -636,7 +665,7 @@ def application(environ, start_response):
            "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; "
            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     headers = [("Content-Type", media + ("; charset=utf-8" if media.startswith("text/") or media=="application/json" else "")),
-               ("Referrer-Policy","same-origin"), ("X-Content-Type-Options","nosniff"),
+               ("Referrer-Policy","no-referrer" if environ.get("PATH_INFO") in feishu_sso.PATHS else "same-origin"), ("X-Content-Type-Options","nosniff"),
                ("Content-Security-Policy",csp), ("X-Frame-Options","DENY")] + extras
     if status != 304:
         headers.append(("Content-Length",str(len(body))))
@@ -687,6 +716,12 @@ def maintain_user(db, name, password, requested_role=None):
         audit_log.finish(db,env,dict(role=role,operation=operation))
 
 
+class RequestHandler(WSGIRequestHandler):
+    def log_request(self, code="-", size="-"):
+        # OAuth callbacks carry single-use credentials in the query string.
+        self.log_message('"%s %s" %s %s', self.command, self.path.partition("?")[0], code, size)
+
+
 def main():
     parser = argparse.ArgumentParser(description="禾序 ERP")
     parser.add_argument("--demo", action="store_true", help="使用隔离的演示数据库")
@@ -707,7 +742,7 @@ def main():
         print("账号已保存。")
     elif not args.init:
         print(f"禾序 ERP   http://127.0.0.1:{args.port}", flush=True)
-        with make_server("127.0.0.1", args.port, application) as httpd:
+        with make_server("127.0.0.1", args.port, application, handler_class=RequestHandler) as httpd:
             httpd.serve_forever()
 
 

@@ -13,9 +13,9 @@ import platform_auth
 from integration_api import SOURCES as BUSINESS_SOURCES
 from sync_cycle import SHANGHAI
 
-SOURCES = {**BUSINESS_SOURCES, **platform_auth.CHANNELS}
+SOURCES = {**BUSINESS_SOURCES, **platform_auth.CHANNELS, 'qianchuan_mcp':'千川 MCP 全域日耗'}
 JK = {'jackyun','stock','supplier'}
-SPEND = {'spend','qianchuan_spend'}
+SPEND = {'spend','qianchuan_spend','qianchuan_mcp'}
 LIVE = {'account_balance','wallet','stock'}
 ACTIVE = "state IN ('queued','running')"
 
@@ -25,6 +25,8 @@ def init(db):
     CREATE TABLE IF NOT EXISTS platform_config(
       channel TEXT PRIMARY KEY,version INTEGER NOT NULL,config TEXT,credential TEXT,
       interval INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,closed_day TEXT);
+    CREATE TABLE IF NOT EXISTS qianchuan_check(
+      run_id INTEGER PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS platform_runs(
       id INTEGER PRIMARY KEY,channel TEXT NOT NULL,version INTEGER NOT NULL,actor TEXT NOT NULL,
       action TEXT NOT NULL,day TEXT NOT NULL,state TEXT NOT NULL,message TEXT NOT NULL,
@@ -64,6 +66,9 @@ def put_secret(db,secret):
 
 
 def adapter(channel):
+    if channel == 'qianchuan_mcp':
+        import qianchuan_mcp
+        return qianchuan_mcp
     if channel in platform_auth.CHANNELS:
         return platform_auth
     if channel in JK:
@@ -90,7 +95,15 @@ def status(db,admin,demo):
             configured=bool(row and row['config']),has_secret=bool(row and row['credential']),
             interval=row['interval'] if row else 0,previewed=bool(days),preview_days=days,busy=bool(busy)))
     runs=[dict(r) for r in db.execute("SELECT * FROM platform_runs ORDER BY id DESC LIMIT 50")]
-    return dict(channels=channels,runs=runs,today=now().date().isoformat(),demo=demo)
+    result=dict(channels=channels,runs=runs,today=now().date().isoformat(),demo=demo)
+    if admin and not demo:
+        item=db.execute('''SELECT r.day, c.result FROM platform_runs r
+            JOIN platform_config p ON p.channel=r.channel AND p.version=r.version
+            JOIN qianchuan_check c ON c.run_id=r.id WHERE r.state='success'
+            AND r.channel='qianchuan_mcp' AND r.action='test' ORDER BY r.id DESC LIMIT 1''').fetchone()
+        if item:
+            result['qianchuan_check']=dict(day=item[0],rows=json.loads(item[1]))
+    return result
 
 
 def enqueue(db,row,actor,action,day,automatic=False):
@@ -132,6 +145,8 @@ def submit(db,data,env):
         raise ValueError('配置已更新，请刷新后再操作')
     if db.execute(f"SELECT 1 FROM platform_runs WHERE channel=? AND {ACTIVE}",(key,)).fetchone():
         raise ValueError('该通道正在采集或排队，请等待完成')
+    if key=='qianchuan_mcp' and action in ('save','clear','test'):
+        db.execute('DELETE FROM qianchuan_check')
     if action in ('save','clear'):
         if key=='jackyun_auth':
             # Old previews must never authorize imports from a different tenant.
@@ -163,6 +178,8 @@ def submit(db,data,env):
                 mod.validate(cfg)
                 if auth and secret:
                     mod.validate_secret(key,secret)
+                if key=='qianchuan_mcp' and secret:
+                    mod.validate_key(secret)
                 if key in JK and secret:
                     mod.validate_secret(secret)
             except (KeyError,TypeError,ValueError,AttributeError,IndexError,RecursionError):
@@ -247,7 +264,10 @@ def execute_job(db,job):
             counts=mod.run(db,json.loads(cfg['config']),secret,job['action'],job['day'])
         except mod.CenterError as exc:
             return 'failed',str(exc)[:180]
-    labels={'tools':'发现工具（首批，未核实业务账户）','rows':'记录','authorized_accounts':'授权账户','read':'读取','inserted':'新增','updated':'更新',
+    if key=='qianchuan_mcp' and job['action']=='test':
+        with db:
+            db.execute('INSERT INTO qianchuan_check VALUES (?,?)',(job['id'],json.dumps(counts['matches'])))
+    labels={'duplicates':'重复','accounts':'已核对账户','tools':'发现工具（首批，未核实业务账户）','rows':'记录','authorized_accounts':'授权账户','read':'读取','inserted':'新增','updated':'更新',
             'unchanged':'无变化','pending':'待认领','requests':'请求','duplicate':'重复','stale':'过期'}
     return 'success',' · '.join(f'{label} {counts[k]}' for k,label in labels.items()
                                  if type(counts.get(k))==int) or '执行成功'

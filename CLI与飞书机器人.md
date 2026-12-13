@@ -69,3 +69,43 @@ python3 erp_cli.py sheet-import --spreadsheet-token "$SHEET_TOKEN" --sheet-id "$
 例如运行 `python3 erp_cli.py --demo alerts`。CLI 金额单位为分，机器人显示元。机器人最多列出 8 行。
 
 上述三条飞书指令默认关闭。将有权查看跨客户经营数据的员工 open_id 同时加入 ERP_FEISHU_ALLOWED_OPEN_IDS 和 ERP_FEISHU_REPORT_OPEN_IDS，均用逗号分隔。普通白名单用户保留原有订单、库存、商品精确查询。
+
+## 手机和电脑共用的飞书入口
+
+手机从飞书私聊进入，电脑可从同一个机器人或内部 ERP 网站进入。两端查同一套业务数据，飞书可返回短文本或卡片，网页负责筛选、导出、录入和审批。飞书聊天历史与网页助手分别保留，不同步会话。可在飞书工作台配置网页入口。
+
+### 启用分业务查询
+
+机器人进程使用已有只读服务账号和私聊白名单。增加以下环境变量后重启机器人。示例中的标识均为占位符。
+
+```ini
+ERP_FEISHU_ALLOWED_OPEN_IDS=ou_ads,ou_distribution,ou_manager
+ERP_FEISHU_AGENT_SCOPES={"ou_ads":["ads"],"ou_distribution":["distribution"],"ou_manager":["ads","distribution"]}
+ERP_FEISHU_WEB_URL=https://erp.example.com
+```
+
+- 仅将有权查看所属业务跨客户数据的内部员工加入对应权限组。启用后以业务分组替代旧汇总名单，原有精确查询也受分组限制。未分组用户没有查询权限。未设置分组变量时保留旧版行为。
+- 发送「菜单」查看本人可用查询。广告可发「广告 昨天的消耗」「广告 查询返点」「余额预警」，分销可发「分销 待认领」「分销 库存 SKU-001」「订单 DD-001」。飞书使用内置只读查询，不把消息转发给外部大模型。机器人仅接收授权用户私聊，保留消息去重。
+- 网页根地址可选，只填对应内部 ERP 的 HTTPS 站点。没有正式站点先省略，不填公开演示地址或回环地址。通过助手查询时，支持的结果可带业务页链接，广告页带入查询日期。收件人需另行登录 ERP，链接不传递登录权限。
+- 上线前使用广告、分销、双岗和未授权四类员工在手机及电脑分别测试，确认查询范围、日报日期、网页登录和重复消息。私聊查询使用机器人只读账号，网页登录后使用个人账号。
+
+## 飞书网页登录与卡片
+
+1. 在内部正式站点启用 HTTPS，反向代理转发原始 Host，访问日志只保留路径，不记录授权回调查询串。使用独立窗口或飞书内置浏览器，ERP 禁止第三方 iframe 嵌入。
+2. 为飞书自建应用配置网页入口。手机使用 `https://erp.example.com/auth/feishu/start?view=mobile`，电脑可用 `https://erp.example.com/auth/feishu/start?view=dashboard`。重定向地址填 `https://erp.example.com/auth/feishu/callback`。将示例域名全部替换为同一内部站点。
+3. 仅向 web 进程注入以下配置，保留安全 Cookie。已有部署先运行初始化迁移再更新 web。密钥由部署环境注入，禁止提交到仓库。
+
+```dotenv
+ERP_SECURE_COOKIE=1
+ERP_FEISHU_SSO_ORIGIN=https://erp.example.com
+ERP_FEISHU_SSO_APP_ID=cli_example
+ERP_FEISHU_SSO_APP_SECRET=REPLACE_IN_PRIVATE_ENV
+ERP_FEISHU_SSO_TENANT_KEY=example_tenant
+ERP_FEISHU_SSO_USERS='{"ou_example":"alice"}'
+```
+
+4. 使用该应用对应的 open_id 一对一绑定已有的启用员工。拒绝管理员、客户、停用账号及其他租户。不会自动开户。网页延用 ERP 岗位权限，内部只读员工可能看到广告与分销两类数据。机器人分组不会限制网页范围。未获准查看完整后台的员工请勿绑定。
+5. 先验证网页授权，再在已启用业务分组的机器人进程中设置 `ERP_FEISHU_CARDS=1` 及同一站点的 `ERP_FEISHU_WEB_URL`。私聊发送「菜单」或「广告 昨天的消耗」，检查卡片上的工作台和明细按钮。卡片只跳转，不执行写操作。关闭卡片可恢复文字回复。
+6. 登录验证有效期五分钟，同一浏览器请完成最近一次登录。授权回调只能使用一次。更改映射并重新加载配置会使全部飞书登录会话失效。离职时同时停用 ERP 员工、移除网页登录映射和私聊白名单并重启对应服务。
+
+本地演示仅验证布局、查询和模型切换。运行 `python3 -m unittest test_feishu_sso test_feishu_bot test_feishu_cards` 可验证模拟身份响应、重放保护与卡片构造。上线前另需用真实租户验证手机、电脑授权回跳、卡片呈现及未授权用户拒绝访问。

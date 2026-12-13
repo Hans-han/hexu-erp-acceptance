@@ -6,12 +6,14 @@ OPERATIONS = {
 }
 FINANCE = {
     "trade": {"refunds","payments","retail-price","dispatch-reversals"},
-    "ads": {"allocations","policies","confirmations","advances","repayments","deposits","deposit-applications","deposit-adjustments"},
+    "ads": {"profits","allocations","policies","confirmations","advances","repayments","deposits","deposit-applications","deposit-adjustments"},
     "supplier": {"import","link"},
 }
 
 
 def permits(role, path, data):
+    if path in ("/api/assistant","/api/ads/profit-preview"):
+        return role in ("admin","editor","viewer","operations","finance")
     if path=="/api/center":
         return role=="admin"
     if path=="/api/finance-control":

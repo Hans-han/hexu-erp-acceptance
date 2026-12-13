@@ -1,3 +1,5 @@
+import {mountAssistant} from './assistant.js';
+let disposeAssistant;
 const app = document.getElementById('app');
 const notices = document.getElementById('notices');
 const symbols = {
@@ -33,8 +35,9 @@ symbols.fulfillment=symbols.check;
 symbols.connections=symbols.user;
 symbols.center='<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M10 6h7v5m-3 7H7v-5"/>';
 symbols.cashdesk=symbols.cash;
+symbols.mobile='<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/>';
 const sections = [
-  ['工作台',[['dashboard','经营总览'],['board','作业看板']]],
+  ['工作台',[['dashboard','经营总览'],['board','作业看板'],['mobile','飞书工作台']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
   ['广告业务',[['ads','消耗与余额'],['rebates','返点核算'],['advances','垫款回款'],['cashdesk','客户预存']]],
   ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位']]],
@@ -104,6 +107,7 @@ function drawError(root,error,retry){
   root.querySelector('button').onclick=retry;
 }
 function login(note=''){
+  disposeAssistant?.();disposeAssistant=null;
   pageController?.abort();
   delete app.dataset.view;
   delete app.dataset.density;
@@ -115,6 +119,13 @@ function login(note=''){
   app.setAttribute('aria-busy','false');
   app.innerHTML='<main class="login-layout" id="main"><section class="login-brand"><div class="login-logo">'+mark+'<span>禾序 <small>ERP</small></span></div><div class="login-intro"><h1>电商经营工作台</h1><p>分销订单、库存与广告账务</p></div><div class="field-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div></section><section class="login-side"><form id="login-form" class="login-form"><h2>登录工作台</h2><p class="muted">'+(session.local_demo?'当前为演示环境，可使用演示账号体验。':'请输入你的工作账号。')+'</p><label>账号<input name="username" required autocomplete="username" placeholder="输入账号"></label><label>密码<input name="password" type="password" required autocomplete="current-password" placeholder="输入密码"></label><p id="login-error" class="form-error" role="alert">'+esc(note)+'</p><button class="btn primary" type="submit">登录 '+icon('arrow',17)+'</button>'+(session.local_demo?'<button class="btn" type="button" id="demo-login">使用演示账号</button>':'')+'</form></section></main>';
   const form=app.querySelector('form');
+  if(session.feishu_sso){
+    const link=document.createElement('a');
+    link.className='btn';
+    link.href='/auth/feishu/start?view='+(matchMedia('(max-width: 760px)').matches?'mobile':'dashboard');
+    link.textContent='使用飞书登录';
+    form.append(link);
+  }
   async function submitLogin(body){
     const buttons=form.querySelectorAll('button');
     buttons.forEach(b=>b.disabled=true);
@@ -139,12 +150,14 @@ async function logout(){
   catch(error){toast(error.message,'error');}
 }
 function shell(){
+  disposeAssistant?.();disposeAssistant=null;
   if(session.role==='customer'){
     app.setAttribute('aria-busy','false');
     app.innerHTML='<main id="main" tabindex="-1"><div class="page-heading"><h1>客户门户</h1><button class="btn" id="logout">退出登录</button></div><div class="module-root"></div></main>';
     app.querySelector('#logout').onclick=logout;
     return;
   }
+  disposeAssistant=mountAssistant({api,host:document.body});
   const displayUser=session.username||'操作员';
   const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
   app.setAttribute('aria-busy','false');
@@ -286,7 +299,10 @@ async function display(){
   const ui={root,signal:pageController.signal,api,esc,money,toast,tabState:openPages.find(item=>item.page===page).state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
-    if(page==='center'){
+    if(page==='mobile'){
+      const {renderMobile}=await import('./mobile.js');
+      if(version===revision)await renderMobile({...ui,openAssistant:(id,text)=>disposeAssistant?.open(id,text)});
+    }else if(page==='center'){
       const {renderCenter}=await import('./center.js');
       if(version===revision)await renderCenter(ui);
     }else if(page==='board'){

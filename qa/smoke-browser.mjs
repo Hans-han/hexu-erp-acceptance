@@ -28,14 +28,26 @@ try {
   assert.equal(await page.locator('[data-series="spend"]').getAttribute('aria-pressed'), 'true');
   const routes = await page.locator('nav [data-route]').evaluateAll(links =>
     links.map(a => a.dataset.route));
-  for (const key of ['fulfillment','cashdesk','connections','board','center']) assert.ok(routes.includes(key));
-  assert.equal(routes.length, 16);
+  for (const key of ['fulfillment','cashdesk','connections','board','center','mobile']) assert.ok(routes.includes(key));
+  assert.equal(routes.length, 17);
 
   console.log('PASS dashboard');
   for (const key of routes.filter(key => key !== 'dashboard')) {
     await page.locator('nav [data-route="' + key + '"]').click();
     await page.locator('nav [data-route="' + key + '"][aria-current="page"]').waitFor();
     await page.locator('.module-root .loading-row').waitFor({state:'detached'});
+    if(key==='mobile'){
+      await page.locator('.mx-quick').waitFor();
+      for(const [id,question,answer] of [['ads','查询昨天的广告消耗','广告日报'],['distribution','分销经营汇总','净销售']]){
+        await page.locator('.mx-ask[data-agent="'+id+'"]').click();
+        const input=page.getByRole('textbox',{name:'提问'});
+        await input.waitFor();
+        assert.equal(await input.inputValue(),question);
+        await input.press('Enter');
+        await page.locator('.hx-log').getByText(answer,{exact:false}).first().waitFor();
+        await page.locator('.hx-close').click();
+      }
+    }
     if(key==='board'){
       await page.locator('.ob-shipped header strong').waitFor();
       await page.getByRole('button',{name:'大屏模式'}).click();
@@ -88,7 +100,7 @@ try {
   await page.locator('#logout').click();
   await page.locator('#demo-login').waitFor();
   assert.deepEqual(faults, []);
-  console.log('演示登录、16 个页面、趋势切换、手机导航及退出均通过。');
+  console.log('演示登录、17 个页面、趋势切换、手机导航及退出均通过。');
 } finally {
   await browser.close();
 }
