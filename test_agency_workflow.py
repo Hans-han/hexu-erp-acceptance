@@ -57,8 +57,8 @@ class AgencyWorkflow(unittest.TestCase):
             self.assertEqual(result['profit'],profit)
             self.call('/api/ads/profits',dict(quote,version=result['version']))
             return result['version']
-        old = save(-40000)
-        self.assertEqual(self.call(overview)['profit'],-40000)
+        old = save(33333)
+        self.assertEqual(self.call(overview)['profit'],33333)
         self.call('/api/reconcile', self.edit)
         pending = self.call(overview)
         self.assertIsNone(pending['profit'])
@@ -83,7 +83,7 @@ class AgencyWorkflow(unittest.TestCase):
         result = self.call(overview)
         self.assertEqual((result['profit'],result['covered'],result['included']),(90000,12000000,1))
         self.assertEqual([r['status'] for r in result['snapshots']],['计入','待重算'])
-        self.assertEqual(result['snapshots'][1]['profit'],-40000)
+        self.assertEqual(result['snapshots'][1]['profit'],33333)
         self.call('/api/ads/confirmations',self.receipt)
         self.assertEqual(self.call('/api/ads/rebates?date='+self.day)['rows'][0]['difference'],0)
         self.assertEqual(self.call(control+'?through='+self.day)['preflight']['missing_days'],0)
@@ -113,6 +113,30 @@ class AgencyWorkflow(unittest.TestCase):
         self.call('/api/finance-control',dict(action='approve',reason='核对',id=req),400)
         with closing(server.connect()) as db:
             self.assertIsNone(db.execute("SELECT * FROM ad_confirmations WHERE policy_id='P'").fetchone())
+
+    def test_legacy_snapshots_excluded_from_overview_profit_summary(self):
+        import json
+        quote = dict(client='甲',account_ids=['101'],product='巨量千川',ref_start=self.start,
+                     ref_end=self.start,start=self.day,end=self.day,quality_bps=1000,
+                     first_bps=1000,customer_bps=100,target_bps=1500)
+        current = self.call('/api/ads/profit-preview', quote)
+        with closing(server.connect()) as db, db:
+            for idx, rule in enumerate(('threshold_v2', 'proportional_v1', None), 1):
+                legacy = dict(current, growth=0, growth_rate_pct=0.0, met=False,
+                              total=current['total'] - current['growth'],
+                              profit=-40000, version=f'legacy-wf-{idx}')
+                if rule is None:
+                    legacy.pop('growth_rule', None)
+                else:
+                    legacy['growth_rule'] = rule
+                db.execute(
+                    "INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result) VALUES(?,?,?,?,?)",
+                    ('甲', legacy['version'], '历史财务', '2025-11-30 09:00:00',
+                     json.dumps(legacy, ensure_ascii=False)))
+        self.call('/api/ads/profits', dict(quote, version=current['version']))
+        view = self.call('/api/agency-overview?day=' + self.day)
+        self.assertEqual((view['included'], view['profit'], view['covered']), (1, 33333, 11000000))
+        self.assertEqual([s['status'] for s in view['snapshots']], ['计入', '待重算', '待重算', '待重算'])
 
 
 class AgencyScale(unittest.TestCase):

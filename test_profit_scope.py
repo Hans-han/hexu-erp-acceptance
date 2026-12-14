@@ -43,7 +43,7 @@ class ProfitScopeTests(unittest.TestCase):
         self.assertEqual(self.estimate(account_ids=["2","1"])["profit"],-100000)
         self.assertEqual(self.estimate(account_ids=["1","2"])["version"],
                          self.estimate(account_ids=["2","1"])["version"])
-        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"])["profit"],-40000)
+        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"])["profit"],33333)
         self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"],target_bps=1000)["profit"],70000)
         for changes in (dict(account_ids=[]),dict(account_ids="1"),dict(account_ids=["1","1"]),
                         dict(account_ids=["1","4"]),dict(account_ids=["1"],account_id="1"),
@@ -155,3 +155,28 @@ class ProfitScopeTests(unittest.TestCase):
         rows[0]["account_id"]="3"
         with self.assertRaisesRegex(ValueError,"超出"):
             ad_profit.preview(self.db,params)
+
+    def test_legacy_snapshots_do_not_block_or_overlap_prorated_v3(self):
+        import json
+        current = self.estimate(product="巨量千川", account_ids=["1"])
+        for idx, rule in enumerate(("threshold_v2", "proportional_v1", None), 1):
+            legacy = dict(current, growth=0, growth_rate_pct=0.0, met=False,
+                          total=current["total"] - current["growth"],
+                          profit=current["profit"] - current["growth"],
+                          version=f"legacy-{idx}")
+            if rule is None:
+                legacy.pop("growth_rule", None)
+            else:
+                legacy["growth_rule"] = rule
+            with self.db:
+                self.db.execute(
+                    "INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result) VALUES(?,?,?,?,?)",
+                    ("甲", legacy["version"], "历史财务", "2026-01-04 09:00:00",
+                     json.dumps(legacy, ensure_ascii=False)))
+        saved = self.record(current)
+        rows = self.history()
+        self.assertEqual(rows[0]["id"], saved["id"])
+        self.assertFalse(rows[0]["stale"])
+        self.assertFalse(rows[0]["overlap"])
+        self.assertTrue(all(r["stale"] and not r["overlap"] for r in rows[1:]))
+        self.assertEqual([r.get("growth_rule") for r in rows[1:]], [None, "proportional_v1", "threshold_v2"])

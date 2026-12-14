@@ -49,9 +49,11 @@ function profitSummary(row,{esc,money}){
   const line=(title,formula,amount,debit=false)=>`<div class="jp-line ${debit?'jp-debit':''}"><span>${title}</span>
     <small>${esc(formula)}</small><b>${debit?'− ':''}${money(amount)}</b></div>`;
   const pct=value=>Number(value.toFixed(6))+'%';
-  let growth='达标制 · 参照期日均为零，达标进度 0%，增速不计奖';
+  let growth='按比例制 · 参照期日均为零，完成率 0%，实际奖励率 0%，增速不计奖';
   if(!row.growth_rule){
     growth=`历史门槛制 · 门槛 ${i.target_bps/100}% · ${row.met?'达标，奖励 1%':'未达标，不计奖'}`;
+  }else if(row.growth_rule==='threshold_v2'){
+    growth=`历史达标制 · 门槛 ${pct(i.target_bps/100)} · ${row.growth_pct!=null?`实际增速 ${pct(row.growth_pct)} · `:''}${row.met?'已达标，奖励 1%':'未达标，返 0'}`;
   }else if(row.growth_rule==='proportional_v1'){
     if(row.growth_pct!=null){
       const actual=pct(row.growth_pct),cap=pct(i.target_bps/100);
@@ -62,19 +64,25 @@ function profitSummary(row,{esc,money}){
       growth='原比例制 · 参照期日均为零，增速不计奖';
     }
   }else if(row.growth_pct!=null){
-    const actual=pct(row.growth_pct),target=pct(i.target_bps/100);
-    const progress=i.target_bps>0?Math.max(0,Math.min(100,row.growth_pct/(i.target_bps/100)*100)):0;
-    const progText=`达标进度 ${Number(progress.toFixed(2))}%`;
-    growth=`达标制 · 实际增速 ${actual} / 门槛 ${target}（${progText}）· ${row.met?'已达标，激励期总消耗 × 1%':'未达标，返 0'}`;
+    const actual=pct(row.growth_pct),cap=pct(i.target_bps/100);
+    const completion=i.target_bps>0?Math.max(0,Math.min(100,row.growth_pct/(i.target_bps/100)*100)):0;
+    const compRounded=Number(completion.toFixed(6));
+    const compText=!row.met&&compRounded>=100?'不足100%':compRounded+'%';
+    const rateRounded=Number(row.growth_rate_pct.toFixed(6));
+    const rateText=!row.met&&rateRounded>=1?'不足1%':rateRounded+'%';
+    growth=row.met?`按比例制 · 实际增速 ${actual} / 封顶目标 ${cap} · 完成率 100% · 实际奖励率 ${rateText}（1% 封顶拿满）`:
+      row.growth_pct<=0?`按比例制 · 实际增速 ${actual} / 封顶目标 ${cap} · 完成率 0% · 实际奖励率 0%（未增长，不计奖）`:
+      `按比例制 · 实际增速 ${actual} / 封顶目标 ${cap} · 完成率 ${compText} · 实际奖励率 ${rateText}（按比例 × 1%，1% 封顶）`;
   }else{
-    growth=`达标制 · 参照期日均为零（门槛 ${pct(i.target_bps/100)}，达标进度 0%），增速不计奖`;
+    growth=`按比例制 · 参照期日均为零（封顶目标 ${pct(i.target_bps/100)}），完成率 0%，实际奖励率 0%，增速不计奖`;
   }
   const tags=row.material_summary;
   const formula=tags?
     `（优质 ${money(tags.quality_cents)} ＋ 首发 ${money(tags.first_cents)}）× 2.5%`:
     `(${i.quality_bps/100}% × 2.5% + ${i.first_bps/100}% × 2.5%) × 激励期总消耗 · 返点率 ${row.material_pct}%`;
+  const ruleLabel=row.growth_rule==='prorated_v3'?'按比例制':row.growth_rule==='threshold_v2'?'历史达标制（待重算）':row.growth_rule==='proportional_v1'?'原比例制（待重算）':'历史门槛制（待重算）';
   return `<div class="jp-result-head ${row.profit<0?'jp-loss':''}">
-    <div>实际利润${row.profit<0?' · 亏损':''}<small>三项返点 ${money(row.total)} − 对客返点 ${money(row.customer)} · 规则：${row.growth_rule==='threshold_v2'?'达标制':row.growth_rule==='proportional_v1'?'原比例制（待重算）':'历史门槛制（待重算）'}</small></div>
+    <div>实际利润${row.profit<0?' · 亏损':''}<small>三项返点 ${money(row.total)} − 对客返点 ${money(row.customer)} · 规则：${ruleLabel}</small></div>
     <strong>${money(row.profit)}</strong></div>${bases}
     ${tags?`<p class="jp-note">标签明细 ${esc(tags.rows)} 行 · 消耗 ${money(tags.total_cents)} · 其中双标签消耗 ${money(tags.overlap_cents)}，两项分别计奖。</p>`:''}
     ${line('素材返点',formula,row.material)}
@@ -118,12 +126,12 @@ export function mountProfit(host,ui,accounts,day){
       <section data-source class="jp-source" hidden></section>
       <div class="jp-rates">
         ${percent('优质素材消耗占比','quality_bps')}${percent('首发素材消耗占比','first_bps')}
-        ${percent('日均增速达标门槛','target_bps',15,15,0.01)}
+        ${percent('日均增速封顶目标','target_bps',15,15,0.01)}
         <div><label for="jp-charge">对客返点</label><div class="jp-charge">
           <select name="unit" aria-label="对客返点单位"><option value="amount">元</option><option value="bps">%</option></select>
           <input id="jp-charge" name="charge" type="number" step="0.01" min="0" required inputmode="decimal" placeholder="请输入金额"></div></div>
       </div>
-      <div class="jp-buttons"><small>两类素材各按 2.5% 计奖。日均增速达到或超过门槛返激励期总消耗的 1%，未达标或参照期日均为零返 0。</small>
+      <div class="jp-buttons"><small>两类素材各按 2.5% 计奖。增速返点按「实际增速 ÷ 封顶目标」完成率（0% 至 100%）× 1% 计奖，1% 封顶，参照期日均为零或负增长返 0。</small>
         <button class="btn primary" type="submit">计算利润</button></div>
     </form>
     <div data-output aria-live="polite"></div>
@@ -273,7 +281,7 @@ export function mountProfit(host,ui,accounts,day){
   function show(row){
     const warnings=[];
     if(row.unresolved)warnings.push('两期内有 '+row.unresolved+' 个账户日待核对。仅按账本试算，完成千川日耗复核后才能保存。');
-    if(row.stale&&!row.unresolved)warnings.push(row.growth_rule!=='threshold_v2'?'原规则快照待重算（已保留原金额，避免与现行达标制混算），请点击「计算利润」重新试算。':'历史快照待重算。账本或账户范围已变化，或旧记录缺少核算依据，请勿据此结算。');
+    if(row.stale&&!row.unresolved)warnings.push(row.growth_rule!=='prorated_v3'?'原规则快照待重算（已保留原金额，避免与现行按比例制混算），请点击「计算利润」重新试算。':'历史快照待重算。账本或账户范围已变化，或旧记录缺少核算依据，请勿据此结算。');
     if(row.overlap)warnings.push('与其他快照的激励期和账户有重叠，不能累加。');
     const accounts=row.source_hash?row.scope_ids||[]:row.inputs.account_ids||(row.inputs.account_id?[row.inputs.account_id]:[]);
     output.innerHTML=(warnings.length?'<p class="jp-notice">'+esc(warnings.join(' '))+'</p>':'')+
@@ -287,7 +295,7 @@ export function mountProfit(host,ui,accounts,day){
       const stamp=document.createElement('p');
       stamp.className='jp-note';
       stamp.textContent=`已保存快照 #${row.id} · ${row.actor} · ${row.created_at} 北京时间。`+
-        (row.material_summary?'重算前请重新选择素材明细来源。':'点击「计算利润」可按现行达标制规则和最新消耗重算。');
+        (row.material_summary?'重算前请重新选择素材明细来源。':'点击「计算利润」可按现行按比例制规则和最新消耗重算。');
       output.prepend(stamp);
       if(row.material_summary){
         const review=document.createElement('details');

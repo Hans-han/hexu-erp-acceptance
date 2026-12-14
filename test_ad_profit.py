@@ -81,7 +81,7 @@ class IncentiveProfitTests(unittest.TestCase):
         for key, expected in [("reference", (2, 20000, 10000)), ("period", (3, 34500, 11500))]:
             row = result[key]
             self.assertEqual((row["days"], row["spend"], row["average"]), expected)
-        self.assertEqual(result["growth_rule"], "threshold_v2")
+        self.assertEqual(result["growth_rule"], "prorated_v3")
         self.assertEqual(result["growth_pct"], 15)
         self.assertEqual(result["growth_rate_pct"], 1.0)
         self.assertTrue(result["met"])
@@ -91,24 +91,29 @@ class IncentiveProfitTests(unittest.TestCase):
                                                "customer", "profit")],
                          [173, 345, 68, 586, 690, -104])
 
-    def test_ten_percent_growth_below_threshold_returns_zero_until_target_met(self):
+    def test_ten_percent_growth_prorated_until_target_met(self):
         self.fill([10000000, 10000000, 11000000, 11000000, 11000000])
         result = self.preview()
-        self.assertEqual(result["growth_rule"], "threshold_v2")
+        self.assertEqual(result["growth_rule"], "prorated_v3")
         self.assertEqual(result["growth_pct"], 10)
-        self.assertEqual(result["growth_rate_pct"], 0.0)
+        self.assertAlmostEqual(result["growth_rate_pct"], 2 / 3, places=12)
         self.assertFalse(result["met"])
-        self.assertEqual(result["growth"], 0)
+        self.assertEqual(result["growth"], 220000)
         self.assertEqual(result["increment"], 45000)
-        self.assertEqual(result["profit"], -450000)
+        self.assertEqual(result["profit"], -230000)
         self.save(result)
-        self.assertEqual(self.history()[0]["growth"], 0)
-        self.assertEqual(self.preview(target_bps=1250)["growth"], 0)
+        self.assertEqual(self.history()[0]["growth"], 220000)
+        mid = self.preview(target_bps=1250)
+        self.assertFalse(mid["met"])
+        self.assertAlmostEqual(mid["growth_rate_pct"], 0.8, places=12)
+        self.assertEqual(mid["growth"], 264000)
         met = self.preview(target_bps=1000)
         self.assertTrue(met["met"])
         self.assertEqual(met["growth_rate_pct"], 1.0)
         self.assertEqual(met["growth"], 330000)
-        self.assertEqual(self.preview(target_bps=1001)["growth"], 0)
+        almost = self.preview(target_bps=1001)
+        self.assertFalse(almost["met"])
+        self.assertEqual(almost["growth"], 329670)
 
     def test_flat_spend_does_not_earn_growth(self):
         self.fill([10000] * 5)
@@ -122,8 +127,8 @@ class IncentiveProfitTests(unittest.TestCase):
         result = self.preview()
         self.assertFalse(result["met"])
         self.assertAlmostEqual(result["growth_pct"], 14.9999)
-        self.assertEqual(result["growth_rate_pct"], 0.0)
-        self.assertEqual(result["growth"], 0)
+        self.assertAlmostEqual(result["growth_rate_pct"], 149999 / 150000, places=12)
+        self.assertEqual(result["growth"], 11500)
         self.assertEqual(result["increment"], 2250)
         met = self.preview(target_bps=1499)
         self.assertTrue(met["met"])
@@ -277,27 +282,38 @@ class IncentiveProfitTests(unittest.TestCase):
         self.assertEqual([r["inputs"]["customer_bps"] for r in self.history()],
                          list(range(20, 0, -1)))
 
-    def test_legacy_proportional_snapshot_retained_and_marked_stale_without_overlap(self):
+    def test_legacy_snapshots_retained_and_marked_stale_without_overlap(self):
         import json
         self.fill([10000000, 10000000, 11000000, 11000000, 11000000])
         current = self.preview()
-        legacy = dict(current, growth_rule="proportional_v1", growth=220000,
-                      growth_rate_pct=2 / 3, total=430000, profit=-230000,
-                      version="legacy-prop-v1")
+        legacy_prop = dict(current, growth_rule="proportional_v1", growth=220000,
+                           growth_rate_pct=2 / 3, total=430000, profit=-230000,
+                           version="legacy-prop-v1")
+        legacy_thresh = dict(current, growth_rule="threshold_v2", growth=0,
+                             growth_rate_pct=0.0, total=210000, profit=-450000,
+                             version="legacy-thresh-v2")
+        legacy_unver = dict(current, growth=0, growth_rate_pct=0.0,
+                            total=210000, profit=-450000, version="legacy-unver")
+        legacy_unver.pop("growth_rule")
         with self.db:
-            self.db.execute(
-                "INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result) VALUES(?,?,?,?,?)",
-                ("甲", "legacy-prop-v1", "历史财务", "2024-03-04 09:00:00",
-                 json.dumps(legacy, ensure_ascii=False)))
+            for ver, payload in (("legacy-prop-v1", legacy_prop),
+                                 ("legacy-thresh-v2", legacy_thresh),
+                                 ("legacy-unver", legacy_unver)):
+                self.db.execute(
+                    "INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result) VALUES(?,?,?,?,?)",
+                    ("甲", ver, "历史财务", "2024-03-04 09:00:00",
+                     json.dumps(payload, ensure_ascii=False)))
         saved = self.save(current)
         rows = self.history()
-        self.assertEqual([r["growth_rule"] for r in rows], ["threshold_v2", "proportional_v1"])
+        self.assertEqual([r.get("growth_rule") for r in rows],
+                         ["prorated_v3", None, "threshold_v2", "proportional_v1"])
         self.assertFalse(rows[0]["stale"])
         self.assertFalse(rows[0]["overlap"])
-        self.assertTrue(rows[1]["stale"])
-        self.assertFalse(rows[1]["overlap"])
-        self.assertEqual((rows[1]["growth"], rows[1]["profit"]), (220000, -230000))
-        self.assertEqual(saved["profit"], -450000)
+        self.assertTrue(all(r["stale"] and not r["overlap"] for r in rows[1:]))
+        self.assertEqual((rows[1]["growth"], rows[1]["profit"]), (0, -450000))
+        self.assertEqual((rows[2]["growth"], rows[2]["profit"]), (0, -450000))
+        self.assertEqual((rows[3]["growth"], rows[3]["profit"]), (220000, -230000))
+        self.assertEqual(saved["profit"], -230000)
 
     def test_exact_fraction_comparison_for_unequal_windows(self):
         self.fill([100, 100, 100, 115, 115], start="2024-02-27")
@@ -310,4 +326,39 @@ class IncentiveProfitTests(unittest.TestCase):
         self.fill([114], start="2024-03-02")
         below = self.preview()
         self.assertFalse(below["met"])
-        self.assertEqual(below["growth"], 0)
+        self.assertAlmostEqual(below["growth_rate_pct"], 29 / 30, places=12)
+        self.assertEqual(below["growth"], 2)
+
+    def test_prorated_single_day_and_exact_fraction_rounding(self):
+        self.fill([10000000, 11000000], start="2024-02-29")
+        self.params.update(ref_start="2024-02-29", ref_end="2024-02-29",
+                           start="2024-03-01", end="2024-03-01")
+        single = self.preview()
+        self.assertEqual(single["growth_rule"], "prorated_v3")
+        self.assertFalse(single["met"])
+        self.assertAlmostEqual(single["growth_pct"], 10)
+        self.assertAlmostEqual(single["growth_rate_pct"], 2 / 3, places=12)
+        # 11000000 * 1% * (2/3) = 73333.333... -> 73333 fen (733.33 yuan)
+        self.assertEqual(single["growth"], 73333)
+
+    def test_prorated_boundaries_zero_ref_negative_and_above_cap(self):
+        self.fill([0, 0, 1000000, 1000000, 1000000])
+        zero_ref = self.preview()
+        self.assertIsNone(zero_ref["growth_pct"])
+        self.assertEqual(zero_ref["growth_rate_pct"], 0.0)
+        self.assertFalse(zero_ref["met"])
+        self.assertEqual(zero_ref["growth"], 0)
+
+        self.fill([2000000, 2000000, 1000000, 1000000, 1000000])
+        neg = self.preview()
+        self.assertEqual(neg["growth_pct"], -50)
+        self.assertEqual(neg["growth_rate_pct"], 0.0)
+        self.assertFalse(neg["met"])
+        self.assertEqual(neg["growth"], 0)
+
+        self.fill([1000000, 1000000, 1300000, 1300000, 1300000])
+        capped = self.preview()
+        self.assertEqual(capped["growth_pct"], 30)
+        self.assertEqual(capped["growth_rate_pct"], 1.0)
+        self.assertTrue(capped["met"])
+        self.assertEqual(capped["growth"], 39000)
