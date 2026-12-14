@@ -1,58 +1,60 @@
-"""Single-shot text completions. Providers and endpoints are server-controlled."""
+"""Single-shot text completions with request-scoped BYOK credentials."""
 import http.client
 import json
-import os
 import re
 from contextlib import closing
 
 _PROVIDERS = {
-    'openai': ('OpenAI', 'api.openai.com', '/v1/chat/completions'),
-    'gemini': ('Gemini', 'generativelanguage.googleapis.com', '/v1beta/openai/chat/completions'),
-    'deepseek': ('DeepSeek', 'api.deepseek.com', '/chat/completions'),
-    'qwen': ('通义千问', 'dashscope.aliyuncs.com', '/compatible-mode/v1/chat/completions'),
+    'deepseek': ('DeepSeek', 'api.deepseek.com', '/chat/completions', 'deepseek-flash'),
+    'openai': ('OpenAI', 'api.openai.com', '/v1/chat/completions', 'gpt-5-mini'),
+    'gemini': ('Gemini', 'generativelanguage.googleapis.com', '/v1beta/openai/chat/completions', 'gemini-4-hydrogen'),
+    'qwen': ('通义千问', 'dashscope.aliyuncs.com', '/compatible-mode/v1/chat/completions', 'qwen-plus'),
 }
 _MAX_BYTES = 512 * 1024
+_CTRL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 
 
 class ProviderError(ValueError):
     """Only messages safe to show to ERP users."""
 
 
-def _settings(provider):
-    prefix = 'ERP_' + provider.upper()
-    key = os.getenv(prefix + '_API_KEY', '')
-    name = os.getenv(prefix + '_MODEL', '')
-    if (re.fullmatch(r'[!-~]{1,4096}', key) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}', name)
-            and key not in name and not name.startswith(('sk-', 'AIza'))):
-        return key, name
-    return '', ''
+def providers():
+    return dict(_PROVIDERS)
 
 
 def models():
-    choices = []
-    for provider, (label, _, _) in _PROVIDERS.items():
-        key, name = _settings(provider)
-        choices.append(dict(id=provider, label=f'{label} · {name}' if name else label, configured=bool(key)))
-    return choices
+    return [
+        dict(id=provider, label=label, default_model=default_model, configured=False)
+        for provider, (label, _, _, default_model) in _PROVIDERS.items()
+    ]
 
 
-def complete(model, messages):
-    if not isinstance(model, str) or model not in _PROVIDERS:
-        raise ProviderError('请选择已支持的模型')
-    key, name = _settings(model)
-    if not key:
-        raise ProviderError('所选模型未配置，请联系管理员')
+def validate_credentials(provider, model_id, api_key):
+    if not isinstance(provider, str) or provider not in _PROVIDERS:
+        raise ProviderError('请选择已支持的模型服务商')
+    if not isinstance(api_key, str) or not re.fullmatch(r'[!-~]{1,4096}', api_key):
+        raise ProviderError('请输入有效的 API Key（不含空白或控制字符）')
+    if (not isinstance(model_id, str)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}', model_id)
+            or api_key in model_id or model_id == api_key
+            or model_id.startswith(('sk-', 'AIza'))):
+        raise ProviderError('请输入有效的模型 ID')
+
+
+def complete(provider, model_id, api_key, messages):
+    validate_credentials(provider, model_id, api_key)
     if not isinstance(messages, list) or not messages or any(
         not isinstance(m, dict) or set(m) != {'role', 'content'}
         or m['role'] not in ('system', 'user', 'assistant')
         or not isinstance(m['content'], str) or not m['content'].strip()
+        or _CTRL_RE.search(m['content']) or api_key in m['content']
         for m in messages
     ):
-        raise ProviderError('对话仅支持非空文本消息')
-    _, host, path = _PROVIDERS[model]
-    payload = dict(model=name, messages=messages, stream=False)
-    payload['max_completion_tokens' if model == 'openai' else 'max_tokens'] = 2048
-    headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key}
+        raise ProviderError('对话仅支持非空文本消息，且不可包含密钥或控制字符')
+    _, host, path, _ = _PROVIDERS[provider]
+    payload = dict(model=model_id, messages=messages, stream=False)
+    payload['max_completion_tokens' if provider == 'openai' else 'max_tokens'] = 2048
+    headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + api_key}
     try:
         body = json.dumps(payload, ensure_ascii=False).encode()
         if len(body) > _MAX_BYTES:
@@ -62,11 +64,11 @@ def complete(model, messages):
             conn.request('POST', path, body=body, headers=headers)
             with conn.getresponse() as response:
                 if response.status in (401, 403):
-                    raise ProviderError('模型授权失败，请联系管理员检查密钥和模型权限')
+                    raise ProviderError('模型授权失败，请检查输入的 API Key 与模型权限')
                 if response.status == 429:
-                    raise ProviderError('模型请求受限，请稍后再试或检查额度')
+                    raise ProviderError('模型请求受限，请稍后再试或检查账户额度')
                 if response.status != 200:
-                    raise ProviderError('模型请求失败，请检查所选模型及服务状态')
+                    raise ProviderError('模型请求失败，请检查所选模型 ID 及服务商状态')
                 raw = response.read(_MAX_BYTES + 1)
         if len(raw) > _MAX_BYTES:
             raise ProviderError('模型响应过大，请缩小查询范围')
@@ -74,7 +76,7 @@ def complete(model, messages):
         if choice.get('finish_reason') not in (None, 'stop'):
             raise ProviderError('模型未返回完整回答，请缩小查询范围')
         answer = choice['message']['content']
-        if not isinstance(answer, str) or not answer.strip() or key in answer:
+        if not isinstance(answer, str) or not answer.strip() or api_key in answer:
             raise ProviderError('未收到有效的模型文本回答')
         answer.encode('utf-8')
         return answer.strip()

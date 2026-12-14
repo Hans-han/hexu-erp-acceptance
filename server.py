@@ -417,7 +417,7 @@ def route(environ):
                 audit_log.identify(environ,requester["name"])
             elif path=="/api/login":
                 audit_log.identify(environ,"未验证登录")
-            environ['erp.info']=audit_log.safe(data)
+            environ['erp.info']={} if path=="/api/assistant" else audit_log.safe(data)
             if path=="/api/jobs/import":
                 data["_guard"]=True
                 if isinstance(data.get("text"),str):
@@ -458,7 +458,7 @@ def route(environ):
                     ("GET","/api/my-ads"),("GET","/api/reconcile"),("POST","/api/reconcile"))):
                 raise ResponseError(403,"当前账号仅可访问获授权的广告账户")
             if method=="GET":
-                environ["erp.info"]=audit_log.safe(query)
+                environ["erp.info"]={} if path=="/api/assistant" else audit_log.safe(query)
             if method == "POST":
                 supplied = environ.get("HTTP_X_CSRF_TOKEN", "")
                 if not hmac.compare_digest(supplied.encode(), who["csrf"].encode()):
@@ -491,20 +491,22 @@ def route(environ):
             elif path=="/api/assistant":
                 import assistant
                 if method=="GET":
-                    value=assistant.options(who,demo_mode())
+                    value=assistant.options(who,demo_mode(),environ)
+                    environ["erp.info"]=dict(outcome="ok")
                 else:
                     # No transaction during provider I/O. Recheck identity before any ERP read.
                     db.commit()
                     tool,args=assistant.plan(data,who,demo_mode(),environ)
                     db.execute("BEGIN")
                     current=session(db,environ)
-                    if not current or current["id"]!=who["id"] or current["role"]!=who["role"]:
+                    if not current or current["id"]!=who["id"] or current["role"]!=who["role"] or current["ad_scoped"]:
                         raise ResponseError(403,"会话或权限已变化，请重新登录")
                     detail={}
                     answer=assistant.render(db,tool,args,detail)
                     db.commit()
                     db.execute("BEGIN IMMEDIATE")
                     audit_log.begin(db,environ)
+                    environ["erp.info"]["outcome"]="ok"
                     value=dict(answer=answer,detail=detail,model=data["model"],tools=[tool] if tool else [])
             elif path=="/api/agency-overview" and method=="GET":
                 if who["role"] not in ("admin","finance") and not demo_mode():

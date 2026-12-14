@@ -10,7 +10,7 @@
 .hx-launch svg{color:#acf4cc}
 .hx-chat .hx-panel{
   width:min(426px,calc(100vw - 40px));height:min(750px,calc(100vh - 40px));height:min(750px,calc(100dvh - 40px));
-  display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;
+  display:flex;flex-direction:column;
   border:1px solid var(--hx-border);border-radius:18px;background:white;overflow:hidden;
 }
 .hx-chat .hx-top,.hx-controls,.hx-controls label,.hx-box>div,.hx-switch{display:flex;align-items:center;gap:8px}
@@ -28,7 +28,7 @@
 .hx-chat .hx-switch button[aria-pressed=true]{background:white;color:var(--hx);box-shadow:0 1px 4px #163e331a}
 .hx-chat .hx-controls label{flex-direction:row;flex:1 1 140px;min-width:0;color:#506760;white-space:nowrap}
 .hx-chat .hx-controls select{flex:1;min-height:34px;border-color:var(--hx-border);border-radius:8px;font-size:12px;padding:5px;font-weight:550;text-overflow:ellipsis}
-.hx-log{grid-row:3;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:#f7faf8;padding:18px;overflow-wrap:anywhere}
+.hx-log{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:#f7faf8;padding:18px;overflow-wrap:anywhere}
 .hx-log h3{margin:18px 0 6px;font-size:17px}
 .hx-chat :is(.hx-guide,.hx-note,.hx-source,.hx-box small){color:#587068;font-size:12px;line-height:1.6}
 .hx-guide{margin-bottom:16px}
@@ -70,7 +70,8 @@
   .hx-chat .hx-top h2{font-size:15px}
 }
 @media(max-height:500px){
-  .hx-chat .hx-panel{overflow:auto;grid-template-rows:auto auto minmax(120px,1fr) auto}
+  .hx-chat .hx-panel{overflow:auto}
+  .hx-log{min-height:120px}
   .hx-chat .hx-top,.hx-chat .hx-controls,.hx-compose{padding-block:4px}
   .hx-chat .hx-box textarea{min-height:26px;height:26px}
 }
@@ -94,4 +95,28 @@
     padding:0;box-shadow:none;z-index:10
   }
   #app:is(.nav-open,.wall-mode) ~ .hx-chat .hx-launch{visibility:hidden}
+}
+
+.hx-chat [hidden]{display:none !important}
+.hx-chat .hx-byok-toggle{min-height:32px;padding:4px 10px;border:1px solid var(--hx);background:var(--hx-soft);color:var(--hx);border-radius:8px;font-size:12px;font-weight:550;white-space:nowrap}
+.hx-chat .hx-byok-toggle:hover{background:#d6ece3}
+.hx-chat .hx-byok-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 16px;background:var(--hx-soft);border-bottom:1px solid var(--hx-border);font-size:12px;color:var(--hx);flex-wrap:wrap}
+.hx-chat .hx-byok-status{font-weight:550;min-width:0;overflow-wrap:anywhere}
+.hx-chat .hx-byok-clear{min-height:28px;padding:3px 9px;border:1px solid #9cc3b4;background:white;color:#193934;border-radius:7px;font-size:12px;white-space:nowrap}
+.hx-chat .hx-byok-clear:hover{background:#f2f8f5}
+.hx-chat .hx-byok{display:flex;flex-direction:column;gap:8px;padding:12px 16px;background:#f4faf7;border-bottom:1px solid var(--hx-border);font-size:12px}
+.hx-chat .hx-byok-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:8px}
+.hx-chat .hx-byok label{display:flex;flex-direction:column;gap:4px;color:#3d5851;font-size:12px;min-width:0}
+.hx-chat .hx-byok :is(select,input[type=text],input[type=password]){width:100%;min-height:34px;border:1px solid #b4cdc2;border-radius:8px;padding:5px 8px;font-size:12px;background:white;color:#193934;box-sizing:border-box}
+.hx-chat .hx-byok label.hx-byok-check{flex-direction:row;align-items:flex-start;gap:7px;line-height:1.45;cursor:pointer}
+.hx-chat .hx-byok-check input{margin-top:2px;flex:none}
+.hx-chat .hx-byok-notice{margin:0;color:#587068;font-size:11px;line-height:1.5}
+.hx-chat .hx-byok-err{margin:0;color:#923b26;background:#ffefe9;border:1px solid #f6d6cb;border-radius:7px;padding:6px 8px;font-size:12px}
+.hx-chat .hx-byok-actions{display:flex;gap:8px;align-items:center}
+.hx-chat .hx-byok-apply{background:var(--hx);color:white;border:0;border-radius:8px;min-height:32px;padding:5px 12px;font-size:12px}
+.hx-chat .hx-byok-cancel{background:white;color:#506760;border:1px solid var(--hx-border);border-radius:8px;min-height:32px;padding:5px 10px;font-size:12px}
+@media(max-width:540px){
+  .hx-chat .hx-byok,.hx-chat .hx-byok-bar{padding-inline:12px}
+  .hx-chat .hx-byok-grid{grid-template-columns:minmax(0,1fr)}
+  .hx-chat .hx-byok :is(select,input[type=text],input[type=password]){font-size:16px}
 }

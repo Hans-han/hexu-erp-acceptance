@@ -56,7 +56,26 @@ export function mountAssistant({api,host}){
       <div class="hx-controls" hidden>
         <div class="hx-switch" role="group" aria-label="选择助手"></div>
         <label>模型<select aria-label="选择模型"></select></label>
+        <button type="button" class="hx-byok-toggle" aria-expanded="false" hidden>自带 API Key</button>
       </div>
+      <div class="hx-byok-bar" hidden>
+        <span class="hx-byok-status"></span>
+        <button type="button" class="hx-byok-clear">清除密钥</button>
+      </div>
+      <section class="hx-byok" aria-label="自带 API Key 设置" hidden>
+        <div class="hx-byok-grid">
+          <label>服务商<select class="hx-byok-provider" aria-label="选择服务商"></select></label>
+          <label>模型 ID<input type="text" class="hx-byok-model" maxlength="160" autocomplete="off" spellcheck="false" placeholder="例如 deepseek-flash"></label>
+        </div>
+        <label>API Key<input type="password" class="hx-byok-key" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="仅本页临时使用，不会保存"></label>
+        <label class="hx-byok-check"><input type="checkbox" class="hx-byok-confirm"><span>我确认使用自己的 Key，费用由该 Key 对应账户承担</span></label>
+        <p class="hx-byok-notice">密钥经本公司 ERP 转交所选服务商。近期提问会发给服务商，请勿填写敏感信息。收起、刷新或退出即清除密钥。</p>
+        <p class="hx-byok-err" role="alert" hidden></p>
+        <div class="hx-byok-actions">
+          <button type="button" class="hx-byok-apply">启用自带 Key</button>
+          <button type="button" class="hx-byok-cancel">取消</button>
+        </div>
+      </section>
       <div class="hx-log" role="log" aria-label="当前对话" aria-live="polite" tabindex="0"></div>
       <form class="hx-compose" hidden>
         <p class="hx-note"></p>
@@ -68,15 +87,74 @@ export function mountAssistant({api,host}){
     </section>`;
   host.append(root);
   const q=sel=>root.querySelector(sel);
-  const launch=q('.hx-launch'),panel=q('.hx-panel'),tabs=q('.hx-switch'),select=q('select');
+  const launch=q('.hx-launch'),panel=q('.hx-panel'),tabs=q('.hx-switch'),select=q('.hx-controls select');
   const log=q('.hx-log'),clear=q('.hx-clear'),form=q('form'),input=q('textarea'),send=q('[type=submit]');
+  const byokToggle=q('.hx-byok-toggle'),byokBar=q('.hx-byok-bar'),byokStatus=q('.hx-byok-status');
+  const byokClear=q('.hx-byok-clear'),byokPanel=q('.hx-byok'),byokProvider=q('.hx-byok-provider');
+  const byokModel=q('.hx-byok-model'),byokKey=q('.hx-byok-key'),byokConfirm=q('.hx-byok-confirm');
+  const byokErr=q('.hx-byok-err'),byokApply=q('.hx-byok-apply'),byokCancel=q('.hx-byok-cancel');
   const life=new AbortController(),threads=new Map();
   const app=document.getElementById('app');
-  let agent,models,agents,loading=false,lastPage,demo=false;
+  let agent,models,agents,loading=false,lastPage,demo=false,byokAllowed=false;
+  let byokState=null,byokEpoch=0,externalAbort=null;
+
+  function isSecureContextHost(){
+    return window.isSecureContext||/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
+  }
+  function providerInfo(id){
+    return models?.find(m=>m.id===id&&!localModel(m.id));
+  }
+  function containsSecret(text){
+    if(!text)return false;
+    if(byokState?.apiKey&&text.includes(byokState.apiKey))return true;
+    if(byokKey.value&&byokKey.value.length>=4&&text.includes(byokKey.value))return true;
+    return false;
+  }
+  function syncByokForm(providerId){
+    const info=providerInfo(providerId)||models?.find(m=>!localModel(m.id));
+    if(info){
+      byokProvider.value=info.id;
+      byokModel.value=info.default_model||'';
+    }
+    byokKey.value='';
+    byokConfirm.checked=false;
+    byokErr.textContent='';
+    byokErr.hidden=true;
+  }
+  function dropExternalThreads(){
+    for(const key of [...threads.keys()]){
+      const parsed=JSON.parse(key);
+      if(!localModel(parsed[1]))threads.delete(key);
+    }
+  }
+  function clearByok({switchBuiltin=true}={}){
+    externalAbort?.abort();
+    externalAbort=null;
+    byokState=null;
+    byokEpoch++;
+    dropExternalThreads();
+    input.value='';
+    log.replaceChildren();
+    q('.hx-note').textContent='';
+    byokKey.value='';
+    byokConfirm.checked=false;
+    byokErr.textContent='';
+    byokErr.hidden=true;
+    byokPanel.hidden=true;
+    byokToggle.setAttribute('aria-expanded','false');
+    byokBar.hidden=true;
+    byokStatus.textContent='';
+    if(byokProvider.options.length)syncByokForm(byokProvider.value);
+    if(switchBuiltin&&models){
+      const extOpt=select.querySelector('option[data-byok-opt]');
+      if(extOpt)extOpt.remove();
+      select.value=(models.find(m=>m.id==='builtin'&&m.configured)||models.find(m=>m.configured))?.id||'builtin';
+    }
+  }
   function followPage(){
     if(panel.hidden||!models)return;
     const view=app?.dataset.view||location.hash.slice(1).replace(/^\//,'').split('?')[0];
-    if(view===lastPage)return; // Same-page refreshes never undo a manual selection.
+    if(view===lastPage)return;
     lastPage=view;
     const next=pageAgent(view);
     if(next&&next!==agent&&agents.includes(next)&&!thread().draft&&!thread().busy){
@@ -87,16 +165,22 @@ export function mountAssistant({api,host}){
   const observer=new MutationObserver(followPage);
   if(app)observer.observe(app,{attributes:true,attributeFilter:['data-view']});
   window.addEventListener('hashchange',followPage,{signal:life.signal});
-  // Keep each model's context and unsent text local to this signed-in session.
+  window.addEventListener('pagehide',()=>clearByok({switchBuiltin:true}),{signal:life.signal});
+
+  function threadKey(){
+    const m=select.value;
+    return localModel(m)?JSON.stringify([agent,m]):JSON.stringify([agent,m,byokState?.epoch||byokEpoch]);
+  }
   function thread(){
-    const key=JSON.stringify([agent,select.value]);
+    const key=threadKey();
     if(!threads.has(key))threads.set(key,{messages:[],draft:'',error:'',busy:false});
     return threads.get(key);
   }
   function controls(){
     const t=thread();
+    const editingByok=!byokPanel.hidden;
     input.disabled=t.busy;
-    send.disabled=t.busy||!t.draft.trim();
+    send.disabled=t.busy||editingByok||!t.draft.trim();
     clear.disabled=t.busy||!(t.messages.length||t.draft||t.error);
   }
   function render(){
@@ -104,9 +188,17 @@ export function mountAssistant({api,host}){
     for(const btn of tabs.children)btn.setAttribute('aria-pressed',String(btn.dataset.agent===agent));
     input.value=t.draft;
     input.placeholder='向'+domain.label+'助手提问…';
+    if(byokAllowed&&byokState){
+      const pLabel=providerInfo(byokState.provider)?.label||byokState.provider;
+      byokStatus.textContent='自带 Key 已启用 · '+pLabel+' · '+byokState.modelId;
+      byokBar.hidden=false;
+    }else{
+      byokBar.hidden=true;
+      byokStatus.textContent='';
+    }
     q('.hx-note').textContent=local?
-      (select.value==='mock'?'离线模拟，不调用外部模型，不产生模型费用。':'内置查询仅使用 ERP 数据。')+(demo?'演示环境禁用外部模型。':models.some(m=>!m.configured)?'未配置的模型需管理员设置服务端环境变量。':''):
-      '仅向 '+select.selectedOptions[0].textContent+' 发送近期提问，不发送 ERP 查询回执。请勿输入密钥或敏感信息。';
+      (select.value==='mock'?'离线模拟，不调用外部模型，不产生模型费用。':'内置查询仅使用 ERP 数据。')+(demo?'演示环境禁用外部模型。':''):
+      '自带 Key 模式：仅向 '+(providerInfo(select.value)?.label||select.value)+'（'+(byokState?.modelId||'')+'）发送近期提问，不发送 ERP 回执，费用由该 Key 对应账户承担。';
     log.replaceChildren();
     if(!t.messages.length&&!t.busy){
       add(log,'h3','',domain.label+'助手可以帮你查什么？');
@@ -124,7 +216,6 @@ export function mountAssistant({api,host}){
     for(const m of t.messages){
       if(m.detail?.metrics)reportCard(log,m.detail);
       else add(log,'p','hx-'+m.role,m.content);
-      // Only local, fixed routes are navigable. Never follow a model-supplied URL.
       if(Array.isArray(m.tools)){
         for(const key of new Set(m.tools)){
           if(typeof key!=='string'||!Object.hasOwn(sources,key))continue;
@@ -160,8 +251,9 @@ export function mountAssistant({api,host}){
       if(life.signal.aborted)return;
       agents=data.agents.filter(a=>Object.hasOwn(domains,a));
       demo=Boolean(data.demo);
+      byokAllowed=Boolean(data.byok)&&!demo&&isSecureContextHost();
       if(demo)data.models=data.models.map(m=>localModel(m.id)?m:{...m,configured:false});
-      if(!agents.length||!data.models.some(m=>m.configured))throw Error('当前账号没有可用助手或模型，请联系管理员。');
+      if(!agents.length||!data.models.some(m=>localModel(m.id)&&m.configured))throw Error('当前账号没有可用助手或模型，请联系管理员。');
       models=data.models;
       agent=agents[0];
       if(data.demo)q('.hx-top small').textContent='演示 · 只读';
@@ -171,11 +263,21 @@ export function mountAssistant({api,host}){
         btn.onclick=()=>{agent=id;render();};
       }
       for(const m of models){
-        const option=add(select,'option','',m.label+(m.configured?'':data.demo&&!localModel(m.id)?'（演示禁用）':'（未配置）'));
+        if(!localModel(m.id))continue;
+        const option=add(select,'option','',m.label);
         option.value=m.id;
         option.disabled=!m.configured;
       }
       select.value=(models.find(m=>m.id==='builtin'&&m.configured)||models.find(m=>m.configured)).id;
+      if(byokAllowed){
+        for(const m of models){
+          if(localModel(m.id))continue;
+          const opt=add(byokProvider,'option','',m.label);
+          opt.value=m.id;
+        }
+        syncByokForm(byokProvider.value);
+        byokToggle.hidden=false;
+      }
       q('.hx-controls').hidden=form.hidden=false;
       followPage();
       applyOpen();
@@ -197,6 +299,80 @@ export function mountAssistant({api,host}){
     const t=thread();
     if(text&&!t.busy&&!t.draft)t.draft=text;
   }
+  byokToggle.onclick=()=>{
+    if(!byokAllowed)return;
+    const open=byokPanel.hidden;
+    if(open){
+      byokPanel.hidden=false;
+      byokToggle.setAttribute('aria-expanded','true');
+      syncByokForm(byokState?.provider||byokProvider.value);
+      controls();
+      byokKey.focus();
+    }else{
+      syncByokForm(byokState?.provider||byokProvider.value);
+      byokPanel.hidden=true;
+      byokToggle.setAttribute('aria-expanded','false');
+      controls();
+    }
+  };
+  byokCancel.onclick=()=>{
+    syncByokForm(byokState?.provider||byokProvider.value);
+    byokPanel.hidden=true;
+    byokToggle.setAttribute('aria-expanded','false');
+    controls();
+  };
+  byokProvider.onchange=()=>{
+    if(byokState&&byokState.provider!==byokProvider.value){
+      clearByok({switchBuiltin:true});
+      byokPanel.hidden=false;
+      byokToggle.setAttribute('aria-expanded','true');
+      render();
+    }
+    syncByokForm(byokProvider.value);
+  };
+  byokApply.onclick=()=>{
+    if(!byokAllowed)return;
+    const provider=byokProvider.value;
+    const modelId=byokModel.value.trim();
+    const apiKey=byokKey.value;
+    const showErr=msg=>{byokErr.textContent=msg;byokErr.hidden=false;};
+    if(!providerInfo(provider))return showErr('请选择支持的服务商。');
+    if(!/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(modelId))return showErr('请输入有效的模型 ID。');
+    if(!/^[!-~]{1,4096}$/.test(apiKey))return showErr('请输入有效的 API Key（不含空白或控制字符）。');
+    if(apiKey===modelId||modelId.includes(apiKey)||/^(sk-|AIza)/.test(modelId))return showErr('模型 ID 不可包含密钥。');
+    if(!byokConfirm.checked)return showErr('请先勾选确认使用自己的 Key 并承担对应费用。');
+    externalAbort?.abort();
+    externalAbort=null;
+    byokEpoch++;
+    dropExternalThreads();
+    for(const th of threads.values()){
+      if(th.draft&&th.draft.includes(apiKey)){
+        th.draft='';
+        th.error='请勿在问题中粘贴密钥';
+      }
+    }
+    if(input.value&&input.value.includes(apiKey))input.value='';
+    byokState={provider,modelId,apiKey,confirmed:true,epoch:byokEpoch};
+    byokKey.value='';
+    byokConfirm.checked=false;
+    byokErr.textContent='';
+    byokErr.hidden=true;
+    byokPanel.hidden=true;
+    byokToggle.setAttribute('aria-expanded','false');
+    const oldOpt=select.querySelector('option[data-byok-opt]');
+    if(oldOpt)oldOpt.remove();
+    const opt=add(select,'option','',providerInfo(provider).label+'（自带 Key）');
+    opt.value=provider;
+    opt.dataset.byokOpt='1';
+    select.value=provider;
+    render();
+    input.focus();
+  };
+  byokClear.onclick=()=>{
+    clearByok({switchBuiltin:true});
+    render();
+    input.focus();
+  };
   launch.onclick=()=>{
     launch.hidden=true;
     launch.setAttribute('aria-expanded','true');
@@ -208,6 +384,10 @@ export function mountAssistant({api,host}){
   };
   q('.hx-close').onclick=()=>{
     pendingOpen=null;
+    if(byokState||!byokPanel.hidden||!localModel(select.value)){
+      clearByok({switchBuiltin:true});
+      if(models)render();
+    }
     panel.hidden=true;
     app?.classList.remove('hx-docked');
     launch.hidden=false;
@@ -217,45 +397,80 @@ export function mountAssistant({api,host}){
   panel.onkeydown=ev=>{
     ev.stopPropagation();
     if(ev.isComposing||ev.keyCode===229)return;
-    if(ev.key==='Escape'&&ev.target!==select)q('.hx-close').click();
+    if(ev.key==='Escape'&&ev.target!==select&&ev.target!==byokProvider)q('.hx-close').click();
     if(ev.target===input&&ev.key==='Enter'&&!ev.shiftKey){
       ev.preventDefault();
       if(!send.disabled)form.requestSubmit();
     }
   };
-  select.onchange=render;
+  select.onchange=()=>{
+    if(select.value==='builtin'&&byokState)clearByok({switchBuiltin:true});
+    render();
+  };
   clear.onclick=()=>{
     if(confirm('清空当前助手在此模型下的对话和草稿？')){
-      threads.delete(JSON.stringify([agent,select.value]));
+      threads.delete(threadKey());
       render();
       input.focus();
     }
   };
-  input.oninput=()=>{thread().draft=input.value;controls();};
+  input.oninput=()=>{
+    if(containsSecret(input.value)){
+      const t=thread();
+      t.draft='';
+      t.error='请勿在问题中粘贴密钥';
+      input.value='';
+      render();
+      return;
+    }
+    thread().draft=input.value;
+    controls();
+  };
   form.onsubmit=async ev=>{
     ev.preventDefault();
-    const t=thread(),content=t.draft.trim(),model=select.value;
-    if(!content||t.busy||!models.some(m=>m.id===model&&m.configured))return;
+    if(!byokPanel.hidden)return;
+    const t=thread(),content=t.draft.trim(),model=select.value,local=localModel(model);
+    if(!content||t.busy)return;
+    if(containsSecret(content)||t.messages.some(m=>containsSecret(m.content))){
+      t.draft='';
+      t.error='请勿在问题中粘贴密钥';
+      input.value='';
+      render();
+      return;
+    }
+    if(local&&!models.some(m=>m.id===model&&m.configured))return;
+    if(!local&&(!byokAllowed||!byokState||byokState.provider!==model||!byokState.confirmed||!byokState.apiKey))return;
     const question={role:'user',content};
     const messages=t.messages.slice(-10).map(m=>({role:m.role,content:m.content.slice(0,4000)}));
     messages.push(question);
+    const body=local?{agent,model,messages}:{
+      agent,model,model_id:byokState.modelId,api_key:byokState.apiKey,confirm_self_pay:true,messages
+    };
+    const reqCtrl=local?null:new AbortController();
+    if(reqCtrl){
+      externalAbort?.abort();
+      externalAbort=reqCtrl;
+      life.signal.addEventListener('abort',()=>reqCtrl.abort(),{once:true});
+    }
     t.busy=true;
     t.error='';
     render();
     try{
-      const result=await api(endpoint,{method:'POST',body:{agent,model,messages},signal:life.signal});
-      if(life.signal.aborted)return;
+      const result=await api(endpoint,{method:'POST',body,signal:reqCtrl?reqCtrl.signal:life.signal,redirect:'error'});
+      if(life.signal.aborted||reqCtrl?.signal.aborted)return;
       if(result.model!==model||typeof result.answer!=='string'||!result.answer.trim())throw Error('返回的模型或内容异常，请重新提问。');
       t.messages.push(question,{role:'assistant',content:result.answer,tools:result.tools,detail:result.detail});
       t.draft='';
     }catch(err){
+      if(life.signal.aborted||reqCtrl?.signal.aborted)return;
       t.error=err.message||'查询失败，请重试。';
     }finally{
       t.busy=false;
-      if(!life.signal.aborted&&thread()===t)render();
+      if(reqCtrl&&externalAbort===reqCtrl)externalAbort=null;
+      if(!life.signal.aborted&&!reqCtrl?.signal.aborted&&thread()===t)render();
     }
   };
-  const dispose=()=>{life.abort();observer.disconnect();app?.classList.remove('hx-docked');threads.clear();root.remove();};
+  const dispose=()=>{clearByok({switchBuiltin:true});life.abort();observer.disconnect();app?.classList.remove('hx-docked');threads.clear();root.remove();};
   dispose.open=(id,text='')=>{pendingOpen={id,text};launch.onclick();};
   return dispose;
 }
