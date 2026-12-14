@@ -41,10 +41,11 @@ symbols.reconcile='<path d="M4 3h16v18H4zM8 8h8M8 12h4m-4 4 2 2 5-5"/>';
 symbols.cashdesk=symbols.credit=symbols.cash;
 symbols.statements=symbols.reconcile;
 symbols.mobile='<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/>';
+symbols['ad-check']='<path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h5m-5 4h3"/><path d="m16 14 2 2 3-4"/>';
 const sections = [
   ['工作台',[['dashboard','经营总览'],['agency','代理经营'],['board','作业看板'],['mobile','飞书工作台']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
-  ['广告业务',[['ads','消耗与余额'],['reconcile','千川日耗核对'],['rebates','返点核算'],['advances','垫款回款'],['credit','客户授信'],['statements','客户月结单'],['cashdesk','客户预存']]],
+  ['广告业务',[['ads','消耗与余额'],['reconcile','千川日耗核对'],['ad-check','平台文件核对'],['rebates','返点核算'],['advances','垫款回款'],['credit','客户授信'],['statements','客户月结单'],['cashdesk','客户预存']]],
   ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位']]],
 ];
 const pageNames = Object.fromEntries(sections.flatMap(s=>s[1]));
@@ -77,7 +78,7 @@ function homePage(){
   if(boardPinned())return 'board';
   return ({operations:'orders',editor:'orders',finance:'settlements'})[session.role]||'dashboard';
 }
-const financePage=key=>['agency','credit','statements'].includes(key);
+const financePage=key=>['agency','credit','statements','ad-check'].includes(key);
 function showAgency(){return session.demo||['finance','admin'].includes(session.role);}
 function route(){
   const slug = location.hash.slice(1).replace(/^\//,'').split('?')[0];
@@ -395,6 +396,9 @@ async function display(){
     }else if(page==='reconcile'){
       const {renderReconcile}=await import('./reconcile.js');
       if(version===revision)await renderReconcile(ui);
+    }else if(page==='ad-check'){
+      const {renderAdCheck}=await import('./ad-check.js');
+      if(version===revision)await renderAdCheck(ui);
     }else if(page==='center'){
       const {renderCenter}=await import('./center.js');
       if(version===revision)await renderCenter(ui);

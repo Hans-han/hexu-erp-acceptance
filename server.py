@@ -37,6 +37,7 @@ import workbench_mcp
 import integration_api
 import center
 import reconciliation
+import ad_check
 import feishu_sso
 import ads
 import jobs
@@ -432,7 +433,7 @@ def route(environ):
                     raise ResponseError(403,"账号管理权限校验失败")
                 check_user(data.get("username"),data.get("password"))
                 new_hash=hash_password(data["password"])
-            preview=path=="/api/ads/profit-preview" or (path=="/api/jobs/import" and data.get("preview") is True)
+            preview=path in ("/api/ads/profit-preview","/api/ad-check") or (path=="/api/jobs/import" and data.get("preview") is True)
             prepare_first = (path in ("/api/assistant","/api/jobs/generate","/api/products/assets","/api/products/web-preview")
                              or bool(re.fullmatch(r"/api/jobs/reports/\d+/retry",path)))
             if path != "/api/login":
@@ -464,7 +465,8 @@ def route(environ):
                     raise ResponseError(403, "会话校验失败，请刷新页面")
                 if not access.permits(who["role"],path,data):
                     raise ResponseError(403,"当前岗位无此操作权限")
-                data["_actor"]=who["name"]
+                if path != "/api/ad-check":
+                    data["_actor"]=who["name"]
                 if not prepare_first and not preview:
                     audit_log.begin(db,environ)
                 if path in ("/api/ads/spend","/api/ads/wallets"):
@@ -530,6 +532,35 @@ def route(environ):
                 value=reconciliation.correct(db,data)
                 environ["erp.info"]=dict(account_id=data["advertiser_id"],day=data["day"],
                     before_cents=value["before_cents"],after_cents=value["after_cents"],version=value["version"])
+            elif path=="/api/ad-check":
+                demo = demo_mode()
+                if method == "GET":
+                    if not demo and not access.permits(who["role"], path, {}):
+                        raise ResponseError(403, "仅管理员和财务可访问平台文件核对")
+                    raw_qs = environ.get("QUERY_STRING", "")
+                    strict_q = ad_check.parse_strict_query(raw_qs, ad_check._SAMPLE_ALLOWED)
+                    if strict_q.get("sample") == "1":
+                        if not demo:
+                            raise ResponseError(403, "仅演示环境支持模拟样例")
+                        value = ad_check.sample(db, strict_q)
+                    elif strict_q.get("sample") not in (None, "", "0"):
+                        raise ValueError("sample 参数无效")
+                    else:
+                        ad_check.parse_strict_query(raw_qs, ad_check._META_ALLOWED)
+                        value = ad_check.meta(db, demo=demo)
+                elif method == "POST":
+                    if demo:
+                        raise ResponseError(403, "演示环境禁止提交核对，请使用模拟样例")
+                    environ["erp.action"] = "千川消耗核对 / 预览"
+                    environ["erp.info"] = {k: str(data[k])[:150] for k in ("client", "start", "end") if isinstance(data.get(k), str)}
+                    value = ad_check.check(db, data)
+            elif path=="/api/ad-readiness":
+                if method != "GET":
+                    raise ResponseError(405, "请求方法不支持")
+                if not demo_mode() and not access.permits(who["role"], path, {}):
+                    raise ResponseError(403, "仅管理员和财务可访问接入自查")
+                strict_q = ad_check.parse_strict_query(environ.get("QUERY_STRING", ""), ad_check._READINESS_ALLOWED)
+                value = ad_check.check_readiness(strict_q)
             elif path=="/api/center" and method=="GET":
                 if "daily" in query:
                     if who["role"]!="admin" or demo_mode():

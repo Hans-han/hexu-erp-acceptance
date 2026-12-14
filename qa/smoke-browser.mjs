@@ -28,8 +28,8 @@ try {
   assert.equal(await page.locator('[data-series="spend"]').getAttribute('aria-pressed'), 'true');
   const routes = await page.locator('nav [data-route]').evaluateAll(links =>
     links.map(a => a.dataset.route));
-  for (const key of ['fulfillment','cashdesk','connections','board','center','mobile','agency','reconcile','credit','statements']) assert.ok(routes.includes(key));
-  assert.equal(routes.length, 21);
+  for (const key of ['fulfillment','cashdesk','connections','board','center','mobile','agency','reconcile','ad-check','credit','statements']) assert.ok(routes.includes(key));
+  assert.equal(routes.length, 22);
 
   console.log('PASS dashboard');
   for (const key of routes.filter(key => key !== 'dashboard')) {
@@ -100,7 +100,7 @@ try {
   await page.locator('#logout').click();
   await page.locator('#demo-login').waitFor();
   assert.deepEqual(faults, []);
-  console.log('演示登录、21 个页面、趋势切换、手机导航及退出均通过。');
+  console.log('演示登录、22 个页面、趋势切换、手机导航及退出均通过。');
 } finally {
   await browser.close();
 }

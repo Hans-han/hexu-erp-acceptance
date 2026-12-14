@@ -1356,6 +1356,223 @@
         }
       }
     },
+    "/api/ad-check": {
+      "get": {
+        "summary": "ad-check",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sample",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "ad-check",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "string"
+                  },
+                  "csv": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client",
+                  "start",
+                  "end",
+                  "csv"
+                ]
+              },
+              "example": {
+                "client": "样例客户",
+                "start": "2026-12-01",
+                "end": "2026-12-01",
+                "csv": "日期,账户ID,消耗(元)\n2026-12-01,QC-001,100.00"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ad-readiness": {
+      "get": {
+        "summary": "ad-readiness",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "enterprise_verified",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_approved",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "read_scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_authorized",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token_valid",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "report_reconciled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "business_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/ads/profit-preview": {
       "post": {
         "summary": "ads/profit-preview",

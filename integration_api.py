@@ -141,6 +141,7 @@ def spec():
         "staff/ad-scope":"get post","my-ads":"get","credit":"get post",
         "agency-statements":"get post","rebate-source":"get post",
         "agency-overview":"get","reconcile":"get post","reconcile/post-review":"post",
+        "ad-check":"get post","ad-readiness":"get",
         "ads/profit-preview":"post","ads/profits":"get post",
         "trade/claims":"get post","trade/quotas":"get post","trade/dispatch-reversals":"get post",
         "jobs/group-schedules":"get post","jobs/generate":"post","ads/deposits":"get post",
@@ -166,7 +167,8 @@ def spec():
         "staff/status":{"username":"","enabled":False},
         "staff/credentials":{"operation":"create","username":"","password":""},
         "notifications/resolve":{"report_id":1,"received":False},
-        "staff":{"username":"","role":"finance"}}
+        "staff":{"username":"","role":"finance"},
+        "ad-check":{"client":"样例客户","start":"2026-12-01","end":"2026-12-01","csv":"日期,账户ID,消耗(元)\n2026-12-01,QC-001,100.00"}}
     optional={"finance-control":{"id"},"jobs/generate":{"start","group_code","request_id"},"ads/advances":{"owner","account_id"},
               "ads/deposits":{"account_id"},"jobs/group-schedules":{"enabled","cadence"}}
     for name,example in examples.items():
@@ -202,7 +204,9 @@ def spec():
         "trade/groups":[],"trade/stock":["sku"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
         "jobs/template":["kind"],"jobs/import-changes":["id"],"supplier/overview":["brand","as_of","view","q","state","offset","limit"],"products/list":["q","offset","limit"],
-        "audit":["user","before"],"trade/claims":["history","offset"],"ads/deposits":["date"],"ads/advances":["date"]}.items():
+        "audit":["user","before"],"trade/claims":["history","offset"],"ads/deposits":["date"],"ads/advances":["date"],
+        "ad-check":["sample","client","start","end"],
+        "ad-readiness":["enterprise_verified","app_approved","read_scope","account_authorized","token_valid","report_reconciled","business_code"]}.items():
         op=paths.setdefault("/api/"+name,{}).setdefault("get",{**operation(name),"security":[{"session":[]}]})
         op["parameters"]=[{"name":k,"in":"query","required":False,"schema":{"type":"string"}} for k in params]
     paths["/api/jobs/import-changes"]["get"]["parameters"][0]["required"]=True
