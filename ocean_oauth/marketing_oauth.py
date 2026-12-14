@@ -18,14 +18,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-DEFAULT_CONFIG = Path('/etc/hexu-marketing/app.json')
-DEFAULT_STATE_DIR = Path('/var/lib/hexu-marketing')
+from oauth_profile import ACCESS_TOKEN_PATH, REFRESH_TOKEN_PATH, get_profile
+
+_PROFILE = get_profile(os.environ.get("HEXU_OAUTH_PROFILE", "marketing"))
+DEFAULT_CONFIG = _PROFILE.config_path
+DEFAULT_STATE_DIR = _PROFILE.state_dir
 LISTEN_HOST = '127.0.0.1'
-LISTEN_PORT = 18767
-CALLBACK_PATH = '/auth/oceanengine/callback'
-API_HOST = 'api.oceanengine.com'
-ACCESS_TOKEN_PATH = '/open_api/oauth2/access_token/'
-REFRESH_TOKEN_PATH = '/open_api/oauth2/refresh_token/'
+LISTEN_PORT = _PROFILE.port
+CALLBACK_PATH = _PROFILE.callback_path
+API_HOST = _PROFILE.host
 PENDING_TTL_SECONDS = 600
 MAX_EXPIRES_IN = 315_360_000
 MAX_QUERY_LEN = 1536
@@ -158,7 +159,8 @@ def _state_lock(state_dir):
 
 
 def _post_oceanengine(api_path, payload):
-    body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    body_obj = _PROFILE.token_payload(api_path, payload)
+    body = json.dumps(body_obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
     try:
         with contextlib.closing(http.client.HTTPSConnection(API_HOST, timeout=HTTP_TIMEOUT_SECONDS)) as conn:
@@ -398,7 +400,7 @@ def make_handler(service):
                 self._send(
                     200,
                     '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-                    '<title>授权回调</title><body><p>巨量 Marketing API 独立授权回调端点正常。'
+                    f'<title>授权回调</title><body><p>{_PROFILE.label} 独立授权回调端点正常。'
                     '若已完成授权，请关闭此页面并在本机查看状态。</p></body></html>',
                     content_type='text/html; charset=utf-8',
                 )
@@ -423,7 +425,7 @@ def make_handler(service):
 
 def main(argv=None):
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description='巨量 Marketing API 独立授权服务')
+    parser = argparse.ArgumentParser(description=f'{_PROFILE.label} 独立授权服务')
     parser.add_argument('--config', default=str(DEFAULT_CONFIG), help='应用配置文件路径')
     parser.add_argument('--state-dir', default=str(DEFAULT_STATE_DIR), help='状态目录路径')
     sub = parser.add_subparsers(dest='command', required=True)

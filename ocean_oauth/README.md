@@ -31,3 +31,17 @@ sudo -u hexu-marketing /usr/bin/python3 -B /opt/hexu-marketing/current/marketing
 ## 首次联调边界
 
 授权文件只在独立服务的私有目录中。当前未将令牌自动送往 ERP。需在正式采集实例落实凭证交接、刷新策略和最小访问范围后，才能开启定时采集。首次只核对一个已授权代理商名下的一个投放账户和一个完整北京时间自然日。依据[方舟代理商竞价投放数据](https://open.oceanengine.com/labels/7/docs/1815032517161050)，分别核对竞价消耗 `stat_cost`、全域投放消耗 `roi2_cost`、非赠款消耗 `cash_cost`，单位为分。不要用固定昨日字段回补历史，缺行不当作零，不直接将多个指标相加或作为返点结算依据。当前 ERP 方舟日耗采集器取竞价消耗，其他口径需另行对账。
+
+## 千川 PC 版的独立实例
+
+巨量营销和千川分别创建自研代理商应用。按[千川授权说明](https://open.oceanengine.com/labels/12/docs/1697468161181703)让代理商管理员在千川官方授权页确认目标账户。只读接入的权限是获取代理商账户下千川账户列表（20111100）和代理商数据（200000005），见[千川权限点](https://open.oceanengine.com/labels/12/docs/1699625068225550)。
+
+两个实例均需安装同版本的 `marketing_oauth.py` 与 `oauth_profile.py`。默认沿用上面的巨量营销配置。千川使用单独的 `hexu-qianchuan.service` 和 `hexu-qianchuan.nginx`。沿用上文目录与文件安全要求，系统用户与组均为 `hexu-qianchuan`，程序目录为 `/opt/hexu-qianchuan/current`，配置为 `/etc/hexu-qianchuan/app.json`，状态目录为 `/var/lib/hexu-qianchuan`。千川监听 `127.0.0.1:18768`，HTTPS 精确路径为 `/auth/qianchuan/callback`。HTTP 拒绝整个 `/auth/qianchuan/` 前缀，关闭相关请求日志。勿复用营销应用的凭证和状态。
+
+千川单元已设置 `HEXU_OAUTH_PROFILE=qianchuan`。执行千川维护命令也必须显式设置该值。例如检查状态可执行
+
+```sh
+sudo -u hexu-qianchuan env HEXU_OAUTH_PROFILE=qianchuan /usr/bin/python3 -B /opt/hexu-qianchuan/current/marketing_oauth.py status
+```
+
+千川按[换码](https://open.oceanengine.com/labels/12/docs/1697468230144003)和[刷新](https://open.oceanengine.com/labels/12/docs/1697468248190020)文档使用固定主机及对应 grant_type。用千川应用详情给出的链接发起授权。核对一次性 state、回调域名和业务主体。服务收到有效回调且查询到正确的代理商后才能验收。测试在源码目录用默认环境执行 `python3 -B -m unittest discover`。
