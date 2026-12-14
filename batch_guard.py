@@ -16,7 +16,9 @@ def signature(db,kind,rows,digest,actor,revision,reason):
         if kind in ('spend','wallets'):
             spend=kind=='spend'
             key=(row['account_id' if spend else 'wallet_id'],row['date'])
-            values=(row['spend'],row.get('eligible',row['spend'])) if spend else (row['balance'],row.get('observed_at'))
+            if spend and row.get('eligible') is None:
+                raise ValueError(f'第 {line} 行缺少合格消耗，确认没有合格消耗请填 0')
+            values=(row['spend'],row['eligible']) if spend else (row['balance'],row.get('observed_at'))
             if key in seen:
                 if seen[key]!=values:
                     raise Conflict(f'第 {line} 行：同一批次同一账户或钱包日期有不同数据，请核对后重新导入')

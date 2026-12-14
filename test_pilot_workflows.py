@@ -44,7 +44,7 @@ class PilotWorkflowTests(unittest.TestCase):
             status="已发货"))["id"]
 
     def test_scoped_machine_feed_and_rollback(self):
-        data={"kind":"spend","rows":[{"account_id":"API123","date":self.day,"spend":500}]}
+        data={"kind":"spend","rows":[{"account_id":"API123","date":self.day,"spend":500,"eligible":500}]}
         token="test-only-"+"x"*35
         with patch.dict(os.environ,{"ERP_IMPORT_TOKEN":token,"ERP_IMPORT_KINDS":"spend,accounts"}):
             self.assertEqual(self.b.call("/api/v1/import",data,bearer="wrong")[0],401)
@@ -69,7 +69,7 @@ class PilotWorkflowTests(unittest.TestCase):
             "stock":{"ref":"API-STOCK","sku":"TEA-001","warehouse":"品牌代发仓","owner":"岚山茶事","quantity":50,
                      "observed_at":jobs.now().isoformat()},
             "accounts":{"account_id":"M123","client":"接口测试","wallet_id":"M-WALLET","start_date":self.day},
-            "spend":{"account_id":"M123","date":self.day,"spend":10000},
+            "spend":{"account_id":"M123","date":self.day,"spend":10000,"eligible":9000},
             "wallets":{"wallet_id":"M-WALLET","date":self.day,"balance":90000,"observed_at":self.day+"T20:00:00+08:00"}}
         with patch.dict(os.environ,{"ERP_IMPORT_TOKEN":token,"ERP_IMPORT_KINDS":",".join(rows)}):
             for kind,row in rows.items():

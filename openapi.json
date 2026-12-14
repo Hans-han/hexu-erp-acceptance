@@ -481,7 +481,8 @@
                           "required": [
                             "account_id",
                             "date",
-                            "spend"
+                            "spend",
+                            "eligible"
                           ]
                         }
                       },
@@ -617,6 +618,863 @@
             }
           }
         }
+      }
+    },
+    "/api/staff/ad-scope": {
+      "get": {
+        "summary": "staff/ad-scope",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "staff/ad-scope",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "integer"
+                  },
+                  "restricted": {
+                    "type": "boolean"
+                  },
+                  "grants": {
+                    "type": "array",
+                    "description": "空数组表示不分配客户。单项 accounts 为空表示该客户全部当前及未来账户。",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "client",
+                        "accounts"
+                      ],
+                      "properties": {
+                        "client": {
+                          "type": "string"
+                        },
+                        "accounts": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "username",
+                  "expected_version",
+                  "restricted",
+                  "grants",
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "description": "管理员按版本调整客户范围并注销旧会话。恢复原岗位权限须传 restricted=false 和空 grants。"
+      }
+    },
+    "/api/my-ads": {
+      "get": {
+        "summary": "my-ads",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "description": "仅已限定范围的内部员工。只返回授权的账户与日、月已报消耗及缺报天数。",
+        "parameters": [
+          {
+            "name": "day",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/api/credit": {
+      "get": {
+        "summary": "credit",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "credit",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client": {
+                    "type": "string"
+                  },
+                  "limit_cents": {
+                    "type": "integer"
+                  },
+                  "effective_on": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client",
+                  "limit_cents",
+                  "effective_on",
+                  "expected_version",
+                  "reason"
+                ]
+              },
+              "example": {
+                "client": "样例客户",
+                "limit_cents": 120000,
+                "effective_on": "2026-12-01",
+                "expected_version": 0,
+                "reason": "额度审批"
+              }
+            }
+          }
+        },
+        "description": "额度单位分，0 暂停新增垫款。启用双人审批时先送审。"
+      }
+    },
+    "/api/agency-statements": {
+      "get": {
+        "summary": "agency-statements",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "client",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "无参数返回客户和默认账月。传客户和账月预览。指定 revision 可读存档，附 download=customer 或 internal 下载。"
+      },
+      "post": {
+        "summary": "agency-statements",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client": {
+                    "type": "string"
+                  },
+                  "month": {
+                    "type": "string"
+                  },
+                  "digest": {
+                    "type": "string"
+                  },
+                  "expected_revision": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "client",
+                  "month",
+                  "digest",
+                  "expected_revision"
+                ]
+              },
+              "example": {
+                "client": "样例客户",
+                "month": "2026-11",
+                "digest": "预览摘要",
+                "expected_revision": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rebate-source": {
+      "get": {
+        "summary": "rebate-source",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "client",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "rebate-source",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client": {
+                    "type": "string"
+                  },
+                  "task_id": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "type": "string"
+                  },
+                  "confirmed": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "client",
+                  "task_id",
+                  "reference",
+                  "confirmed"
+                ]
+              },
+              "example": {
+                "client": "样例客户",
+                "task_id": "平台任务编号",
+                "reference": "正式返点明细依据",
+                "confirmed": true
+              }
+            }
+          }
+        },
+        "description": "仅正式环境管理员可按客户提交官方既有任务，后台只读下载。"
+      }
+    },
+    "/api/agency-overview": {
+      "get": {
+        "summary": "代理经营汇总，正式环境限管理员和财务",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "day",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "in": "query"
+          }
+        ],
+        "description": "按北京时间经营日回看当前账本，默认今天。金额单位分。known 为当日已报，spend 仅在全部启用账户已报时有值。month 同理，posted 和 expected 按账户日计数。profit 只计入月内完整有效、不重叠的快照，covered 为这些快照覆盖的消耗。customers 逐客户列账户、缺报日、钱包及未回本金。aging 按逾期天数列未回本金。"
+      }
+    },
+    "/api/reconcile": {
+      "get": {
+        "summary": "reconcile",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "day",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "in": "query"
+          }
+        ],
+        "description": "closed 为真时只供核对，已关闭期间禁止更正或过账。"
+      },
+      "post": {
+        "summary": "reconcile",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "advertiser_id",
+                  "day",
+                  "expected_version",
+                  "cost_cents",
+                  "reason"
+                ],
+                "properties": {
+                  "advertiser_id": {
+                    "type": "string"
+                  },
+                  "day": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "cost_cents": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reconcile/post-review": {
+      "post": {
+        "summary": "reconcile/post-review",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "advertiser_id",
+                  "day",
+                  "expected_version",
+                  "cost_cents",
+                  "reason",
+                  "ledger_version",
+                  "eligible_cents"
+                ],
+                "properties": {
+                  "advertiser_id": {
+                    "type": "string"
+                  },
+                  "day": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "cost_cents": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "ledger_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "eligible_cents": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads/profit-preview": {
+      "post": {
+        "summary": "ads/profit-preview",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
+      }
+    },
+    "/api/ads/profits": {
+      "get": {
+        "summary": "ads/profits",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "client",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "snapshot",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "在该客户最近 20 条之外额外读取指定的快照。"
+          },
+          {
+            "name": "material_version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "仅查询该客户的素材明细，优先于 snapshot。"
+          }
+        ]
+      },
+      "post": {
+        "summary": "ads/profits",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
       }
     },
     "/api/trade/claims": {
@@ -1233,6 +2091,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "through",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "已结束的自然月末。返回 preflight，区分账本缺报、当期待复核和已关账的历史差异。请勿与 id 同用。"
           }
         ]
       },
@@ -1459,7 +2327,8 @@
                     "type": "string",
                     "enum": [
                       "internal",
-                      "customer"
+                      "customer",
+                      "ad_scoped"
                     ]
                   },
                   "client": {
@@ -2779,7 +3648,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "description": "review 返回政策范围内一笔待复核千川记录，存在时暂不计提，复核后重新查询。"
       }
     },
     "/api/ads/accounts": {
@@ -3808,8 +4678,19 @@
                   "expected_version": {
                     "type": "integer",
                     "minimum": 0
+                  },
+                  "eligible": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "合格消耗（分），不可留空"
                   }
-                }
+                },
+                "required": [
+                  "account_id",
+                  "date",
+                  "spend",
+                  "eligible"
+                ]
               }
             }
           }
@@ -4033,7 +4914,7 @@
             }
           }
         },
-        "description": "指标填报传 metric_value、metric_reference、date，整数累计值须提供依据。"
+        "description": "指标填报传 metric_value、metric_reference、date，整数累计值须提供依据。 更正实结须提供 expected_version 和 reason。政策适用期间和账户范围内有未核千川差异时禁止实结入账。"
       }
     },
     "/api/ads/repayments": {

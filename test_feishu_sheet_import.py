@@ -73,10 +73,10 @@ class FeishuSheetImport(unittest.TestCase):
             day = trade.today().isoformat()
             def preview(amount, revision=None):
                 args = argparse.Namespace(**vars(self.args))
-                args.range, args.kind = "A1:C2", "spend"
+                args.range, args.kind = "A1:D2", "spend"
                 if revision:
                     args.revision_id, args.revision_reason = revision, "恢复已核实金额"
-                grid = [["account_id","date","spend"],["QC-20168",day,amount]]
+                grid = [["account_id","date","spend","eligible"],["QC-20168",day,amount,amount]]
                 with patch.object(imp,"read_range",return_value=(grid, 1)):
                     result = imp.import_range(args,client)
                 args.apply = True
@@ -124,8 +124,11 @@ class FeishuSheetImport(unittest.TestCase):
     def test_blank_rows_amounts_and_invalid_headers(self):
         header = ["date","account_id","spend","eligible"]
         grid = [header, [None]*4, ["2026-12-10","A","0",None]]
+        with self.assertRaisesRegex(ValueError,"eligible"):
+            imp.encode_records("spend",grid,1)
+        grid[-1][-1] = 0
         self.assertEqual(imp.encode_records("spend",grid,1)["rows"],
-                         [{"date":"2026-12-10","account_id":"A","spend":0}])
+                         [{"date":"2026-12-10","account_id":"A","spend":0,"eligible":0}])
         for bad in (True,-5,12.5,"100元","1.25"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 imp.encode_records("spend",[header,["2026-12-10","A",bad,0]],1)

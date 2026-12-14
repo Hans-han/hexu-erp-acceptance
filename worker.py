@@ -37,6 +37,8 @@ def tick():
 def collect_loop(once=False):
     while True:
         try:
+            import rebate_source
+            rebate_source.run_once()
             with contextlib.closing(server.connect()) as db:
                 while center.process_one(db):
                     pass

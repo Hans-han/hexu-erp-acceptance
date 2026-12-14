@@ -18,14 +18,14 @@ class SheetCorrectionTests(unittest.TestCase):
         parser = argparse.ArgumentParser()
         sheet.add_arguments(parser.add_subparsers())
         self.args = parser.parse_args(["sheet-import", "--spreadsheet-token", "sheet", "--sheet-id", "tab",
-                                       "--range", "A1:C2", "--kind", "spend", "--revision-id", "dec-fix-001",
+                                       "--range", "A1:D2", "--kind", "spend", "--revision-id", "dec-fix-001",
                                        "--revision-reason", "核对上游账单"])
         self.client = Mock()
         self.client.request.side_effect = [{"x-import-preview":True}, {"preview_token":"preview-one"}]
         env = patch.dict(os.environ, {"ERP_IMPORT_TOKEN":"test-only"*5})
         env.start()
         self.addCleanup(env.stop)
-        self.grid = [["account_id","date","spend"],["A","2026-11-30",12345]]
+        self.grid = [["account_id","date","spend","eligible"],["A","2026-11-30",12345,12000]]
         read = patch.object(sheet, "read_range", return_value=(self.grid, 3))
         read.start()
         self.addCleanup(read.stop)

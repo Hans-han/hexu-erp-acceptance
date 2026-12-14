@@ -138,6 +138,10 @@ def spec():
     machine.update(security=[{"bearer":[]}],requestBody={"required":True,"content":{"application/json":{"schema":{"oneOf":variants}}}})
     paths={"/api/v1/import":{"post":machine}}
     for path,methods in {
+        "staff/ad-scope":"get post","my-ads":"get","credit":"get post",
+        "agency-statements":"get post","rebate-source":"get post",
+        "agency-overview":"get","reconcile":"get post","reconcile/post-review":"post",
+        "ads/profit-preview":"post","ads/profits":"get post",
         "trade/claims":"get post","trade/quotas":"get post","trade/dispatch-reversals":"get post",
         "jobs/group-schedules":"get post","jobs/generate":"post","ads/deposits":"get post",
         "finance-control":"get post","audit":"get","staff/status":"post","staff/credentials":"post","notifications/resolve":"post","ads/deposit-adjustments":"post","ads/deposit-applications":"post","ads/advances":"get post","staff":"get post","integrations":"get"
@@ -145,6 +149,10 @@ def spec():
         paths["/api/"+path]={m:{**operation(path),"security":[{"session":[],"csrf":[]} if m=="post" else {"session":[]}]} for m in methods.split()}
     # The pilot routes are used by the same forms in the internal workbench.
     examples={
+        "staff/ad-scope":{"username":"staff","expected_version":0,"restricted":True,"grants":[],"reason":"客户交接"},
+        "credit":{"client":"样例客户","limit_cents":120000,"effective_on":"2026-12-01","expected_version":0,"reason":"额度审批"},
+        "agency-statements":{"client":"样例客户","month":"2026-11","digest":"预览摘要","expected_revision":0},
+        "rebate-source":{"client":"样例客户","task_id":"平台任务编号","reference":"正式返点明细依据","confirmed":True},
         "trade/claims":{"source_id":"JKY-…","group_code":"GR-001"},
         "trade/quotas":{"group_code":"GR-001","sku":"TEA-001","capacity":60},
         "trade/dispatch-reversals":{"order_id":1,"ref":"REV-001","occurred_on":"2026-12-11","reason":"复核确认未实际出库","confirmed_unshipped":True},
@@ -166,8 +174,12 @@ def spec():
         if name=="finance-control":
             properties["through"]={"type":"string","format":"date","description":"close 时必填，已结束的月末"}
             properties["action"]["enum"]=["enable","approve","reject","close"]
+        if name=="staff/ad-scope":
+            properties["grants"]={"type":"array","description":"空数组表示不分配客户。单项 accounts 为空表示该客户全部当前及未来账户。",
+                "items":{"type":"object","required":["client","accounts"],"properties":{
+                    "client":{"type":"string"},"accounts":{"type":"array","items":{"type":"string"}}}}}
         if name=="staff/credentials":
-            properties["kind"]={"type":"string","enum":["internal","customer"]}
+            properties["kind"]={"type":"string","enum":["internal","customer","ad_scoped"]}
             properties["client"]={"type":"integer","description":"新建客户账号时必填，取自 staff.clients"}
         if name=="jobs/generate":
             properties["party"]={"type":"string","description":"客户或品牌对账单必填"}
@@ -184,6 +196,8 @@ def spec():
     adjustment["oneOf"]=[{"properties":{"kind":{"enum":["reverse"]}},"required":["use_ref"]},
                          {"properties":{"kind":{"enum":["refund"]}},"required":["amount"]}]
     for name,params in {"trace":["user","start","end","q","result","before","export"],"portal":["start","end","offset","download"],"finance-control":["id"],
+        "credit":["date"], "agency-statements":["client","month","revision","download"],
+        "rebate-source":["client","version"],
         "parties":["kind","q","id","offset","limit"],"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
         "trade/groups":[],"trade/stock":["sku"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
@@ -233,6 +247,46 @@ def spec():
         op=paths["/api/ads/"+route]["post"]
         op["description"]="修改现有数据必须传所选业务日的 expected_version，版本冲突返回 409。新增默认版本 0。"
         op["requestBody"]["content"]["application/json"]["schema"]["properties"]={"expected_version":{"type":"integer","minimum":0}}
+    paths["/api/staff/ad-scope"]["post"]["description"]="管理员按版本调整客户范围并注销旧会话。恢复原岗位权限须传 restricted=false 和空 grants。"
+    paths["/api/my-ads"]["get"]["description"]="仅已限定范围的内部员工。只返回授权的账户与日、月已报消耗及缺报天数。"
+    paths["/api/credit"]["post"]["description"]="额度单位分，0 暂停新增垫款。启用双人审批时先送审。"
+    paths["/api/agency-statements"]["get"]["description"]="无参数返回客户和默认账月。传客户和账月预览。指定 revision 可读存档，附 download=customer 或 internal 下载。"
+    paths["/api/rebate-source"]["get"]["parameters"][0]["required"]=True
+    paths["/api/rebate-source"]["post"]["description"]="仅正式环境管理员可按客户提交官方既有任务，后台只读下载。"
+    for name in ("agency-overview","reconcile","my-ads"):
+        paths["/api/"+name]["get"]["parameters"]=[dict(name="day",required=False,
+            schema={"type":"string","format":"date"},**{"in":"query"})]
+    overview=paths["/api/agency-overview"]["get"]
+    overview["summary"]="代理经营汇总，正式环境限管理员和财务"
+    overview["description"]=("按北京时间经营日回看当前账本，默认今天。金额单位分。known 为当日已报，"
+        "spend 仅在全部启用账户已报时有值。month 同理，posted 和 expected 按账户日计数。"
+        "profit 只计入月内完整有效、不重叠的快照，covered 为这些快照覆盖的消耗。"
+        "customers 逐客户列账户、缺报日、钱包及未回本金。aging 按逾期天数列未回本金。")
+    paths["/api/finance-control"]["get"]["parameters"].append(
+        {"name":"through","in":"query","required":False,"schema":{"type":"string","format":"date"},
+         "description":"已结束的自然月末。返回 preflight，区分账本缺报、当期待复核和已关账的历史差异。请勿与 id 同用。"})
+    paths["/api/ads/profits"]["get"]["parameters"]=[
+        {"name":"client","in":"query","required":True,"schema":{"type":"string"}},
+        {"name":"snapshot","in":"query","required":False,"schema":{"type":"integer","minimum":1},
+         "description":"在该客户最近 20 条之外额外读取指定的快照。"},
+        {"name":"material_version","in":"query","required":False,"schema":{"type":"string"},
+         "description":"仅查询该客户的素材明细，优先于 snapshot。"}]
+    paths["/api/reconcile"]["get"]["description"]="closed 为真时只供核对，已关闭期间禁止更正或过账。"
+    paths["/api/ads/rebates"]["get"]["description"]="review 返回政策范围内一笔待复核千川记录，存在时暂不计提，复核后重新查询。"
+    paths["/api/ads/confirmations"]["post"]["description"]+=" 更正实结须提供 expected_version 和 reason。政策适用期间和账户范围内有未核千川差异时禁止实结入账。"
+    schema=paths["/api/ads/spend"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    schema["required"]=["account_id","date","spend","eligible"]
+    schema["properties"]["eligible"]={"type":"integer","minimum":0,"description":"合格消耗（分），不可留空"}
+    for name in ("reconcile","reconcile/post-review"):
+        fields=["advertiser_id","day","expected_version","cost_cents","reason"]
+        if name.endswith("post-review"):
+            fields+=["ledger_version","eligible_cents"]
+        props={k:({"type":"string"} if k in ("advertiser_id","day","reason") else
+                  {"type":"integer","minimum":0}) for k in fields}
+        paths["/api/"+name]["post"]["requestBody"]={"required":True,"content":{"application/json":{
+            "schema":{"type":"object","required":fields,"properties":props}}}}
+    for name in ("ads/profit-preview","ads/profits"):
+        paths["/api/"+name]["post"]["description"]="按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
     edit = paths["/api/products/edit"]["post"]
     edit["summary"] = "按版本修改商品资料，保留 SKU 和修改记录"
     edit["requestBody"]["content"]["application/json"]["schema"] = {

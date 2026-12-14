@@ -34,7 +34,7 @@ class AdVersionTests(unittest.TestCase):
     def test_cas_and_aba_even_for_raw_sql(self):
         self.assertEqual(self.version(),0)
         with self.db:
-            first=ads.spend_row(self.db,dict(self.key,spend=100,expected_version=0))
+            first=ads.spend_row(self.db,dict(self.key,spend=100,eligible=100,expected_version=0))
         self.assertEqual(first["version"],1)
         remote=self.connect()
         with remote:
@@ -43,18 +43,18 @@ class AdVersionTests(unittest.TestCase):
         self.assertEqual(self.version(),3)
         for bad in (True,-1,None,1,0):
             with self.assertRaisesRegex(ValueError,"版本"), self.db:
-                ads.spend_row(self.db,dict(self.key,spend=200,expected_version=bad))
+                ads.spend_row(self.db,dict(self.key,spend=200,eligible=200,expected_version=bad))
         self.assertEqual(self.version(),3)
         with self.db:
-            self.assertEqual(ads.spend_row(self.db,dict(self.key,spend=100,expected_version=3))["version"],3)
-            self.assertEqual(ads.spend_row(self.db,dict(self.key,spend=200,expected_version=3))["version"],4)
+            self.assertEqual(ads.spend_row(self.db,dict(self.key,spend=100,eligible=100,expected_version=3))["version"],3)
+            self.assertEqual(ads.spend_row(self.db,dict(self.key,spend=200,eligible=200,expected_version=3))["version"],4)
         with remote:
             remote.execute("DELETE FROM ad_spend")
         self.assertEqual(self.version(),5)
         with self.assertRaises(ValueError), self.db:
-            ads.spend_row(self.db,dict(self.key,spend=200,expected_version=0))
+            ads.spend_row(self.db,dict(self.key,spend=200,eligible=200,expected_version=0))
         with self.db:
-            ads.spend_row(self.db,dict(self.key,spend=200,expected_version=5))
+            ads.spend_row(self.db,dict(self.key,spend=200,eligible=200,expected_version=5))
         self.assertEqual(self.version(),6)
         ads.init(self.db)
         self.assertEqual(self.version(),6)
@@ -93,7 +93,7 @@ class AdVersionTests(unittest.TestCase):
         terms=dict(client="甲",name="新客奖励",end_date="2026-12-31",mode="flat",
                    tiers=[dict(min=1,bps=100)],metric="新客数")
         with self.db:
-            ads.spend_row(self.db,dict(self.key,spend=20000))
+            ads.spend_row(self.db,dict(self.key,spend=20000,eligible=20000))
             ads.add_policy(self.db,dict(terms,policy_id="P1",start_date="2026-01-01"))
             ads.confirm_rebate(self.db,dict(policy_id="P1",date=self.day,metric_value=5,metric_reference="日报"))
         with self.assertRaisesRegex(ValueError,"指标"), self.db:

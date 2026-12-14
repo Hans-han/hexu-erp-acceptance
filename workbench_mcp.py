@@ -218,6 +218,10 @@ def endpoint(environ):
         who = db.execute("""SELECT u.id,u.name,CASE WHEN u.role='editor' THEN COALESCE(j.job,u.role)
             ELSE u.role END AS role FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE u.name=? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)""",
                          (username,)).fetchone()
+        if who and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_ad_scopes'").fetchone():
+            import staff_scope
+            if staff_scope.active(db,who["id"]):
+                raise ResponseError(403, "限定客户范围的账号不可调用内部 MCP")
         if who and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='portal_users'").fetchone():
             if db.execute("SELECT 1 FROM portal_users WHERE user_id=?", (who["id"],)).fetchone():
                 raise ResponseError(403, "客户账号不能调用内部 MCP")

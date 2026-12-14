@@ -161,7 +161,7 @@ export async function renderCenter(ui){
       q('[data-editor]').innerHTML='<label>采集范围<select name="scope"><option value="ids">指定投放账户</option>'+
         '<option value="all"'+(!ids.length?' selected':'')+'>ERP 已绑定的全部千川账户（含后续新增）</option></select></label>'+
         '<label>千川投放账户 ID（每行一个）<textarea rows="5" name="ids" spellcheck="false"'+disabled(!ids.length)+'>'+
-        e(ids.join('\n'))+'</textarea></label><p>最多 50 个账户。填写方舟投放账户 ID 后保存并测试，核对开户主体后再绑定客户。勿填代理商或店铺 ID。</p>';
+        e(ids.join('\n'))+'</textarea></label><p>指定范围最多 50 户。全部已绑定账户最多 200 户，每批最多 50 户，全部成功后统一写入核对区。仅查询已结束的北京时间自然日。请填写方舟投放账户 ID，勿填代理商或店铺 ID。</p>';
       q('[data-toggle]').textContent='高级 JSON';
       return;
     }

@@ -171,7 +171,7 @@ def run_cases(http, password, token, day, mcp_token):
         active=get("/api/openapi.json")
         packaged=json.loads((ROOT/"openapi.json").read_text())
         return [active==packaged,len(active["paths"]),sum(len(ops) for ops in active["paths"].values())]
-    case("H07","运行时接口契约与发行包一致",[True,82,98],docs)
+    case("H07","运行时接口契约与发行包一致",[True,92,114],docs)
     sku="ACCEPT-T"
     get("/api/trade/groups",dict(code="M-G",name="导入验收",client="机器客户",brand="机器品牌",starts_on=day,ends_on=day,
         items=[dict(sku=sku,name="测试品",warehouse="代发仓",kind="代发",cost_cents=1500,supply_cents=2500)]))
@@ -348,7 +348,7 @@ def main():
     count=re.search(r"Ran (\d+) tests?", log)
     regression={"run":int(count.group(1)) if count else None,"status":"PASS" if unit.returncode==0 else "FAIL","exit_code":unit.returncode}
     regression["cases"]=[{"name":m.group(1),"result":m.group(2)}
-        for m in re.finditer(r"^(.+? \(.+?\)) \.\.\. (ok|FAIL|ERROR|skipped.*)$",log,re.M)]
+        for m in re.finditer(r"^(.+? \(.+?\)) \.\.\. (?:(?:DEBUG|INFO|WARNING|ERROR|CRITICAL):[^\n]*\n)*(ok|FAIL|ERROR|skipped.*)$",log,re.M)]
     if (not regression["run"] or regression["run"] < 127 or len(regression["cases"]) != regression["run"]
             or any(c["result"] != "ok" for c in regression["cases"])):
         regression["status"]="FAIL"
@@ -376,7 +376,7 @@ def main():
     declared=json.loads((ROOT/"openapi.json").read_text())["paths"]
     coverage=sorted(f"{method} {name}" for method,name in paths if method.lower() in declared.get(name,{}))
     result={"executed_at":dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds"),
-        "app_release":"2026-12-12 客户门户与财务复核","os":platform.platform(),"python":platform.python_version(),
+        "app_release":"2026-12-14 广告客户权限、授信与月结","os":platform.platform(),"python":platform.python_version(),
         "sqlite":sqlite3.sqlite_version,"cloud_status":"NOT_RUN" if args.transport=="pair" else "VERIFY_HOST_SEPARATELY","transport":args.transport,"server":"wsgiref","database":"独立空库，正式模式",
         "regression":regression,"http_summary":{"cases":len(suite),"passed":sum(c["status"]=="PASS" for c in suite),
         "requests":len(http.log),"documented_operations_exercised":len(coverage),"documented_total":sum(len(x) for x in declared.values())},

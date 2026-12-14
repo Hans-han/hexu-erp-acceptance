@@ -67,13 +67,13 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
           select('client','绑定客户',[['','请选择客户'],...clients.map(c=>[c.id,'#'+c.id+' · '+c.client])])+
           input('username','新账号')+input('password','初始密码','password','','required minlength="12" maxlength="256" autocomplete="new-password"'),'创建客户账号')
           :'<p>请先在开团管理或广告账户中登记客户。</p>'));
-      parts.push(panel('账号管理',form('staff/credentials',select('operation','操作',[['create','新增只读账号'],['reset','重置非管理员密码']])+input('username','账号')+input('password','新密码','password','','required minlength="12" maxlength="256" autocomplete="new-password"'),'保存账号')+
+      parts.push(panel('账号管理',form('staff/credentials',select('operation','操作',[['create','新增只读账号（原岗位范围）'],...(ui.demo?[]:[['limited','新增限定广告账号（初始无客户）']]),['reset','重置非管理员密码']])+input('username','账号')+input('password','新密码','password','','required minlength="12" maxlength="256" autocomplete="new-password"'),'保存账号')+
         (targets.length?form('staff/status',select('username','账号',targets)+select('enabled','账号状态',[['0','停用'],['1','启用']]),'更新账号状态'):'')));
       parts.push(panel('操作日志',tracePanel(input)));
       const delivery=info.notifications.recent;
       parts.push(panel('飞书送达核对',table(['报表 ID','日期','状态','尝试次数'],delivery.map(r=>[r.report_id,r.day,r.status,r.attempts]))+
         form('notifications/resolve',qty('report_id','报表 ID',1)+select('received','已人工核对群消息',[['','请选择'],['yes','已收到，确认送达'],['no','未收到，请安排补发']]),'提交核对结果')));
-      parts.push(panel('岗位分配',table(['账号','岗位','绑定客户','状态'],staff.map(r=>[r.name,r.role==='customer'?'外部客户':names[r.role],r.client,r.enabled?'启用':'停用']))+(internal.length?form('staff',select('username','账号',internal)+select('role','岗位',Object.entries(names).filter(r=>r[0]!=='admin')),'保存并更新会话'):'<p class="muted">新建内部账号后可在此分配岗位。</p>')));
+      parts.push(panel('岗位分配',table(['账号','岗位','绑定客户','状态'],staff.map(r=>[r.name,r.role==='customer'?'外部客户':names[r.role],r.ad_scoped?'广告客户范围已限定':r.client,r.enabled?'启用':'停用']))+(internal.length?form('staff',select('username','账号',internal)+select('role','岗位',Object.entries(names).filter(r=>r[0]!=='admin')),'保存并更新会话'):'<p class="muted">新建内部账号后可在此分配岗位。</p>')));
     }
   }
   root.innerHTML='<div class="stack">'+parts.join('')+'</div>';
@@ -84,6 +84,7 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
     const body=Object.fromEntries(new FormData(f));
     const button=f.querySelector('button');button.disabled=true;
     try{
+      if(body.operation==='limited'){body.operation='create';body.kind='ad_scoped';}
       if(body.original){[body.deposit_ref,body.use_ref]=JSON.parse(body.original);delete body.original;}
       if('received' in body)body.received=body.received==='yes';
       if(body.item){[body.group_code,body.sku]=JSON.parse(body.item);delete body.item;}

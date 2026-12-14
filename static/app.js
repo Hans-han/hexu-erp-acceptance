@@ -5,6 +5,7 @@ if ('scrollRestoration' in history) history.scrollRestoration='manual';
 const app = document.getElementById('app');
 const notices = document.getElementById('notices');
 const symbols = {
+  agency:'<path d="M3 20h18M6 16v-4m6 4V8m6 8V4"/><path d="m3 8 6-5 4 1"/>',
   dashboard:'<rect x="3" y="3" width="7" height="7" rx="1.3"/><rect x="14" y="3" width="7" height="7" rx="1.3"/><rect x="3" y="14" width="7" height="7" rx="1.3"/><rect x="14" y="14" width="7" height="7" rx="1.3"/>',
   groups:'<path d="m4 9 8-5 8 5-8 5-8-5Zm0 5 8 5 8-5"/>',
   orders:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 10h6m-6 4h6"/>',
@@ -37,12 +38,13 @@ symbols.fulfillment=symbols.check;
 symbols.connections=symbols.user;
 symbols.center='<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M10 6h7v5m-3 7H7v-5"/>';
 symbols.reconcile='<path d="M4 3h16v18H4zM8 8h8M8 12h4m-4 4 2 2 5-5"/>';
-symbols.cashdesk=symbols.cash;
+symbols.cashdesk=symbols.credit=symbols.cash;
+symbols.statements=symbols.reconcile;
 symbols.mobile='<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/>';
 const sections = [
-  ['工作台',[['dashboard','经营总览'],['board','作业看板'],['mobile','飞书工作台']]],
+  ['工作台',[['dashboard','经营总览'],['agency','代理经营'],['board','作业看板'],['mobile','飞书工作台']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
-  ['广告业务',[['ads','消耗与余额'],['reconcile','千川日耗核对'],['rebates','返点核算'],['advances','垫款回款'],['cashdesk','客户预存']]],
+  ['广告业务',[['ads','消耗与余额'],['reconcile','千川日耗核对'],['rebates','返点核算'],['advances','垫款回款'],['credit','客户授信'],['statements','客户月结单'],['cashdesk','客户预存']]],
   ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位']]],
 ];
 const pageNames = Object.fromEntries(sections.flatMap(s=>s[1]));
@@ -75,8 +77,11 @@ function homePage(){
   if(boardPinned())return 'board';
   return ({operations:'orders',editor:'orders',finance:'settlements'})[session.role]||'dashboard';
 }
+const financePage=key=>['agency','credit','statements'].includes(key);
+function showAgency(){return session.demo||['finance','admin'].includes(session.role);}
 function route(){
   const slug = location.hash.slice(1).replace(/^\//,'').split('?')[0];
+  if(financePage(slug)&&!showAgency())return homePage();
   return Object.hasOwn(pageNames,slug) ? slug : homePage();
 }
 function toast(message,tone=''){
@@ -102,7 +107,7 @@ async function api(path,options={}){
     }
     throw Object.assign(new Error(data.error || '请求失败，请稍后重试。'),{status:r.status});
   }
-  if(data?.pending_approval)throw new Error('已提交审批 #'+data.pending_approval+'，尚未入账（接口与岗位中复核）');
+  if(data?.pending_approval)throw Object.assign(new Error('已提交审批 #'+data.pending_approval+'，尚未入账（接口与岗位中复核）'),{pending_approval:data.pending_approval});
   return data;
 }
 function drawError(root,error,retry){
@@ -158,6 +163,12 @@ function shell(){
   disposeCommands?.();disposeCommands=null;
   displayedTab=null;
   disposeAssistant?.();disposeAssistant=null;
+  if(session.ad_scoped){
+    app.setAttribute('aria-busy','false');
+    app.innerHTML='<main id="main" tabindex="-1"><div class="page-heading"><h1>我的广告客户</h1><button class="btn" id="logout">退出登录</button></div><div class="module-root"></div></main>';
+    app.querySelector('#logout').onclick=logout;
+    return;
+  }
   if(session.role==='customer'){
     app.setAttribute('aria-busy','false');
     app.innerHTML='<main id="main" tabindex="-1"><div class="page-heading"><h1>客户门户</h1><button class="btn" id="logout">退出登录</button></div><div class="module-root"></div></main>';
@@ -166,7 +177,7 @@ function shell(){
   }
   disposeAssistant=mountAssistant({api,host:document.body});
   const displayUser=session.username||'操作员';
-  const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
+  const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.filter(([key])=>!financePage(key)||showAgency()).map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
   app.setAttribute('aria-busy','false');
   restoreDensity();
   app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" data-commands aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k" aria-label="快速跳转">'+icon('search',15)+'<span>快速跳转</span><kbd>⌘ K</kbd></button><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
@@ -331,9 +342,20 @@ async function display(){
   pageController=new AbortController();
   const version=++revision;
   const page=route();
-  app.dataset.view=session.role==='customer'?'portal':page;
+  app.dataset.view=session.ad_scoped||session.role==='customer'?'portal':page;
   const main=app.querySelector('#main');
   if(!main)return;
+  if(session.ad_scoped){
+    document.title='我的广告客户 · 禾序 ERP';
+    const root=main.querySelector('.module-root');
+    root.replaceChildren();
+    try{
+      const {renderMine}=await import('./ad-scope.js');
+      if(version===revision)await renderMine({root,api,esc,money,toast,role:session.role,signal:pageController.signal,
+        params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:display},page==='reconcile');
+    }catch(error){if(version===revision)drawError(root,error,display);}
+    return;
+  }
   if(session.role==='customer'){
     document.title='客户门户 · 禾序 ERP';
     const root=main.querySelector('.module-root');
@@ -353,12 +375,21 @@ async function display(){
   renderPageTabs(page);
   displayedTab=openPages.find(item=>item.page===page);
   displayedTab.ready=false;
-  main.innerHTML='<div class="page-heading"><div><h1>'+esc(pageNames[page])+'</h1>'+(page==='dashboard'?'<p class="heading-meta"></p>':'')+'</div>'+(page==='dashboard'?'<a class="btn utility-button" href="#jobs">'+icon('jobs',16)+' 数据与任务</a>':'')+'</div><div id="work-panel" role="tabpanel" aria-labelledby="tab-'+page+'" class="module-root"><div class="loading-row">正在读取数据…</div></div>';
+  main.innerHTML='<div class="page-heading"><div><h1>'+esc(pageNames[page])+'</h1>'+(page==='dashboard'?'<p class="heading-meta"></p>':'')+'</div>'+(page==='dashboard'?'<a class="btn utility-button" href="#jobs">'+icon('jobs',16)+' 数据与任务</a>':'')+'</div><div id="work-panel" role="tabpanel" aria-labelledby="tab-'+page+'" class="module-root" aria-busy="true"><div class="loading-row">正在读取数据…</div></div>';
   const root=main.querySelector('.module-root');
-  const ui={root,signal:pageController.signal,api,esc,money,toast,tabState:displayedTab.state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
+  const ui={root,demo:session.demo,today:session.today,signal:pageController.signal,api,esc,money,toast,tabState:displayedTab.state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
-    if(page==='mobile'){
+    if(page==='agency'){
+      const {renderAgency}=await import('./agency.js');
+      if(version===revision)await renderAgency(ui);
+    }else if(page==='credit'){
+      const {renderCredit}=await import('./credit.js');
+      if(version===revision)await renderCredit(ui);
+    }else if(page==='statements'){
+      const {renderStatements}=await import('./statements.js');
+      if(version===revision)await renderStatements(ui);
+    }else if(page==='mobile'){
       const {renderMobile}=await import('./mobile.js');
       if(version===revision)await renderMobile({...ui,openAssistant:(id,text)=>disposeAssistant?.open(id,text)});
     }else if(page==='reconcile'){
@@ -415,6 +446,10 @@ async function display(){
       if(page==='connections'&&['finance','admin'].includes(ui.role)){
         const {renderFinanceControl}=await import('./finance_control.js');
         await renderFinanceControl(ui);
+        if(ui.role==='admin'&&!ui.demo&&version===revision){
+          const {renderScope}=await import('./ad-scope.js');
+          await renderScope(ui);
+        }
       }
     }else if(page==='supplier'){
       const {renderSupplier}=await import('./supplier.js');await renderSupplier(page,ui);
@@ -433,6 +468,7 @@ async function display(){
     }
     displayedTab.ready=true;
   }catch(error){if(version===revision)drawError(root,error,display);}
+  finally{if(version===revision)root.setAttribute('aria-busy','false');}
 }
 function kpi(label,value,glyph,url,extra,accent=false){
   const cents=money(value);

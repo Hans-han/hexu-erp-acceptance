@@ -31,7 +31,7 @@ OPTIONAL = {
     "orders":{"warehouse","retail_cents","supply_cents","cost_cents","status","status_on",
               "retail_total_cents","supply_total_cents","cost_total_cents","ordered_at","line_role"},
     "stock":set(), "retail":{"retail_cents","refund_amounts"}, "refunds":{"retail_amount","ar_amount","ap_amount","restock","note"},
-    "payments":{"direction","voucher_total"}, "accounts":{"product"}, "spend":{"eligible"}, "wallets":{"observed_at"},
+    "payments":{"direction","voucher_total"}, "accounts":{"product"}, "spend":set(), "wallets":{"observed_at"},
 }
 INTEGER = {"qty","quantity","retail_cents","supply_cents","cost_cents","spend","eligible","balance",
            "retail_total_cents","supply_total_cents","cost_total_cents","retail_amount","ar_amount",
@@ -244,6 +244,11 @@ def normalize_row(kind, values, line):
                 raise ValueError("第 %d 行 %s 需要非负整数，金额单位为分" % (line,key))
             value = int(value)
         data[key] = value
+    if kind == "spend":
+        if "eligible" not in data:
+            raise ValueError(f"第 {line} 行缺少合格消耗 eligible，确认没有合格消耗请填 0")
+        if data["eligible"] > data["spend"]:
+            raise ValueError(f"第 {line} 行合格消耗不能超过当日消耗")
     return data
 
 
@@ -345,7 +350,9 @@ def apply_rows(db, kind, rows, batch_id, correcting=False):
                 old = db.execute("SELECT spend,eligible FROM ad_spend WHERE account_id=? AND date=?",key).fetchone()
                 if correcting and not old:
                     raise ValueError("修订仅适用于已有消耗记录")
-                amounts = (data["spend"],data.get("eligible",data["spend"]))
+                if data.get("eligible") is None:
+                    raise ValueError("合格消耗 eligible 必填，确认没有合格消耗请填 0")
+                amounts = (data["spend"],data["eligible"])
                 if spend_seen.setdefault(key,amounts)!=amounts:
                     raise ValueError("同批同一账户日期的消耗金额冲突")
                 if old and tuple(old)==amounts:

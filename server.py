@@ -29,6 +29,10 @@ import batch_guard
 import portal
 import party_registry
 import finance_control
+import credit
+import staff_scope
+import rebate_source
+import statements
 import workbench_mcp
 import integration_api
 import center
@@ -150,6 +154,8 @@ def initialize():
         portal.init(db)
         party_registry.init(db)
         finance_control.init(db)
+        rebate_source.init(db)
+        statements.init(db)
         with db:
             if not current:
                 db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'admin')",
@@ -194,7 +200,7 @@ def fingerprint(raw):
 
 
 def session_info(row):
-    return {"authenticated": bool(row), "demo": demo_mode(),
+    return {"ad_scoped": bool(row and row["ad_scoped"]), "authenticated": bool(row), "demo": demo_mode(),
             "username": row["name"] if row else None, "role": row["role"] if row else None,
             "csrf": row["csrf"] if row else None, "today": dt.datetime.now(CN).date().isoformat()}
 
@@ -203,7 +209,7 @@ def session(db, environ):
     sid = cookie_value(environ)
     if not sid or not feishu_sso.session_valid(sid):
         return None
-    return db.execute("""SELECT u.id,u.name,CASE WHEN EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id) THEN 'customer' WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
+    return db.execute("""SELECT u.id,u.name,EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AS ad_scoped,CASE WHEN EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id) THEN 'customer' WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
         JOIN erp_users u ON u.id=s.user_id LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)""",
                       (fingerprint(sid), int(time.time()))).fetchone()
 
@@ -321,7 +327,7 @@ def login(db, environ, data):
     role = job[0] if job and user["role"]=="editor" else user["role"]
     if db.execute("SELECT 1 FROM portal_users WHERE user_id=?", (user["id"],)).fetchone():
         role = "customer"
-    return session_info({**dict(user),"role":role, "csrf": csrf}), [session_cookie(sid, SESSION_SECONDS)]
+    return session_info({**dict(user),"ad_scoped":staff_scope.active(db,user["id"]),"role":role, "csrf": csrf}), [session_cookie(sid, SESSION_SECONDS)]
 
 
 def json_bytes(value):
@@ -403,6 +409,8 @@ def route(environ):
             requester=session(db,environ) if path != "/api/login" else None
             if path != "/api/login" and not requester:
                 raise ResponseError(401, "请先登录")
+            if requester and requester["ad_scoped"] and path not in ("/api/logout","/api/reconcile"):
+                raise ResponseError(403,"当前账号仅可操作获授权的广告账户")
             data = parse_json(environ)
             if requester:
                 audit_log.identify(environ,requester["name"])
@@ -444,6 +452,10 @@ def route(environ):
             if not who:
                 raise ResponseError(401, "请先登录")
             audit_log.identify(environ,who["name"])
+            scoped = who["ad_scoped"]
+            if scoped and path!="/api/logout" and (demo_mode() or (method,path) not in (
+                    ("GET","/api/my-ads"),("GET","/api/reconcile"),("POST","/api/reconcile"))):
+                raise ResponseError(403,"当前账号仅可访问获授权的广告账户")
             if method=="GET":
                 environ["erp.info"]=audit_log.safe(query)
             if method == "POST":
@@ -466,6 +478,14 @@ def route(environ):
                 value=portal.read(db,who["id"],query)
             elif path=="/api/portal":
                 raise ResponseError(403,"请使用客户账号")
+            elif path=="/api/staff/ad-scope":
+                if who["role"]!="admin" or demo_mode():
+                    raise ResponseError(403,"仅正式环境管理员可维护客户权限")
+                value=staff_scope.settings(db) if method=="GET" else staff_scope.save(db,data,who)
+            elif path=="/api/my-ads" and method=="GET":
+                if not scoped:
+                    raise ResponseError(403,"请使用已限定客户范围的账号")
+                value=staff_scope.mine(db,who["id"],query.get("day"))
             elif path=="/api/assistant":
                 import assistant
                 if method=="GET":
@@ -484,16 +504,29 @@ def route(environ):
                     db.execute("BEGIN IMMEDIATE")
                     audit_log.begin(db,environ)
                     value=dict(answer=answer,detail=detail,model=data["model"],tools=[tool] if tool else [])
+            elif path=="/api/agency-overview" and method=="GET":
+                if who["role"] not in ("admin","finance") and not demo_mode():
+                    raise ResponseError(403,"仅管理员和财务可查经营数据")
+                import agency_overview
+                value=agency_overview.overview(db,query.get("day"))
             elif path=="/api/reconcile" and method=="GET":
                 demo = demo_mode()
                 if not demo and not access.permits(who["role"],path,{}):
                     raise ResponseError(403,"当前岗位无权查看千川原始对账明细")
-                value = reconciliation.read(db, day=query.get("day"), demo=demo)
-                value.update(demo=demo, editable=demo or access.permits(who["role"],path,{}))
+                value = reconciliation.read(db, day=query.get("day"), demo=demo,
+                                            uid=who["id"] if scoped else None)
+                closed = not demo and value["day"] <= db.execute(
+                    "SELECT closed_through FROM fin_control WHERE id=1").fetchone()[0]
+                value.update(demo=demo, closed=closed,
+                             editable=demo or (not closed and access.permits(who["role"],path,{})),
+                             can_post=not scoped and not demo and not closed and access.permits(
+                                 who["role"],"/api/reconcile/post-review",{}))
             elif path=="/api/reconcile" and method=="POST":
                 if demo_mode():
                     raise ResponseError(403,"公开演示只能在当前浏览器模拟修改")
                 environ["erp.action"]="千川日耗 / 更正"
+                if scoped and not staff_scope.allowed_correction(db,who["id"],data):
+                    raise ResponseError(403,"该日记录不在授权范围")
                 value=reconciliation.correct(db,data)
                 environ["erp.info"]=dict(account_id=data["advertiser_id"],day=data["day"],
                     before_cents=value["before_cents"],after_cents=value["after_cents"],version=value["version"])
@@ -521,8 +554,37 @@ def route(environ):
                 if who["role"] not in ("admin","finance"):
                     raise ResponseError(403,"仅财务或管理员可访问")
                 value=finance_control.api(db,method,data if method=="POST" else query,who,MODULES)
+            elif path=="/api/reconcile/post-review" and method=="POST":
+                if demo_mode():
+                    raise ResponseError(403,"演示环境禁止过账")
+                environ["erp.action"]="千川日耗 / 复核过账"
+                if finance_control.requires_review(db,path,data):
+                    value=finance_control.submit(db,path,data,who)
+                else:
+                    value=reconciliation.post_review(db,data)
+                environ["erp.info"]={k:data.get(k) for k in
+                    ("advertiser_id","day","ledger_version","expected_version","cost_cents","eligible_cents")}
+            elif path in ("/api/rebate-source","/api/agency-statements","/api/credit") and demo_mode():
+                if method!="GET" or path=="/api/rebate-source" or "download" in query:
+                    raise ResponseError(403,"演示环境仅供浏览")
+                if path=="/api/credit":
+                    value=credit.overview(db,ads.asday(query["date"]) if "date" in query else ads.today())
+                else:
+                    value=statements.api(db,method,{},query,dict(who,demo=True))
             elif method=="POST" and finance_control.requires_review(db,path,data):
                 value=finance_control.submit(db,path,data,who)
+            elif path in ("/api/credit","/api/agency-statements","/api/rebate-source"):
+                if who["role"] not in ("admin","finance"):
+                    raise ResponseError(403,"仅管理员和财务可访问")
+                if path=="/api/rebate-source":
+                    value=rebate_source.api(db,method,data if method=="POST" else query,who)
+                else:
+                    module=credit if path=="/api/credit" else statements
+                    value=module.api(db,method,data if method=="POST" else {},query,who)
+            elif method=="POST" and path in ("/api/ads/profit-preview","/api/ads/profits") and "rebate_batch" in data:
+                if demo_mode() or who["role"] not in ("admin","finance"):
+                    raise ResponseError(403,"仅正式环境管理员和财务可使用返点批次")
+                value=rebate_source.profit(db,data,save=path.endswith("/profits"))
             elif method=="POST" and path=="/api/jobs/import" and data.get("review_only") is True:
                 raise ResponseError(409,"请先启用双人审批")
             elif path=="/api/audit" and method=="GET":
@@ -545,6 +607,9 @@ def route(environ):
                         (username,new_hash))
                     if data.get("kind")=="customer":
                         portal.bind(db,username,data.get("client"),who["id"])
+                    elif data.get("kind")=="ad_scoped" and not demo_mode():
+                        staff_scope.save(db,dict(username=username,restricted=True,expected_version=0,
+                                                grants=[],reason="新建限定广告账号，等待分配客户"),who)
                     elif data.get("kind") not in (None,"internal","staff"):
                         raise ValueError("请选择账号类型")
                 elif operation=="reset":
@@ -588,6 +653,7 @@ def route(environ):
                     integration_api.assign_role(db,data,who["id"])
                 value={"rows":[dict(r) for r in db.execute("""SELECT name,
                     CASE WHEN pc.id IS NOT NULL THEN 'customer' ELSE COALESCE(j.job,u.role) END AS role,
+                    EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AS ad_scoped,
                     pc.client,u.id NOT IN (SELECT user_id FROM erp_disabled_users) AS enabled FROM erp_users u
                     LEFT JOIN portal_users pu ON pu.user_id=u.id LEFT JOIN portal_clients pc ON pc.id=pu.client_id
                     LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY name""")]}

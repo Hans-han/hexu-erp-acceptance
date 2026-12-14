@@ -30,7 +30,7 @@ class ImportRevisionTests(unittest.TestCase):
         db.commit()
 
     def test_explicit_correction_records_before_after_and_actor(self):
-        first = "account_id,date,spend\nA,2026-05-01,12345\n"
+        first = "account_id,date,spend,eligible\nA,2026-05-01,12345,12000\n"
         jobs.import_rows(self.db,"spend",first)
         jobs.import_rows(self.db,"spend",first.replace("12345","13345"))
         self.assertTrue(jobs.import_rows(self.db,"spend",first)["duplicate"])
@@ -50,8 +50,8 @@ class ImportRevisionTests(unittest.TestCase):
 
     @patch.dict(os.environ,ERP_IMPORT_KINDS="spend")
     def test_machine_legacy_retry_fingerprint_and_direct_rows(self):
-        jobs.import_rows(self.db,"spend","account_id,date,spend,eligible\nA,2026-05-01,12345,\n")
-        data = dict(kind="spend",rows=[dict(account_id="A",date="2026-05-01",spend=12345)])
+        jobs.import_rows(self.db,"spend","account_id,date,spend,eligible\nA,2026-05-01,12345,12000\n")
+        data = dict(kind="spend",rows=[dict(account_id="A",date="2026-05-01",spend=12345,eligible=12000)])
         with patch.object(jobs,"normalized_rows",side_effect=AssertionError):
             self.assertTrue(integration_api.ingest(self.db,data)["duplicate"])
             data["rows"][0]["spend"]=13345
@@ -74,7 +74,7 @@ class ImportRevisionTests(unittest.TestCase):
         source = self.folder / "spend"
         source.mkdir()
         for n in (1,2):
-            (source/f"{n}.csv").write_text(f"account_id,date,spend\nA,2026-05-0{n},100\n")
+            (source/f"{n}.csv").write_text(f"account_id,date,spend,eligible\nA,2026-05-0{n},100,100\n")
         writer = sqlite3.connect(self.path,timeout=0)
         self.addCleanup(writer.close)
         original_read = Path.read_text
@@ -104,10 +104,10 @@ class ImportRevisionTests(unittest.TestCase):
         moment=datetime(2026,5,3,12,tzinfo=jobs.CST)
         with self.db:
             self.db.execute("UPDATE job_schedules SET next_day='2026-05-03',enabled=(kind='ads')")
-            ads.spend_row(self.db,dict(account_id="A",date="2026-05-02",spend=100))
+            ads.spend_row(self.db,dict(account_id="A",date="2026-05-02",spend=100,eligible=100))
             jobs.execute_due(self.db,moment,split=True)
         with self.db:
-            ads.spend_row(self.db,dict(account_id="A",date="2026-05-02",spend=200))
+            ads.spend_row(self.db,dict(account_id="A",date="2026-05-02",spend=200,eligible=200))
         writer=sqlite3.connect(self.path,timeout=0)
         self.addCleanup(writer.close)
         render=jobs.report_data

@@ -54,7 +54,7 @@ function formSpec(action, context, item, esc) {
     input('投放产品','product','巨量千川',esc) + dateField('启用日期','start_date') };
   if (action === 'spend') return { title:'登记日消耗', endpoint:'spend', fields:
     select('广告账户','account_id',accounts.map(a => [a.account_id, a.client + ' · ' + a.account_id]),esc) +
-    dateField('消耗日期','date') + moneyField('当日消耗（元）','spend') + moneyField('可计返点消耗（元，留空按全部消耗）','eligible','',true),
+    dateField('消耗日期','date') + moneyField('当日消耗（元）','spend') + moneyField('合格消耗（元，确认无合格消耗请填 0）','eligible'),
     amounts:['spend','eligible'] };
   if (action === 'wallet') return { title:'更新钱包余额',endpoint:'wallets',fields:
     select('资金钱包','wallet_id',wallets.map(w => [w,w]),esc) + dateField('余额快照日期','date',context.balance_date || context.date) +
@@ -102,11 +102,12 @@ function formSpec(action, context, item, esc) {
     input('截至日期','date',item.metric_date,esc,'date','readonly') +
     input('本期累计 · '+item.metric,'metric_value','',esc,'number','required min="0" max="10000000000000" step="1"') +
     ref('指标出处（提交后不可覆盖）','metric_reference') };
-  if (action === 'confirm') return { title:'登记实际返点',endpoint:'confirmations',fields:
+  if (action === 'confirm') return { title:item.actual==null?'登记实际返点':'更正实际返点 · V'+item.confirmation_version,endpoint:'confirmations',fields:
     input('政策编号','policy_id',item.policy_id,esc,'text','readonly') +
     input('结算期间','period',item.period,esc,'text','readonly') +
     input('核对日期','date',context.date > item.period_end ? item.period_end : context.date,esc,'date','readonly') +
-    moneyField('实结金额（元）','amount',item.actual == null ? '' : (item.actual/100).toFixed(2)),amounts:['amount'] };
+    moneyField('实结金额（元）','amount',item.actual == null ? '' : (item.actual/100).toFixed(2)) +
+    (item.actual==null?'':ref('更正原因（原实结 '+(item.actual/100).toFixed(2)+' 元）','reason')),amounts:['amount'] };
   if (action === 'advance') return { title:'登记垫款',endpoint:'advances',fields:
     ref('垫款单号','ref') + pickClient + dateField('发生日','date',today) + dateField('约定回款日','due',today) +
     '<label>广告账户（选填）<select name="account_id"><option value="">按客户</option>'+accounts.map(a=>'<option value="'+esc(a.account_id)+'">'+esc(a.client+' · '+a.account_id)+'</option>').join('')+'</select></label>' +
@@ -192,6 +193,8 @@ function openForm(action, context, item, ui, onSaved) {
         if (payload[key] === '') delete payload[key];
         else payload[key] = decimalParts(payload[key]);
       }
+      if (action === 'spend' && (!Number.isSafeInteger(payload.eligible) || payload.eligible > payload.spend))
+        throw new Error('请按平台认定填写合格消耗，金额不能超过当日消耗。');
       if (action === 'split') {
         payload.shares=Object.fromEntries(item.clients.map((client,i)=>[client,decimalParts(payload['part_'+i])]));
         item.clients.forEach((_,i)=>delete payload['part_'+i]);
@@ -212,6 +215,7 @@ function openForm(action, context, item, ui, onSaved) {
           return { min: payload.metric ? Number(parts[0]) : decimalParts(parts[0]), bps: decimalParts(parts[1].trim().replace(/%$/,'')) };
         });
       }
+      if (action === 'confirm') payload.expected_version = item.confirmation_version;
       if (action === 'metric') payload.metric_value = Number(payload.metric_value);
       if (action === 'limits') payload.low_days = Number(payload.low_days);
       if (action === 'wallet') {
@@ -281,10 +285,16 @@ function drawRebates(result, ui) {
       (r.reference?'<p>'+esc(r.reference)+'</p>':'')+
       (r.account_ids.length?'<p>限定 '+esc(r.account_ids.join('、'))+'</p>':'')+'</details>';
     const pool = r.pooled_clients?.length ? '<br>合并 '+esc(r.pooled_clients.join('、')) : '';
+    const history = r.confirmation_history?.length ? '<details><summary>实结历史 · '+r.confirmation_version+'</summary>'+
+      r.confirmation_history.map(h=>'<p>V'+h.version+' · '+cash(h.amount)+' · '+esc(h.actor||'历史记录')+
+        '<br>'+esc(h.reason)+'<br>'+esc(h.time||'时间未知')+'</p>').join('')+'</details>' : '';
     const recordMetric = r.metric && r.metric_value==null ? command('metric','填报指标',false,'data-row="'+idx+'"') : '';
+    const confirm=r.review?'<a href="#reconcile?day='+encodeURIComponent(r.review.day)+
+      '&amp;account='+encodeURIComponent(r.review.account_id)+'">核对日耗 ↗</a>':
+      command('confirm',r.actual==null?'登记实结':'更正实结',false,'data-row="'+idx+'"');
     return [name,esc(r.client)+'<br>'+layer(r.layer)+pool,esc(r.period)+'<br><span class="muted">'+esc(r.period_start+' 至 '+r.period_end)+'</span>',
-      terms,base,cash(r.estimated)+'<br><span class="muted">'+esc(r.decision)+'</span>',cash(r.actual),
-      r.difference==null?'—':cash(r.difference),recordMetric+command('confirm','登记实结',false,'data-row="'+idx+'"')];
+      terms,base,cash(r.estimated)+'<br><span class="muted">'+esc(r.decision)+'</span>',cash(r.actual)+history,
+      r.difference==null?'—':cash(r.difference),recordMetric+confirm];
   });
   const totals = result.totals.map(r=>[esc(r.client),layer(r.layer),esc(r.period),cash(r.estimated),
     cash(r.lower_bound_estimated)]);
@@ -337,6 +347,9 @@ export async function renderAds(page, ui) {
       page==='ads' ? Promise.resolve(null) : api('/api/ads/accounts')
     ]);
     if (version!==serial || !root.contains(view)) return;
+    const client=page==='advances'?ui.params?.get('client'):null;
+    // The same filtered list supplies row indices for the repayment form.
+    if(client)result.rows=result.rows.filter(row=>row.client===client);
     const context = { date: result.date, balance_date:result.balance_date, accounts: accountList || result.accounts, wallets:result.wallets };
     const primary = page==='ads' ? '<a class="btn secondary" href="#reconcile">千川日耗核对</a>'+command('spend','登记消耗',true)+command('wallet','更新余额')+command('account','新增账户') :
       page==='rebates' ? command('policy','新建返点政策',true) : command('advance','新增垫款',true);
@@ -344,6 +357,7 @@ export async function renderAds(page, ui) {
       input(page==='ads'?'消耗日期':'查看截至','date',day,esc,'date') +
       (page==='ads' ? input('余额截至','balance_date',balanceDay,esc,'date') : '') +
       '<button type="submit" class="btn secondary">查询</button></form><div class="actions">'+primary+'</div></div>' +
+      (client?'<p>仅看 '+esc(client)+'　<a href="#advances?date='+esc(day)+'">查看全部客户</a></p>':'')+
       (page==='ads' ? drawReport(result,ui) : page==='rebates'?drawRebates(result,ui):drawAdvances(result,ui));
     if(page==='rebates'){
       const {mountProfit}=await import('./profit.js');

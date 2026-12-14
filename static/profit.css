@@ -19,6 +19,8 @@
 .jp-charge select { width: 72px; flex-shrink: 0 }
 .jp-buttons { margin-top: 15px }
 .jp-profit .jp-notice { padding: 10px 12px; margin-top: 12px; background: #fff6e5; color: #804815; border-radius: 6px }
+.jp-profit .jp-selected { margin-top: 12px; padding: 10px 12px; background: #edf6f0; color: var(--forest); border-radius: 6px }
+.jp-profit [data-selected] { overflow-wrap: anywhere; line-height: 1.6; font-size: 14px }
 .jp-result-head { margin: 18px 0 10px; background: var(--forest-deep); color: white; padding: 14px 16px; border-radius: 8px }
 .jp-result-head.jp-loss { background: #833f34 }
 .jp-result-head strong { font-size: 24px; line-height: 1.35; overflow-wrap: anywhere }
@@ -46,3 +48,21 @@
 @container (max-width: 315px) {
   .jp-pair { grid-template-columns: minmax(0,1fr) }
 }
+.jp-scope { display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,2fr);align-items:start;gap:8px 14px;margin-bottom:14px }
+.jp-scope fieldset { padding:6px 10px;border:1px solid var(--line);border-radius:8px;min-width:0 }
+.jp-scope [data-choices] { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:6px;max-height:155px;overflow:auto }
+.jp-scope [data-choices] label { display:flex;align-items:center;gap:6px;overflow-wrap:anywhere;cursor:pointer;padding-block:5px }
+.jp-scope input[type=checkbox] { width:17px;height:17px;min-height:0;flex:none;accent-color:var(--forest) }
+.jp-scope [data-scope-note] { margin:0;align-self:end }
+.jp-scope:has([data-single]:not([hidden]),[data-subset]:not([hidden])) [data-scope-note] { grid-column:1/-1 }
+.jp-profit details.jp-note { margin-top:12px;overflow-wrap:anywhere }
+.jp-profit details.jp-note summary { cursor:pointer }
+.jp-source { background:#f4f6f6; padding:14px; border-radius:8px; margin:10px 0; overflow-wrap:anywhere }
+.jp-source-head,.jp-verify { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
+.jp-source-head { align-items:end }
+.jp-source-head label { flex:1 1 220px }
+.jp-source p,.jp-source summary,.jp-source .jp-verify { margin:8px 0 }
+.jp-source summary { font-size:14px; color:var(--forest); cursor:pointer }
+.jp-source .jp-verify { display:flex; flex-wrap:nowrap; line-height:1.6 }
+.jp-source .jp-verify input { flex:none; width:17px; height:17px; min-height:0; accent-color:var(--forest) }
+@container (max-width:610px){.jp-scope{grid-template-columns:minmax(0,1fr)}}

@@ -193,6 +193,44 @@ class DistributionTest(unittest.TestCase):
         self.assertEqual(self.get("/overview")["net_sales"],80500)
         self.assertTrue(self.post("/orders",order)["duplicate"])
 
+    def test_status_cannot_predate_unrecognized_shipment_or_duplicate_stock(self):
+        self.post("/groups",dict(self.group,code="G2",ar_node="已签收",ap_node="已签收",
+                                 items=[dict(self.item,kind="自有",warehouse="自有仓")]))
+        self.post("/stock",dict(sku="A",warehouse="自有仓",owner="本公司",quantity=12,
+                                ref="S",occurred_on="2026-11-27"))
+        data=dict(self.order,group_code="G2",status="已发货",status_on="2026-12-02")
+        key=self.post("/orders",data)["id"]
+        self.assertTrue(self.post("/orders",data)["duplicate"])
+        for legacy in (False,True):
+            if legacy:
+                with self.db:
+                    self.db.execute("UPDATE tr_orders SET status_on=NULL WHERE id=?",(key,))
+                trade.init(self.db)
+            with self.assertRaisesRegex(ValueError,"生效日"):
+                self.post("/status",dict(order_id=key,status="已签收",occurred_on="2026-11-29"))
+            self.assertIsNone(self.db.execute("SELECT 1 FROM tr_recognition WHERE order_id=?",(key,)).fetchone())
+            with self.assertRaises(ValueError):
+                self.post("/payments",dict(side="ar",order_id=key,paid_on="2026-11-30",ref="R",amount=70000))
+        self.post("/status",dict(order_id=key,status="已签收",occurred_on="2026-12-02"))
+        self.assertEqual(dict(self.db.execute("SELECT side,occurred_on FROM tr_recognition")),
+                         {"ar":"2026-12-02","ap":"2026-12-02"})
+        self.assertEqual(self.db.execute("SELECT on_hand FROM tr_stock WHERE kind='自有'").fetchone()[0],2)
+
+    def test_platform_replay_keeps_dates_before_both_settlement_nodes(self):
+        self.post("/groups",dict(self.group,code="G2",ar_node="已确认",ap_node="已确认"))
+        data=dict(self.order,group_code="G2",status="待发货")
+        key=self.post("/orders",data)["id"]
+        shipped=dict(data,status="已发货",status_on="2026-12-02")
+        self.assertTrue(self.post("/orders",shipped)["updated"])
+        self.assertTrue(self.post("/orders",dict(shipped,status_on="2026-11-28"))["duplicate"])
+        with self.assertRaisesRegex(ValueError,"生效日"):
+            self.post("/orders",dict(data,status="已签收",status_on="2026-11-29"))
+        self.post("/orders",dict(data,status="已签收",status_on="2026-12-03"))
+        with self.assertRaisesRegex(ValueError,"生效日"):
+            self.post("/status",dict(order_id=key,status="已确认",occurred_on="2026-12-02"))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM tr_recognition").fetchone())
+        self.assertEqual(self.db.execute("SELECT status_on FROM tr_orders").fetchone()[0],"2026-12-03")
+
     def test_month_cutoff_receivable_recorded_on_actual_recognition_date(self):
         self.post("/groups",dict(self.group,code="G2",ar_node="已签收"))
         line=self.post("/orders",dict(self.order,group_code="G2"))["id"]

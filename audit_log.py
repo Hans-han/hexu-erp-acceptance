@@ -14,9 +14,10 @@ retail_total_cents cost_total_cents supply_total_cents retail_cents cost_cents s
 restock ar_amount ap_amount retail_amount occurred_on ending delta voucher deposit_ref
 target_type target applied_on role user_id job state checker maker policy_id bps revision version
 capacity assigned_group enabled code revision_no version_no draft_id reason_code low_balance low_days expires_on day_amount observed at_time effective_on observed_at metric_value start_date end_date product event_type posted_on due start_date received_on day action operation kind client_id
-revision_id pending_approval count summary expected_version report_id through username export filename""".split()
+revision_id limit_cents restricted month expected_revision rebate_batch batch_id pending_approval count summary expected_version report_id through username export filename""".split()
 TABLES="""tr_orders tr_refunds tr_vouchers tr_payments tr_stock_moves tr_groups tr_items tr_claims tr_limits tr_dispatch_errors tr_rules tr_windows tr_gift_links
 ad_limits ad_wallet_allocations ad_accounts ad_spend ad_wallets ad_advances ad_repayments ad_policies ad_confirmations
+ad_credit_limits staff_ad_scopes staff_ad_grants agency_statements ad_rebate_tasks ad_rebate_proofs
 ad_metric_snapshots customer_deposits deposit_uses deposit_adjustments fin_requests
 erp_users erp_job_roles erp_disabled_users portal_users product_library product_sources product_drafts product_draft_reviews job_reports job_schedules job_group_schedules sp_docs sp_links""".split()
 

@@ -8,11 +8,12 @@ import access
 # These operations may also originate in CSV, integration or scheduled feeds.
 # Persistent SQLite triggers enforce the same restrictions on every connection.
 PROTECTED = {
-    'tr_vouchers', 'tr_payments', 'tr_refunds', 'tr_dispatch_errors',
+    'ad_credit_limits', 'tr_vouchers', 'tr_payments', 'tr_refunds', 'tr_dispatch_errors',
     'ad_advances', 'ad_repayments', 'customer_deposits', 'deposit_uses',
     'deposit_adjustments', 'ad_confirmations', 'ad_metric_snapshots',
 }
 DATES = {
+    'ad_credit_limits': 'effective_on',
     'tr_orders': 'ordered_on', 'tr_recognition': 'occurred_on',
     'tr_refunds': 'occurred_on', 'tr_dispatch_errors': 'occurred_on',
     'tr_vouchers': 'paid_on', 'tr_stock_moves': 'occurred_on',
@@ -35,7 +36,9 @@ EXPRS.update({
             3*substr({row}.month,-1)), '+1 month','-1 day')
         ELSE date({row}.month || '-01','+1 month','-1 day') END""",
 })
+REVIEW_PATH = '/api/reconcile/post-review'
 ROUTES = {
+    REVIEW_PATH, '/api/credit',
     '/api/trade/payments', '/api/trade/refunds', '/api/trade/dispatch-reversals',
     '/api/trade/retail-price',
     '/api/ads/deposits', '/api/ads/deposit-applications', '/api/ads/deposit-adjustments',
@@ -44,6 +47,9 @@ ROUTES = {
 
 
 def init(db):
+    import credit, staff_scope
+    credit.init(db)
+    staff_scope.init(db)
     db.executescript("""
     CREATE TABLE IF NOT EXISTS fin_control(
         id INTEGER PRIMARY KEY CHECK(id=1), dual INTEGER NOT NULL DEFAULT 0,
@@ -106,6 +112,19 @@ def requires_review(db, path, data):
     return supported and bool(db.execute('SELECT dual FROM fin_control WHERE id=1').fetchone()[0])
 
 
+def pending_postings(db, day):
+    """Index active approval IDs by account for the reconciliation screen."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fin_requests'").fetchone():
+        return {}
+    result = {}
+    for rid, payload in db.execute(
+            "SELECT id,payload FROM fin_requests WHERE state='pending' AND path=?", (REVIEW_PATH,)):
+        review = json.loads(payload)
+        if review['day'] == day:
+            result[review['advertiser_id']] = rid
+    return result
+
+
 def audit(db, who, message):
     db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
                (who['id'], message))
@@ -114,27 +133,96 @@ def audit(db, who, message):
 def submit(db, path, data, who):
     if not requires_review(db, path, data) or not access.permits(who['role'], path, data):
         raise ValueError('当前岗位或操作不支持送审')
+    if path == '/api/credit':
+        import credit
+        credit.validate(db, dict(data, _actor=who['name']))
     payload = json.dumps(dict(data, _actor=who['name']), ensure_ascii=False, sort_keys=True, allow_nan=False)
     digest = hashlib.sha256((path + payload).encode()).hexdigest()
     row = db.execute("SELECT id FROM fin_requests WHERE digest=? AND state='pending'", (digest,)).fetchone()
     if row:
         return {'pending_approval': row[0], 'duplicate': True}
+    if path == REVIEW_PATH:
+        import reconciliation
+        reconciliation.validate_review(db, dict(data, _actor=who['name']), submitting=True)
+        pending = pending_postings(db, data['day']).get(data['advertiser_id'])
+        if pending:
+            raise ValueError(f'该账户当日已有待审批过账 #{pending}，请先处理')
     rid = db.execute('INSERT INTO fin_requests(path,payload,digest,maker) VALUES(?,?,?,?)',
                      (path,payload,digest,who['id'])).lastrowid
     audit(db,who,f'财务送审 #{rid} {path}')
     return {'pending_approval': rid, 'duplicate': False}
 
 
-def _post(db, row, modules):
+def _post(db, row, modules, checker):
     data = json.loads(row['payload'])
     path = row['path']
     author = db.execute("""SELECT COALESCE(j.job,u.role) FROM erp_users u
         LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE u.id=? AND
+        NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AND
         NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""",(row['maker'],)).fetchone()
     if not author or not access.permits(author[0],path,data) or not requires_review(db,path,data):
         raise ValueError('送审人已停用或岗位权限已失效，请驳回后重提')
+    if path == REVIEW_PATH:
+        import reconciliation
+        reconciliation.post_review(db, dict(data, _actor=checker['name']))
+        return
+    if path == '/api/credit':
+        import credit
+        credit.save(db, data)
+        return
     _,_,module,action = path.split('/',3)
     modules[module].api(db,'POST','/'+action,data,{})
+
+
+def _close_day(raw):
+    try:
+        end = dt.date.fromisoformat(raw)
+    except (TypeError, ValueError):
+        raise ValueError('请指定关账月末日期') from None
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    if end >= today or (end + dt.timedelta(days=1)).day != 1:
+        raise ValueError('只能关闭已结束的自然月')
+    return end.isoformat()
+
+
+def close_preflight(db, through, previous):
+    """Read the ledger and unposted observations without creating records or filling gaps."""
+    import reconciliation
+    day = _close_day(through)
+    if day <= previous:
+        raise ValueError('不能重复关账或回退关账日期')
+    start = (dt.date.fromisoformat(previous) + dt.timedelta(days=1)).isoformat() if previous else None
+    # Each (account_id, date) is unique, including reported zeroes. The first
+    # uncovered day is the start or the day after a row with no successor.
+    # Use the account/date index instead of expanding an account x calendar grid.
+    coverage = db.execute("""
+        WITH active AS (
+            SELECT client,account_id,product,MAX(start_date,:start) AS first_day
+            FROM ad_accounts WHERE start_date<=:end
+        )
+        SELECT a.client,a.account_id,a.product,a.first_day,
+               CAST(julianday(:end)-julianday(a.first_day) AS INTEGER)+1-COUNT(s.date) AS missing_days,
+               CASE WHEN MIN(s.date) IS NULL OR MIN(s.date)>a.first_day THEN a.first_day
+                    ELSE MIN(CASE WHEN s.date<:end AND n.date IS NULL THEN date(s.date,'+1 day') END)
+               END AS first_missing
+        FROM active a
+        LEFT JOIN ad_spend s ON s.account_id=a.account_id AND s.date BETWEEN a.first_day AND :end
+        LEFT JOIN ad_spend n ON n.account_id=s.account_id AND n.date=date(s.date,'+1 day')
+        GROUP BY a.account_id ORDER BY a.client,a.account_id
+    """, {'start': start or '', 'end': day})
+    missing = []
+    account_count = 0
+    for client, key, product, first, count, gap in coverage:
+        account_count += 1
+        if not previous and (not start or first < start):
+            start = first
+        if count:
+            missing.append(dict(client=client, account_id=key, product=product, start=first,
+                                missing_days=count, first_missing=gap))
+    return dict(start=start, through=day, account_count=account_count, missing_accounts=missing,
+                missing_days=sum(item['missing_days'] for item in missing),
+                pending_review=reconciliation.pending_review(db, day, previous),
+                closed_review=reconciliation.pending_review(db, previous) if previous else [])
 
 
 def api(db, method, data, who, modules):
@@ -152,6 +240,8 @@ def api(db, method, data, who, modules):
             return {'payload':json.loads(row[0])}
         result['pending'] = [dict(r) for r in db.execute(columns + " WHERE r.state='pending' ORDER BY r.id")]
         result['history'] = [dict(r) for r in db.execute(columns + " WHERE r.state!='pending' ORDER BY r.checked DESC,r.id DESC LIMIT 50")]
+        if 'through' in data:
+            result['preflight'] = close_preflight(db, data['through'], result['closed_through'])
         return result
     if method != 'POST' or not db.in_transaction:
         raise ValueError('请在写事务中提交审批')
@@ -165,22 +255,23 @@ def api(db, method, data, who, modules):
         if action == 'enable':
             if not db.execute("""SELECT 1 FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
                 WHERE u.id!=? AND COALESCE(j.job,u.role) IN ('admin','finance')
+                AND NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1)
                 AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""",(who['id'],)).fetchone():
                 raise ValueError('请先配置另一位可用的财务或管理员')
             db.execute('UPDATE fin_control SET dual=1 WHERE id=1')
             audit(db,who,'启用双人审批 '+reason)
         else:
-            raw = data.get('through')
-            try:
-                end = dt.date.fromisoformat(raw)
-            except (TypeError,ValueError):
-                raise ValueError('请指定关账月末日期') from None
-            today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
-            if end>=today or (end+dt.timedelta(days=1)).day!=1:
-                raise ValueError('只能关闭已结束的自然月')
+            day = _close_day(data.get('through'))
             if db.execute("SELECT 1 FROM fin_requests WHERE state='pending'").fetchone():
                 raise ValueError('请先处理待审批单据')
-            day = end.isoformat()
+            # Previously closed periods are immutable, including late observations.
+            import reconciliation
+            previous = db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()[0]
+            pending = reconciliation.pending_review(db, day, previous, first_only=True)
+            if pending:
+                item = pending[0]
+                raise ValueError(f"千川日耗未复核，无法关账。请核对 {item['day']} 账户尾号 "
+                                 f"{item['advertiser_id'][-4:]} 的入账金额及差额")
             if not db.execute("UPDATE fin_control SET closed_through=? WHERE id=1 AND closed_through<?",(day,day)).rowcount:
                 raise ValueError('不能重复关账或回退关账日期')
             audit(db,who,'关账至 '+day+' '+reason)
@@ -196,7 +287,7 @@ def api(db, method, data, who, modules):
         if action == 'approve':
             if not db.execute("UPDATE fin_requests SET state='posting' WHERE id=? AND state='pending'",(rid,)).rowcount:
                 raise ValueError('单据已处理')
-            _post(db,row,modules)
+            _post(db,row,modules,who)
         state = 'approved' if action=='approve' else 'rejected'
         db.execute("""UPDATE fin_requests SET state=?,checker=?,checked=CURRENT_TIMESTAMP,reason=?
                       WHERE id=?""",(state,who['id'],reason,rid))

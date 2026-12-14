@@ -198,6 +198,9 @@ def init(db):
             condition = " OR ".join(f"{row}.rank=0" for row, _ in changes)
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS tr_reserved_{event.split()[0]} AFTER {event}
                 ON tr_orders WHEN {condition} BEGIN {updates} END""")
+        if "status_on" not in fields:
+            # Older rows have no reliable status timestamp. Do not fabricate one.
+            db.execute("ALTER TABLE tr_orders ADD COLUMN status_on TEXT")
         for name in ("retail_total_cents","supply_total_cents","cost_total_cents"):
             if name not in fields:
                 db.execute(f"ALTER TABLE tr_orders ADD COLUMN {name} INTEGER")
@@ -344,6 +347,14 @@ def transition(db,order,new_status,effective_on):
         existing=db.execute("SELECT MAX(occurred_on) FROM tr_recognition WHERE order_id=?",(order["id"],)).fetchone()[0]
         if existing and effective_on<existing:
             raise ValueError("状态日期早于上一结算节点")
+        previous = order.get("status_on")
+        if not previous and old_rank > 0:
+            # A legacy shipment can precede both contractual settlement nodes.
+            dispatch = db.execute("SELECT occurred_on FROM tr_stock_moves WHERE ref=?",
+                                  ("ship:"+order["source_id"],)).fetchone()
+            previous = dispatch[0] if dispatch else None
+        if previous and effective_on < previous:
+            raise ValueError(f"状态日期早于上一状态生效日 {previous}")
     if order.get("id") and db.execute("SELECT 1 FROM tr_dispatch_errors WHERE order_id=?",(order["id"],)).fetchone():
         raise ValueError("该发货记录已撤销")
     if new_rank == old_rank:
@@ -371,6 +382,15 @@ def transition(db,order,new_status,effective_on):
             check_historical_stock(db,stock,effective_on,order["qty"])
             stock_move(db,stock,-order["qty"],effective_on,
                        "ship:"+order["source_id"],"订单发货 "+order["order_no"])
+    return True
+
+
+def update_status(db, order, status, effective_on):
+    if not transition(db, order, status, effective_on):
+        return False
+    db.execute("UPDATE tr_orders SET status=?,rank=?,status_on=? WHERE id=?",
+               (status, stage(status), effective_on, order["id"]))
+    record_recognition(db, order["id"], effective_on)
     return True
 
 
@@ -435,9 +455,7 @@ def enter_order(db,data):
         updated = False
         if existing["rank"]>=0 and (rank>existing["rank"] or (rank<0 and existing["rank"]==0)):
             effective_on=date_value(data.get("status_on",today().isoformat()),"状态日期")
-            updated = transition(db,dict(existing),status,effective_on)
-            db.execute("UPDATE tr_orders SET status=?,rank=? WHERE id=?", (status,rank,existing["id"]))
-            record_recognition(db,existing["id"],effective_on)
+            updated = update_status(db,dict(existing),status,effective_on)
         return {"id":existing["id"],"duplicate":not updated,"updated":updated}
     order = dict(zip(fields,args))
     effective_on=date_value(data.get("status_on",date),"状态日期")
@@ -446,9 +464,9 @@ def enter_order(db,data):
     transition(db,order,status,effective_on)
     cur = db.execute("""INSERT INTO tr_orders(source_id,order_no,line_no,group_code,sku,warehouse,owner,
                           ordered_on,qty,retail_cents,supply_cents,cost_cents,status,rank,initial_rank,
-                          retail_total_cents,supply_total_cents,cost_total_cents)
-                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                     args+(status,rank,rank,totals["retail"],totals["supply"],totals["cost"]))
+                          retail_total_cents,supply_total_cents,cost_total_cents,status_on)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     args+(status,rank,rank,totals["retail"],totals["supply"],totals["cost"],effective_on))
     promotions.bind(db,cur.lastrowid,data,order)
     record_recognition(db,cur.lastrowid,effective_on)
     return {"id":cur.lastrowid,"duplicate":False,"updated":False}
@@ -929,11 +947,7 @@ def api(db,method,path,data,query):
             order=dictionary(db.execute("SELECT * FROM tr_orders WHERE id=?",(order_id,)).fetchone(),"订单不存在")
             status=data.get("status")
             effective_on=date_value(data.get("occurred_on",today().isoformat()),"状态日期")
-            updated=transition(db,order,status,effective_on)
-            if updated:
-                db.execute("UPDATE tr_orders SET status=?,rank=? WHERE id=?",(status,stage(status),order_id))
-                record_recognition(db,order_id,effective_on)
-            return {"updated":updated}
+            return {"updated":update_status(db, order, status, effective_on)}
     raise ValueError("分销接口或请求方式不存在")
 
 

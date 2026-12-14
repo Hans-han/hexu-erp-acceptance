@@ -25,8 +25,7 @@ class AdvertisingTests(unittest.TestCase):
         self.post("/accounts",account_id=key,client=client,wallet_id=wallet,start_date=day)
 
     def spend(self,key,day,amount,eligible=None):
-        payload=dict(account_id=key,date=day,spend=amount)
-        if eligible is not None: payload["eligible"]=eligible
+        payload=dict(account_id=key,date=day,spend=amount,eligible=amount if eligible is None else eligible)
         self.post("/spend",**payload)
 
     def fill(self,key,amount,n=7,eligible=None):

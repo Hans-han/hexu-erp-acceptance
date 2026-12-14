@@ -1,0 +1,224 @@
+{
+  "executed_at": "2026-12-14T11:54:59+08:00",
+  "release": "2026-12-14 广告客户权限、授信与月结",
+  "transport": "tcp",
+  "database": "独立空库，正式模式",
+  "unittest": {
+    "run": 414,
+    "status": "PASS",
+    "exit_code": 0
+  },
+  "http": {
+    "cases": 51,
+    "passed": 51,
+    "requests": 205,
+    "documented_operations_exercised": 98,
+    "documented_total": 114
+  },
+  "cases": [
+    {
+      "id": "H01",
+      "status": "PASS"
+    },
+    {
+      "id": "H02",
+      "status": "PASS"
+    },
+    {
+      "id": "H03",
+      "status": "PASS"
+    },
+    {
+      "id": "H04",
+      "status": "PASS"
+    },
+    {
+      "id": "O01",
+      "status": "PASS"
+    },
+    {
+      "id": "O02",
+      "status": "PASS"
+    },
+    {
+      "id": "O03",
+      "status": "PASS"
+    },
+    {
+      "id": "E01",
+      "status": "PASS"
+    },
+    {
+      "id": "E02",
+      "status": "PASS"
+    },
+    {
+      "id": "H05",
+      "status": "PASS"
+    },
+    {
+      "id": "H06",
+      "status": "PASS"
+    },
+    {
+      "id": "H07",
+      "status": "PASS"
+    },
+    {
+      "id": "M01",
+      "status": "PASS"
+    },
+    {
+      "id": "M02",
+      "status": "PASS"
+    },
+    {
+      "id": "M03",
+      "status": "PASS"
+    },
+    {
+      "id": "M04",
+      "status": "PASS"
+    },
+    {
+      "id": "M05",
+      "status": "PASS"
+    },
+    {
+      "id": "M06",
+      "status": "PASS"
+    },
+    {
+      "id": "M07",
+      "status": "PASS"
+    },
+    {
+      "id": "M08",
+      "status": "PASS"
+    },
+    {
+      "id": "H08",
+      "status": "PASS"
+    },
+    {
+      "id": "H09",
+      "status": "PASS"
+    },
+    {
+      "id": "A01",
+      "status": "PASS"
+    },
+    {
+      "id": "A02",
+      "status": "PASS"
+    },
+    {
+      "id": "P01",
+      "status": "PASS"
+    },
+    {
+      "id": "P02",
+      "status": "PASS"
+    },
+    {
+      "id": "T01",
+      "status": "PASS"
+    },
+    {
+      "id": "J01",
+      "status": "PASS"
+    },
+    {
+      "id": "I01",
+      "status": "PASS"
+    },
+    {
+      "id": "I02",
+      "status": "PASS"
+    },
+    {
+      "id": "W01",
+      "status": "PASS"
+    },
+    {
+      "id": "W02",
+      "status": "PASS"
+    },
+    {
+      "id": "W03",
+      "status": "PASS"
+    },
+    {
+      "id": "W04",
+      "status": "PASS"
+    },
+    {
+      "id": "W05",
+      "status": "PASS"
+    },
+    {
+      "id": "W06",
+      "status": "PASS"
+    },
+    {
+      "id": "W07",
+      "status": "PASS"
+    },
+    {
+      "id": "W08",
+      "status": "PASS"
+    },
+    {
+      "id": "W09",
+      "status": "PASS"
+    },
+    {
+      "id": "W10",
+      "status": "PASS"
+    },
+    {
+      "id": "H10",
+      "status": "PASS"
+    },
+    {
+      "id": "P01",
+      "status": "PASS"
+    },
+    {
+      "id": "P02",
+      "status": "PASS"
+    },
+    {
+      "id": "P03",
+      "status": "PASS"
+    },
+    {
+      "id": "P04",
+      "status": "PASS"
+    },
+    {
+      "id": "P05",
+      "status": "PASS"
+    },
+    {
+      "id": "P06",
+      "status": "PASS"
+    },
+    {
+      "id": "P07",
+      "status": "PASS"
+    },
+    {
+      "id": "C01",
+      "status": "PASS"
+    },
+    {
+      "id": "C02",
+      "status": "PASS"
+    },
+    {
+      "id": "C03",
+      "status": "PASS"
+    }
+  ]
+}

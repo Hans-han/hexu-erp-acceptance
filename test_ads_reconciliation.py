@@ -86,7 +86,7 @@ class AdReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"冲突"):
             self.post("/confirmations",**dict(args,metric_value=9))
         self.assertEqual(self.get("/rebates")["rows"][0]["estimated"],200)
-        self.post("/spend",account_id="A",date="2026-12-12",spend=2000)
+        self.post("/spend",account_id="A",date="2026-12-12",spend=2000,eligible=2000)
         self.assertIsNone(self.get("/rebates","2026-12-12")["rows"][0]["estimated"])
         self.post("/confirmations",**dict(args,metric_value=0,date="2026-12-12"))
         self.assertEqual(self.get("/rebates","2026-12-12")["rows"][0]["estimated"],0)

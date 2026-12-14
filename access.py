@@ -16,9 +16,13 @@ def permits(role, path, data):
         return role in ("admin","editor","viewer","operations","finance")
     if path=="/api/reconcile":
         return role in ("admin","finance","operations","editor")
+    if path=="/api/rebate-source":
+        return role=="admin"
+    if path in ("/api/credit","/api/agency-statements"):
+        return role in ("admin","finance")
     if path=="/api/center":
         return role=="admin"
-    if path=="/api/finance-control":
+    if path in ("/api/finance-control","/api/reconcile/post-review"):
         return role in ("admin","finance")
     if path.startswith("/api/staff") or path=="/api/notifications/resolve":
         return role=="admin"

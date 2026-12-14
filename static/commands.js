@@ -1,6 +1,6 @@
 // Aliases improve matching, never supply a destination or a permission.
 const aliases = new Map(Object.entries({
-  dashboard:'首页 仪表盘', orders:'订单查询', inventory:'仓库 库存流水',
+  dashboard:'首页 仪表盘', credit:'授信额度 赊销 垫款', statements:'月度结算 客户对账 账单导出', agency:'老板 经营看板 垫款风险 逾期 风险敞口', orders:'订单查询', inventory:'仓库 库存流水',
   settlements:'收款 付款 结算', supplier:'供应商 应付原单', ads:'巨量引擎 钱包 广告消耗',
   reconcile:'对账 千川消耗 日消耗 修正', rebates:'利润 激励 政策 返利',
   jobs:'导入 导出 报表', center:'吉客云 巨量引擎 千川 同步',

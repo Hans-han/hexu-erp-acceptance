@@ -1,0 +1,35 @@
+.st-month{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.st-month :is(.st-filter,header,.st-actions,.st-line){display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.st-month .st-filter{margin:0 0 14px;align-items:end}
+.st-month .st-filter label{max-width:100%}
+.st-month .st-filter select{max-width:min(65vw,330px);min-width:170px}
+.st-month .st-filter span{margin-left:auto;padding:8px 0;color:var(--muted);font-size:12px}
+.st-month header{justify-content:space-between}
+.st-month .panel{margin-bottom:13px}
+.st-month h2{margin:0;font-size:16px;line-height:1.55}
+.st-month :is(p,small){color:var(--muted);font-size:12px;line-height:1.7}
+.st-month p{margin:9px 0 1px}
+.st-month .st-alert{color:#8c4916;background:#fff5e6;padding:8px 12px;border-radius:6px}
+.st-month .st-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:15px 0 8px}
+.st-month .st-summary div{display:grid;gap:6px;background:#f3f7f5;padding:14px;border-radius:9px}
+.st-month .st-summary div:first-child{background:var(--forest);color:white}
+.st-month .st-summary div:first-child small{color:#d7efe6}
+.st-month .st-summary strong{font-size:clamp(18px,1.65vw,26px);letter-spacing:-.02em}
+.st-month :is(.st-summary span,.st-line,.st-actions a){font-size:13px}
+.st-month .st-line{margin:10px 0 3px;gap:6px 20px}
+.st-month .st-line b{font-weight:620}
+.st-month details{border-top:1px solid var(--line);margin-top:11px}
+.st-month summary{cursor:pointer;padding:10px 0 0;color:var(--pine);font-size:13px;font-weight:550}
+.st-month .table-wrap{margin-top:10px;max-height:340px;overflow:auto}
+.st-month :is(th,td){white-space:nowrap}
+.st-month td small{display:block}
+@media(max-width:1020px){.st-month .st-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){
+  .st-month .st-summary{gap:7px}
+  .st-month .st-summary div{padding:10px}
+  .st-month .st-filter span{margin:0}
+  .st-month .st-filter label:first-child{flex-basis:100%}
+  .st-month .st-filter select{max-width:100%;width:100%}
+  .st-month .st-actions{gap:7px}
+  .st-month .st-actions button{font-size:12px;padding:6px}
+}

@@ -80,7 +80,7 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(self.admin.call('/api/ads/accounts',account)[0],200)
         for version,amount in enumerate((12345,23456)):
             status, result = self.admin.call('/api/ads/spend',dict(account_id='TRACE-QA',
-                                    date='2025-01-01',spend=amount,expected_version=version))
+                                    date='2025-01-01',spend=amount,eligible=amount,expected_version=version))
             self.assertEqual(status,200,result)
         rows = self.trace(user='demo',q='spend',result='ok')['rows']
         self.assertTrue(rows)

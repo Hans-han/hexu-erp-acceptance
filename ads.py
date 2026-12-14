@@ -94,6 +94,14 @@ def init(db):
         policy_id TEXT NOT NULL REFERENCES ad_policies(policy_id), month TEXT NOT NULL, amount INTEGER NOT NULL,
         PRIMARY KEY(policy_id,month)
     );
+    CREATE TABLE IF NOT EXISTS ad_confirmation_history (
+        policy_id TEXT NOT NULL, month TEXT NOT NULL, revision INTEGER NOT NULL,
+        amount INTEGER NOT NULL, reason TEXT NOT NULL, actor TEXT, changed_at TEXT,
+        PRIMARY KEY(policy_id,month,revision),
+        FOREIGN KEY(policy_id,month) REFERENCES ad_confirmations(policy_id,month)
+    );
+    INSERT OR IGNORE INTO ad_confirmation_history
+        SELECT policy_id,month,1,amount,'历史实结导入',NULL,NULL FROM ad_confirmations;
     CREATE TABLE IF NOT EXISTS ad_advances (
         ref TEXT PRIMARY KEY, client TEXT NOT NULL REFERENCES ad_clients(client), date TEXT NOT NULL,
         due TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), owner TEXT
@@ -210,7 +218,9 @@ def spend_row(db, data):
     key = required(data, "account_id", "广告账户")
     day = asday(data.get("date")).isoformat()
     amount = cents(data.get("spend"), "消耗")
-    eligible = cents(data.get("eligible", amount), "合格消耗", upper=amount)
+    if data.get("eligible") in (None, ""):
+        raise ValueError("请明确填写合格消耗，无合格消耗请填 0")
+    eligible = cents(data["eligible"], "合格消耗", upper=amount)
     active = db.execute("SELECT start_date FROM ad_accounts WHERE account_id=?", (key,)).fetchone()
     if not active or active[0] > day:
         raise ValueError("请核对广告账户及账户启用日期")
@@ -326,7 +336,7 @@ def wallet_split(rule, owners, balance):
     return config,split
 
 
-def report(db, cutoff, balance_date):
+def report(db, cutoff, balance_date, *, include_month_days=False):
     if balance_date < cutoff:
         raise ValueError("余额截止日期不能早于消耗日期")
     date_key = cutoff.isoformat()
@@ -380,6 +390,10 @@ def report(db, cutoff, balance_date):
     by_client = defaultdict(list)
     for a in accounts:
         by_client[a["client"]].append(a)
+        if include_month_days:
+            # Private input for the agency report. Reuse this read of the ledger.
+            a["month_days"] = {d: daily.get((a["account_id"], d)) for d in days
+                               if d >= max(month_key, a["start_date"])}
     clients = []
     all_daily = defaultdict(list)
     for client, linked in by_client.items():
@@ -624,11 +638,22 @@ def _rebate_inputs(db, registry, cutoff):
     if not periods:
         return
     keys = [(p["policy_id"],key,upper.isoformat()) for p,key,_,upper,_ in periods]
-    actuals = {r["pid"]:r for r in _batch_lookup(db,keys,"""
+    actuals = {}
+    for row in _batch_lookup(db,keys,"""
         WITH wanted(pid,period,day) AS (VALUES {values})
-        SELECT w.pid,c.amount,m.value,m.reference FROM wanted w
+        SELECT w.pid,c.amount,m.value,m.reference,
+               h.revision,h.amount AS confirmed,h.actor,h.reason,h.changed_at FROM wanted w
         LEFT JOIN ad_confirmations c ON c.policy_id=w.pid AND c.month=w.period
-        LEFT JOIN ad_metric_snapshots m ON m.policy_id=w.pid AND m.date=w.day""")}
+        LEFT JOIN ad_confirmation_history h ON h.policy_id=c.policy_id AND h.month=c.month
+        LEFT JOIN ad_metric_snapshots m ON m.policy_id=w.pid AND m.date=w.day
+        ORDER BY w.pid,h.revision DESC"""):
+        if row["pid"] not in actuals:
+            actuals[row["pid"]] = dict(amount=row["amount"], value=row["value"],
+                                       reference=row["reference"], history=[])
+        if row["revision"] is not None:
+            actuals[row["pid"]]["history"].append(dict(
+                version=row["revision"], amount=row["confirmed"], actor=row["actor"],
+                reason=row["reason"], time=row["changed_at"]))
     by_client = defaultdict(list)
     for client,account,product,start in db.execute(
             "SELECT client,account_id,product,start_date FROM ad_accounts WHERE start_date<=?",(cutoff.isoformat(),)):
@@ -660,20 +685,36 @@ def _rebate_inputs(db, registry, cutoff):
         FROM wanted w LEFT JOIN ad_spend s ON w.account_id=s.account_id AND s.date BETWEEN w.lo AND w.hi
         GROUP BY w.account_id,w.lo,w.hi"""):
         windows[row[:3]] = row
+    # Only numeric advertising IDs can have staged Qianchuan observations.
+    # Resolve the union of windows once, then use each policy's actual membership
+    # (including pooled clients, product filters and mid-period activations).
+    pending = defaultdict(list)
+    if any(account.isdecimal() for account,_,_ in windows):
+        import reconciliation
+        before = asday(min(lo for _,lo,_ in windows)) - DAY
+        through = max(hi for _,_,hi in windows)
+        for row in reconciliation.pending_review(db, through, before.isoformat()):
+            pending[row["advertiser_id"]].append(row["day"])
     for p,key,lower,upper,period_end,actual,expected,members in plans:
         count = raw = 0
+        review = None
         for window in members:
             row = windows[window]
             count += row["observed"]
             raw += row[p["basis"]]
-        yield p,key,lower,upper,period_end,actual,expected,len(members),count,raw
+            account,lo,hi = window
+            if review is None:
+                day = next((d for d in pending.get(account, ()) if lo <= d <= hi), None)
+                if day:
+                    review = dict(account_id=account, day=day)
+        yield p,key,lower,upper,period_end,actual,expected,len(members),count,raw,review
 
 
 def rebates(db, cutoff):
     rows = []
     highest = defaultdict(list)
     registry = policy_registry(db)
-    for config,key,lower,upper,period_end,actual,expected,accounts,count,raw in _rebate_inputs(db,registry,cutoff):
+    for config,key,lower,upper,period_end,actual,expected,accounts,count,raw,review in _rebate_inputs(db,registry,cutoff):
         r = dict(config)
         base = (raw*r["ratio_bps"]+5000)//10000
         metric_value = None
@@ -690,11 +731,17 @@ def rebates(db, cutoff):
                     lower_bound = min(lower_bound,(tier["min"]*tier["bps"]+5000)//10000)
         if r["cap"] is not None:
             lower_bound = min(lower_bound,r["cap"])
-        candidate = known if accounts and expected == count and not missing_metric else None
+        if review:
+            lower_bound = 0
+        candidate = known if accounts and expected == count and not missing_metric and not review else None
         capped = min(candidate,r["cap"]) if candidate is not None and r["cap"] is not None else candidate
+        history = actual["history"]
+        r.update(confirmation_history=history,
+                 confirmation_version=history[0]["version"] if history else int(actual["amount"] is not None))
         r.update(raw_base=raw,base=base,missing=expected-count,accounts=accounts,
                  gross=candidate,candidate=capped,estimated=capped,lower_bound_estimated=lower_bound,actual=actual["amount"],
-                 decision="计入" if capped is not None else "待补数据",period=key,period_start=lower.isoformat(),
+                 review=review, decision="千川待复核" if review else "计入" if capped is not None else "待补数据",
+                 period=key,period_start=lower.isoformat(),
                  period_end=period_end.isoformat(),closed=cutoff >= period_end)
         rows.append(r)
         if r["combination"]=="highest":
@@ -751,9 +798,51 @@ def confirm_rebate(db, data):
                 raise ValueError("同日指标与已有记录冲突，请核对来源")
         return {"ok":True,"period":key,"duplicate":not inserted.rowcount}
     amount = cents(data.get("amount"),"实结返点")
-    db.execute("""INSERT INTO ad_confirmations VALUES (?,?,?) ON CONFLICT(policy_id,month)
-                DO UPDATE SET amount=excluded.amount""",(pid,key,amount))
-    return {"ok":True,"period":key}
+    expected = expected_version(data)
+    actor = required(data,"_actor","经办人") if "_actor" in data else None
+    # Take the write reservation before observing the current revision, even
+    # for standalone callers. Within dual review this nests in finance_review.
+    if not db.in_transaction and db.isolation_level is not None:
+        # Avoid releasing an outermost SAVEPOINT and committing the caller's unit of work.
+        db.execute("BEGIN IMMEDIATE")
+    db.execute("SAVEPOINT rebate_confirmation")
+    try:
+        # A receipt closes the whole settlement period even when the form is
+        # opened on an earlier day. Re-check inside the approval transaction.
+        through = min(end, asday(p["effective_end"]))
+        review = next(_rebate_inputs(db, [p], through))[-1]
+        if review:
+            raise ValueError(f"千川日耗未复核，暂不能登记实结。请核对 {review['day']} "
+                             f"账户尾号 {review['account_id'][-4:]} 的金额")
+        inserted = db.execute("""INSERT INTO ad_confirmations VALUES (?,?,?)
+            ON CONFLICT(policy_id,month) DO NOTHING""", (pid,key,amount)).rowcount
+        if inserted:
+            if expected not in (None,0):
+                raise ValueError("实结返点版本已变化，请刷新后再试")
+            revision, reason = 1, "首次登记"
+        else:
+            current, revision = db.execute("""SELECT c.amount,
+                COALESCE((SELECT MAX(revision) FROM ad_confirmation_history
+                          WHERE policy_id=c.policy_id AND month=c.month),1)
+                FROM ad_confirmations c WHERE policy_id=? AND month=?""",(pid,key)).fetchone()
+            if current == amount:
+                return dict(ok=True,period=key,version=revision,duplicate=True)
+            if expected != revision:
+                raise ValueError("实结返点版本已变化，请刷新并核对最新实结金额")
+            reason = required(data,"reason","实结更正原因")
+            db.execute("""INSERT OR IGNORE INTO ad_confirmation_history VALUES
+                          (?,?,1,?,'历史实结导入',NULL,NULL)""",(pid,key,current))
+            db.execute("UPDATE ad_confirmations SET amount=? WHERE policy_id=? AND month=?",
+                       (amount,pid,key))
+            revision += 1
+        db.execute("""INSERT INTO ad_confirmation_history VALUES (?,?,?,?,?,?,?)""",
+                   (pid,key,revision,amount,reason,actor,datetime.now(SHANGHAI).isoformat(timespec="seconds")))
+        return dict(ok=True,period=key,version=revision,duplicate=False)
+    except Exception:
+        db.execute("ROLLBACK TO rebate_confirmation")
+        raise
+    finally:
+        db.execute("RELEASE rebate_confirmation")
 
 
 def add_advance(db,data):
@@ -765,8 +854,22 @@ def add_advance(db,data):
     account_id=data.get("account_id") or None
     if account_id and not db.execute("SELECT 1 FROM ad_accounts WHERE account_id=? AND client=?",(account_id,client)).fetchone():
         raise ValueError("广告账户与垫款客户不匹配")
-    return insert_once(db,"ad_advances",["ref","client","date","due","amount","owner","account_id"],
-                       (key,client,day,due,cents(data.get("amount"),"垫款本金",1),owner,account_id))
+    import credit
+    amount=cents(data.get("amount"),"垫款本金",1)
+    if not db.in_transaction and db.isolation_level is not None:
+        db.execute("BEGIN IMMEDIATE")
+    db.execute("SAVEPOINT advance_limit")
+    try:
+        result=insert_once(db,"ad_advances",["ref","client","date","due","amount","owner","account_id"],
+                           (key,client,day,due,amount,owner,account_id))
+        if not result["duplicate"]:
+            credit.check_advance(db,client,day)
+        return result
+    except Exception:
+        db.execute("ROLLBACK TO advance_limit")
+        raise
+    finally:
+        db.execute("RELEASE advance_limit")
 
 
 def repay(db,data,internal=False):

@@ -39,14 +39,14 @@ class JobsTests(unittest.TestCase):
         self.db.close()
 
     def test_bad_row_rolls_back_whole_file(self):
-        csv="account_id,date,spend\n100,2026-02-01,9900\nunknown,2026-02-01,12"
+        csv="account_id,date,spend,eligible\n100,2026-02-01,9900,9000\nunknown,2026-02-01,12,12"
         with self.assertRaisesRegex(ValueError,"第 3 行"):
             jobs.import_rows(self.db,"spend",csv)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM ad_spend").fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM job_imports").fetchone()[0],0)
 
     def test_file_replay_and_source_day_correction(self):
-        data="\ufeffaccount_id,date,spend\r\n100,2026-02-01,9900\r\n"
+        data="\ufeffaccount_id,date,spend,eligible\r\n100,2026-02-01,9900,9000\r\n"
         first=jobs.import_rows(self.db,"spend",data)
         replay=jobs.import_rows(self.db,"spend",data.lstrip("\ufeff").replace("\r\n","\n"))
         self.assertEqual(first["id"],replay["id"])
@@ -98,13 +98,13 @@ class JobsTests(unittest.TestCase):
     def test_late_spend_revises_month_and_cross_month_average_only(self):
         for i in range(38):
             day=(jobs.parse_day("2026-01-01")+timedelta(days=i)).isoformat()
-            ads.spend_row(self.db,dict(account_id="100",date=day,spend=100))
+            ads.spend_row(self.db,dict(account_id="100",date=day,spend=100,eligible=100))
         ids=[self.scheduled(cutoff) for cutoff in
              ("2026-01-10","2026-01-30","2026-01-31","2026-02-01","2026-02-06","2026-02-07")]
         manual=jobs.generate(self.db,"ads","2026-01-31","2026-01-31")
         original=jobs.api(self.db,"GET",f"/reports/{ids[2]}/download",{}, {})
-        ads.spend_row(self.db,dict(account_id="100",date="2026-01-11",spend=200))
-        ads.spend_row(self.db,dict(account_id="100",date="2026-01-31",spend=800))
+        ads.spend_row(self.db,dict(account_id="100",date="2026-01-11",spend=200,eligible=200))
+        ads.spend_row(self.db,dict(account_id="100",date="2026-01-31",spend=800,eligible=800))
         updated=jobs.revise_dirty(self.db,jobs.now())
         self.assertCountEqual([r[0] for r in self.db.execute("SELECT origin_id FROM job_reports WHERE revision=2")],
                               ids[1:-1])
@@ -150,7 +150,7 @@ class JobsTests(unittest.TestCase):
         rid=jobs.execute_due(self.db,moment)[0]
         self.assertEqual(tuple(self.db.execute("SELECT end_day,issue_day FROM job_reports WHERE id=?",(rid,)).fetchone()),
                          ("2026-01-31","2026-02-02"))
-        ads.spend_row(self.db,dict(account_id="100",date="2026-01-31",spend=8900))
+        ads.spend_row(self.db,dict(account_id="100",date="2026-01-31",spend=8900,eligible=8900))
         self.db.commit()
         self.db.execute("BEGIN IMMEDIATE")
         first=jobs.revise_dirty(self.db,moment)
@@ -197,7 +197,7 @@ class JobsTests(unittest.TestCase):
             for name in ["accounts","spend"]:
                 (p/name).mkdir()
             (p/"accounts/a.csv").write_text("account_id,client,wallet_id,start_date\n200,B店,w,2026-02-01",encoding="utf-8")
-            (p/"spend/a.csv").write_text("account_id,date,spend\n200,2026-02-01,111",encoding="utf-8")
+            (p/"spend/a.csv").write_text("account_id,date,spend,eligible\n200,2026-02-01,111,110",encoding="utf-8")
             jobs.scan_feed(self.db,temp)
             jobs.scan_feed(self.db,temp)
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM job_imports").fetchone()[0],2)

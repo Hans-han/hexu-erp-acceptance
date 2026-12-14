@@ -47,8 +47,11 @@ def entries(label, mode, kinds):
 
 def file_body(kind, key, amount):
     id_col, value_col, _ = FIELDS[kind]
-    return dict(kind=kind,filename=f'{key}-{amount}.csv',
-                text=f'{id_col},date,{value_col}\n{key},{DAY},{amount}\n')
+    header, row = f'{id_col},date,{value_col}', f'{key},{DAY},{amount}'
+    if kind == 'spend':
+        header += ',eligible'
+        row += f',{amount}'
+    return dict(kind=kind,filename=f'{key}-{amount}.csv',text=f'{header}\n{row}\n')
 
 
 def setup(db):
@@ -57,7 +60,7 @@ def setup(db):
             ads.account(db,dict(account_id=key,wallet_id=key,client='验收客户',start_date=DAY))
             if mode=='same_record':
                 if kind=='spend':
-                    ads.spend_row(db,dict(account_id=key,date=DAY,spend=100))
+                    ads.spend_row(db,dict(account_id=key,date=DAY,spend=100,eligible=100))
                 else:
                     ads.wallet_snapshot(db,dict(wallet_id=key,date=DAY,balance=100))
 

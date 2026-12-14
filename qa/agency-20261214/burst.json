@@ -1,0 +1,195 @@
+{
+  "passed": true,
+  "transport": "loopback TCP HTTP",
+  "operators": 20,
+  "peak_concurrency": 60,
+  "previews": 180,
+  "confirmations": 180,
+  "cases": [
+    {
+      "case": "spend_same_file",
+      "passed": true,
+      "concurrency": 20,
+      "preview_ok": 20,
+      "preview_unchanged": true,
+      "committed": 1,
+      "duplicate": 19,
+      "conflict": 0,
+      "ledger_ok": true,
+      "http_status": {
+        "200": 20
+      },
+      "elapsed_ms": 80.64,
+      "requests_per_second": 248.03,
+      "latency_ms": {
+        "p50": 18.18,
+        "p95": 53.3,
+        "max": 79.47
+      }
+    },
+    {
+      "case": "spend_same_record",
+      "passed": true,
+      "concurrency": 20,
+      "preview_ok": 20,
+      "preview_unchanged": true,
+      "committed": 1,
+      "duplicate": 0,
+      "conflict": 19,
+      "ledger_ok": true,
+      "http_status": {
+        "409": 19,
+        "200": 1
+      },
+      "elapsed_ms": 114.28,
+      "requests_per_second": 175.01,
+      "latency_ms": {
+        "p50": 24.82,
+        "p95": 79.31,
+        "max": 113.18
+      }
+    },
+    {
+      "case": "spend_distinct",
+      "passed": true,
+      "concurrency": 20,
+      "preview_ok": 20,
+      "preview_unchanged": true,
+      "committed": 20,
+      "duplicate": 0,
+      "conflict": 0,
+      "ledger_ok": true,
+      "http_status": {
+        "200": 20
+      },
+      "elapsed_ms": 222.54,
+      "requests_per_second": 89.87,
+      "latency_ms": {
+        "p50": 21.77,
+        "p95": 164.32,
+        "max": 222.14
+      }
+    },
+    {
+      "case": "wallets_same_file",
+      "passed": true,
+      "concurrency": 20,
+      "preview_ok": 20,
+      "preview_unchanged": true,
+      "committed": 1,
+      "duplicate": 19,
+      "conflict": 0,
+      "ledger_ok": true,
+      "http_status": {
+        "200": 20
+      },
+      "elapsed_ms": 169.87,
+      "requests_per_second": 117.74,
+      "latency_ms": {
+        "p50": 22.78,
+        "p95": 135.54,
+        "max": 168.9
+      }
+    },
+    {
+      "case": "wallets_same_record",
+      "passed": true,
+      "concurrency": 20,
+      "preview_ok": 20,
+      "preview_unchanged": true,
+      "committed": 1,
+      "duplicate": 0,
+      "conflict": 19,
+      "ledger_ok": true,
+      "http_status": {
+        "409": 19,
+        "200": 1
+      },
+      "elapsed_ms": 56.52,
+      "requests_per_second": 353.88,
+      "latency_ms": {
+        "p50": 24.13,
+        "p95": 54.2,
+        "max": 56.42
+      }
+    },
+    {
+      "case": "wallets_distinct",
+      "passed": true,
+      "concurrency": 20,
+      "preview_ok": 20,
+      "preview_unchanged": true,
+      "committed": 20,
+      "duplicate": 0,
+      "conflict": 0,
+      "ledger_ok": true,
+      "http_status": {
+        "200": 20
+      },
+      "elapsed_ms": 79.92,
+      "requests_per_second": 250.24,
+      "latency_ms": {
+        "p50": 21.05,
+        "p95": 53.28,
+        "max": 79.6
+      }
+    },
+    {
+      "case": "peak_60",
+      "passed": true,
+      "concurrency": 60,
+      "preview_ok": 60,
+      "preview_unchanged": true,
+      "committed": 60,
+      "duplicate": 0,
+      "conflict": 0,
+      "ledger_ok": true,
+      "http_status": {
+        "200": 60
+      },
+      "elapsed_ms": 299.53,
+      "requests_per_second": 200.32,
+      "latency_ms": {
+        "p50": 73.74,
+        "p95": 181.14,
+        "max": 296.31
+      }
+    }
+  ],
+  "trace": {
+    "preview": {
+      "passed": true,
+      "http": 200,
+      "count": 180,
+      "unique_requests": 180,
+      "actors_match": true
+    },
+    "ok": {
+      "passed": true,
+      "http": 200,
+      "count": 104,
+      "unique_requests": 104,
+      "actors_match": true
+    },
+    "duplicate": {
+      "passed": true,
+      "http": 200,
+      "count": 38,
+      "unique_requests": 38,
+      "actors_match": true
+    },
+    "conflict": {
+      "passed": true,
+      "http": 200,
+      "count": 38,
+      "unique_requests": 38,
+      "actors_match": true
+    }
+  },
+  "ledger": {
+    "records": 104,
+    "batches": 104,
+    "integrity": "ok",
+    "foreign_key_errors": 0
+  }
+}

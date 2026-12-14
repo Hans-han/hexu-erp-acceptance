@@ -51,3 +51,9 @@
  @keyframes rc-confirm{from{background:#caeddc}to{background:transparent}}
 }
 @media (hover:none){.rc-daily .rc-hint{display:none}}
+.rc-daily .rc-actions button[data-op=post]{background:var(--pine);color:white}
+.rc-daily .rc-ledger{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rc-daily .rc-ledger strong{color:var(--pine)}
+.rc-daily .rc-gap small{color:inherit}
+.rc-daily dialog h3{font-size:14px;margin-top:16px}
+@container (max-width:700px){.rc-daily .rc-actions{flex-wrap:wrap}}

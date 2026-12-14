@@ -19,12 +19,15 @@ from sync_cycle import SHANGHAI
 INFO = 'advertiser_public_info_v2'
 REPORT = 'qianchuan_report_uni_promotion_get_v1'
 URL = 'https://open.oceanengine.com/qianchuan/mcp'
+BATCH_SIZE = 50
+MAX_BOUND_ACCOUNTS = 200
+CONCURRENCY = 3
 
 
 def validate(cfg):
     ids = cfg.get('account_ids')
     if (set(cfg) != {'channel','account_ids'} or cfg['channel'] != 'qianchuan_mcp'
-            or not isinstance(ids, list) or len(ids) > 50
+            or not isinstance(ids, list) or len(ids) > BATCH_SIZE
             or not all(stage._valid_id(i) for i in ids) or len(set(ids)) != len(ids)):
         raise CenterError('请填写最多 50 个不重复的千川投放 ID 字符串，或用空列表选择已绑定账户')
 
@@ -97,8 +100,8 @@ def read(post, name, args, rpc_id):
     return obj['data']
 
 
-def companies(post, ids):
-    data = read(post, INFO, {'advertiser_ids':list(map(int,ids))}, 2)
+def companies(post, ids, rpc_id=2):
+    data = read(post, INFO, {'advertiser_ids':list(map(int,ids))}, rpc_id)
     if not isinstance(data,list) or len(data)!=len(ids):
         raise CenterError('平台未返回完整账户资料，已停止同步')
     by_id = {str(r['id']):r['company'] for r in data}
@@ -123,8 +126,11 @@ def run(db, config, secret, action, day):
             or ads.asday(day) >= dt.datetime.now(SHANGHAI).date()):
         raise CenterError('请选择已结束的北京时间自然日，并在事务外请求')
     ids = config['account_ids'] or stage.mapped_ids(db, day)
-    if not 1 <= len(ids) <= 50:
-        raise CenterError('请先绑定有效的巨量千川账户，超过 50 户请指定范围')
+    if not ids:
+        raise CenterError('请先绑定有效的巨量千川账户')
+    if len(ids) > MAX_BOUND_ACCOUNTS:
+        raise CenterError(f'全部已绑定账户超过 {MAX_BOUND_ACCOUNTS} 户，请指定投放账户分次查询')
+    batches = [ids[i:i+BATCH_SIZE] for i in range(0, len(ids), BATCH_SIZE)]
     clients = {}
     for i in ids:
         try:
@@ -132,28 +138,47 @@ def run(db, config, secret, action, day):
         except ValueError as exc:
             if action != 'test':
                 raise CenterError(str(exc)) from None
+    # One session and deadline for the whole job. Check every owner before the
+    # first spend request. RPC IDs 2..205 leave room for retry offsets 300/900.
+    context = '建立千川连接'
     try:
         post = connect(secret)
-        remote = companies(post,ids)
+        remote = {}
+        for index, batch in enumerate(batches):
+            context = f'第 {index+1}/{len(batches)} 批主体核对'
+            remote.update(companies(post, batch, 2 + index))
+            if action != 'test':
+                for i in batch:
+                    if remote[i].strip() != clients[i].strip():
+                        raise CenterError(f'尾号 {i[-4:]} 开户主体与 ERP 客户不一致，请核实回款主体，未自动改绑')
         if action == 'test':
             matches = [dict(advertiser_id=i, company=remote[i], customer=clients.get(i),
                             matched=remote[i].strip()==clients.get(i,'').strip()) for i in ids]
             return dict(accounts=len(ids), pending=sum(not m['matched'] for m in matches), matches=matches)
-        for i in ids:
-            if remote[i].strip() != clients[i].strip():
-                raise CenterError(f'尾号 {i[-4:]} 开户主体与 ERP 客户不一致，请核实回款主体，未自动改绑')
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            rows = list(pool.map(lambda pair: daily(post, pair[1], day, pair[0]), enumerate(ids,3)))
-    except CenterError:
-        raise
+        rows = []
+        with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
+            for index, batch in enumerate(batches):
+                # Queue only one wave so failure cannot dispatch the remaining accounts.
+                for offset in range(0, len(batch), CONCURRENCY):
+                    wave = batch[offset:offset+CONCURRENCY]
+                    jobs = [pool.submit(daily, post, account, day, 2 + len(batches) + len(rows) + n)
+                            for n, account in enumerate(wave)]
+                    for account, job in zip(wave, jobs):
+                        context = f'第 {index+1}/{len(batches)} 批日耗，尾号 {account[-4:]}'
+                        rows.append(job.result())
+    except CenterError as exc:
+        raise CenterError(f'{context}：{exc}') from None
     except Exception:
-        raise CenterError('千川请求未完整返回，请检查网络、授权及返回格式') from None
+        raise CenterError(f'{context}：千川请求未完整返回，请检查网络、授权及返回格式') from None
+    if sum(r['cost_cents'] for r in rows) > 2**53 - 1:
+        raise CenterError('全域消耗合计超出网页安全整数范围，请缩小查询范围')
     if action == 'preview':
         return dict(rows=len(rows), accounts=len(ids), cost_cents=sum(r['cost_cents'] for r in rows))
     try:
         db.execute('BEGIN IMMEDIATE')
         with db:
-            if any(stage.validate_mapping(db,i,day)!=clients[i] for i in ids):
+            if ((not config['account_ids'] and stage.mapped_ids(db, day) != ids)
+                    or any(stage.validate_mapping(db,i,day)!=clients[i] for i in ids)):
                 raise CenterError('客户映射已变化，请重新预览')
             return stage.apply_daily(db,rows)
     except ValueError as exc:
