@@ -1602,7 +1602,7 @@
             "csrf": []
           }
         ],
-        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
+        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。参照期消耗确认为 0 时 policy_pending 为真，scenarios 提供两种七折试算，正式利润及版本为空，政策确认前不可保存。"
       }
     },
     "/api/ads/profits": {
@@ -1691,7 +1691,7 @@
             "csrf": []
           }
         ],
-        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
+        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。参照期消耗确认为 0 时 policy_pending 为真，scenarios 提供两种七折试算，正式利润及版本为空，政策确认前不可保存。"
       }
     },
     "/api/trade/claims": {
@@ -2389,7 +2389,8 @@
               }
             }
           }
-        }
+        },
+        "description": "关账时请传回预检返回的 preflight.preflight_hash，写入前会再次核对账户及日耗版本。未传此字段的旧客户端仍兼容，但无法检测预检后的变更。"
       }
     },
     "/api/audit": {

@@ -141,6 +141,8 @@ class QcMonthTests(unittest.TestCase):
         self.assertEqual(c20["有效日数"], 15)
         self.assertEqual(c20["竞价总消耗_分"], 1500)
         self.assertEqual(len(report["账户明细"]), 2)
+        with self.assertRaisesRegex(qm.MonthReportError, "先核对归属再导出"):
+            qm.export_erp_staging("2026-11", snaps, policies)
 
     def test_conflict_company_blocks_confirmed_rebate_even_with_valid_policy(self):
         snaps = [
@@ -277,6 +279,80 @@ class QcMonthTests(unittest.TestCase):
         ]
         with self.assertRaises(qm.MonthReportError):
             qm.export_erp_staging("2026-11", bad_bound_snap, perf_policies)
+
+    def test_per_bill_basis_bounds_and_overlapping_policy_conflict(self):
+        def per_day(day, d):
+            bids = [_bid(101, 10, stat_cost=200, cash_cost=200, grant_cost=0)]
+            bills = [
+                _bill(day, f"k1-{d}", 101, 10, "千川竞价", 100000, 100000, 0, 120000),
+                _bill(day, f"k2-{d}", 101, 10, "千川竞价", 100000, 100000, 0, 70000),
+            ]
+            return bids, bills
+
+        snaps = _full_month_snapshots(2026, 11, per_day)
+        perf_policies = [
+            {
+                "company_id": 10,
+                "valid_from": "2026-11-01",
+                "valid_to": "2026-11-30",
+                "basis": "agent_performance_cost",
+                "rate_bps": 500,
+                "contract_no": "HT-PERF",
+            }
+        ]
+        perf_report = qm.build_month("2026-11", snaps, perf_policies)
+        self.assertEqual(perf_report["客户汇总"][0]["策略状态"], "待核(基数越界)")
+        self.assertTrue(perf_report["月结状态"]["存在冲突"])
+        self.assertFalse(perf_report["月结状态"]["可否月结"])
+        with self.assertRaisesRegex(qm.MonthReportError, "合格消耗超出总消耗范围，拒绝导出"):
+            qm.export_erp_staging("2026-11", snaps, perf_policies)
+
+        cost_policies = [
+            {
+                "company_id": 10,
+                "valid_from": "2026-11-01",
+                "valid_to": "2026-11-30",
+                "basis": "cost",
+                "rate_bps": 500,
+                "contract_no": "HT-COST",
+            }
+        ]
+        cost_report = qm.build_month("2026-11", snaps, cost_policies)
+        self.assertEqual(cost_report["客户汇总"][0]["策略状态"], "已确认")
+        self.assertFalse(cost_report["月结状态"]["存在冲突"])
+        self.assertTrue(cost_report["月结状态"]["可否月结"])
+        rows = qm.export_erp_staging("2026-11", snaps, cost_policies)
+        self.assertEqual(len(rows), 30)
+        self.assertEqual(rows[0]["spend"], 200)
+        self.assertEqual(rows[0]["eligible"], 200)
+
+        overlap_policies = [
+            {
+                "company_id": 10,
+                "valid_from": "2026-11-01",
+                "valid_to": "2026-11-30",
+                "basis": "cost",
+                "rate_bps": 500,
+                "contract_no": "HT-1",
+            },
+            {
+                "company_id": 10,
+                "valid_from": "2026-11-15",
+                "valid_to": "2026-11-30",
+                "basis": "cost",
+                "rate_bps": 600,
+                "contract_no": "HT-2",
+            },
+        ]
+        overlap_report = qm.build_month("2026-11", snaps, overlap_policies)
+        self.assertEqual(overlap_report["客户汇总"][0]["策略状态"], "冲突")
+        self.assertTrue(overlap_report["月结状态"]["存在冲突"])
+        self.assertFalse(overlap_report["月结状态"]["可否月结"])
+
+        unconf_report = qm.build_month("2026-11", snaps, [])
+        self.assertEqual(unconf_report["客户汇总"][0]["策略状态"], "未配置")
+        self.assertFalse(unconf_report["月结状态"]["存在冲突"])
+        self.assertFalse(unconf_report["月结状态"]["可否月结"])
 
     def test_cli_run_month_report_filename_mismatch_and_html_output(self):
         with tempfile.TemporaryDirectory() as tmp:

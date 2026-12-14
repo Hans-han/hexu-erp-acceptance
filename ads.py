@@ -55,6 +55,7 @@ def init(db):
         wallet_id TEXT NOT NULL, product TEXT NOT NULL, start_date TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS ix_ad_wallet ON ad_accounts(wallet_id);
+    CREATE INDEX IF NOT EXISTS ix_ad_client_account_start ON ad_accounts(client, account_id, start_date);
     CREATE TABLE IF NOT EXISTS ad_spend (
         account_id TEXT NOT NULL REFERENCES ad_accounts(account_id), date TEXT NOT NULL,
         spend INTEGER NOT NULL CHECK(spend>=0), eligible INTEGER NOT NULL CHECK(eligible BETWEEN 0 AND spend),

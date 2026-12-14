@@ -464,13 +464,7 @@ def build_month(month, snapshots, policies):
             company_day_bases[cd_key]["no_grant_cost"] += day_no_grant_mf
             company_day_bases[cd_key]["agent_performance_cost"] += day_perf_mf
             company_day_totals[cd_key] += day_cost_mf
-            company_day_account_bills[cd_key].append(
-                {
-                    "cost": day_cost_mf,
-                    "no_grant_cost": day_no_grant_mf,
-                    "agent_performance_cost": day_perf_mf,
-                }
-            )
+            company_day_account_bills[cd_key].extend(adv_bills)
 
         # 2. Out-of-list bills (清单外历史归属，保留官方公司与名称，单列)
         for adv_id, adv_bills in sorted(bills_by_adv.items()):
@@ -569,6 +563,7 @@ def build_month(month, snapshots, policies):
     customer_rows = []
     has_unconfirmed_policy = False
     has_invalid_base = False
+    has_policy_conflict = False
     for cid in sorted(company_agg):
         c = company_agg[cid]
         c_days = sorted(c["days"])
@@ -598,6 +593,8 @@ def build_month(month, snapshots, policies):
 
         if cid in conflicted_company_ids or "冲突" in statuses:
             policy_status = "冲突"
+            if "冲突" in statuses:
+                has_policy_conflict = True
         elif "未配置" in statuses or not matched_policies:
             policy_status = "未配置"
         elif cid in mismatched_company_ids:
@@ -809,7 +806,7 @@ def build_month(month, snapshots, policies):
         "月结状态": {
             "本月已完结": month_finished,
             "缺失日期": missing_days,
-            "存在冲突": bool(company_conflicts or amount_mismatches or has_invalid_base),
+            "存在冲突": bool(company_conflicts or amount_mismatches or has_invalid_base or has_policy_conflict),
             "存在历史待核": bool(out_of_list_history),
             "存在待确认策略": has_unconfirmed_policy,
             "可否月结": not block_reasons,
@@ -872,6 +869,7 @@ def export_erp_staging(month, snapshots, policies):
         raise MonthReportError("无有效日快照依据，拒绝导出")
     valid_policies = _validate_policies(policies)
 
+    adv_company_ids = {}
     rows = []
     for snap in ordered_snaps:
         day = snap["day"]
@@ -890,6 +888,10 @@ def export_erp_staging(month, snapshots, policies):
             bill_cids = {bl["company_id"] for bl in adv_bills}
             if bill_cids and bill_cids != {cid}:
                 raise MonthReportError("存在公司归属冲突，拒绝导出")
+            prev_cid = adv_company_ids.get(adv_id)
+            if prev_cid is not None and prev_cid != cid:
+                raise MonthReportError("存在同账户跨日公司归属变动，请先核对归属再导出")
+            adv_company_ids[adv_id] = cid
 
             st, pol = _resolve_day_policy(valid_policies, cid, day)
             if st != "已确认" or pol is None:
@@ -911,7 +913,9 @@ def export_erp_staging(month, snapshots, policies):
 
             spend_fen = total_cost_mf // 1000
             eligible_fen = eligible_mf // 1000
-            if not (0 <= eligible_fen <= spend_fen):
+            if not (0 <= eligible_fen <= spend_fen) or any(
+                not (0 <= bl[pol["basis"]] <= bl["cost"]) for bl in adv_bills
+            ):
                 raise MonthReportError("合格消耗超出总消耗范围，拒绝导出")
 
             rows.append(

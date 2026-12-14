@@ -34,8 +34,8 @@ class ClosePreflightTests(unittest.TestCase):
     def read(self, role='finance', **params):
         return control.api(self.db, 'GET', params, dict(role=role), server.MODULES)
 
-    def close(self, day):
-        return control.api(self.db, 'POST', dict(action='close', through=day, reason='试点核对'),
+    def close(self, day, **extra):
+        return control.api(self.db, 'POST', dict(action='close', through=day, reason='试点核对', **extra),
                            self.admin, server.MODULES)
 
     def test_first_close_counts_calendar_days_per_account_including_leap_day(self):
@@ -130,3 +130,54 @@ class ClosePreflightTests(unittest.TestCase):
         self.db.set_trace_callback(None)
         self.assertEqual(p['missing_days'], 100 * (dt.date(2025, 1, 1) - dt.date(2000, 1, 1)).days)
         self.assertLessEqual(len(trace), 8)
+
+    def test_preflight_hash_rejects_new_account_and_allows_rechecked_gaps(self):
+        self.account('101', '2024-02-28')
+        self.spend('101', '2024-02-28', 100)
+        self.spend('101', '2024-02-29', 100)
+        p = self.read(through='2024-02-29')['preflight']
+        self.account('102', '2024-02-28')
+        with self.assertRaisesRegex(ValueError, '预检后账户或日耗已变化，请重新检查'):
+            self.close('2024-02-29', preflight_hash=p['preflight_hash'])
+        p2 = self.read(through='2024-02-29')['preflight']
+        self.assertNotEqual(p2['preflight_hash'], p['preflight_hash'])
+        self.assertGreater(p2['missing_days'], 0)
+        self.assertTrue(self.close('2024-02-29', preflight_hash=p2['preflight_hash'])['ok'])
+
+    def test_preflight_hash_invalidated_even_when_spend_reverted(self):
+        self.account('101', '2024-02-29')
+        self.spend('101', '2024-02-29', 100)
+        p = self.read(through='2024-02-29')['preflight']
+        self.spend('101', '2024-02-29', 200)
+        self.spend('101', '2024-02-29', 100)
+        with self.assertRaisesRegex(ValueError, '预检后账户或日耗已变化，请重新检查'):
+            self.close('2024-02-29', preflight_hash=p['preflight_hash'])
+        p2 = self.read(through='2024-02-29')['preflight']
+        self.assertNotEqual(p2['preflight_hash'], p['preflight_hash'])
+        self.assertTrue(self.close('2024-02-29', preflight_hash=p2['preflight_hash'])['ok'])
+
+    def test_close_rejects_empty_hash_and_prioritizes_duplicate_close(self):
+        self.account('101', '2024-02-29')
+        self.spend('101', '2024-02-29', 100)
+        for bad in ('', None):
+            with self.assertRaisesRegex(ValueError, '预检后账户或日耗已变化，请重新检查'):
+                self.close('2024-02-29', preflight_hash=bad)
+        p = self.read(through='2024-02-29')['preflight']
+        self.assertTrue(self.close('2024-02-29', preflight_hash=p['preflight_hash'])['ok'])
+        self.db.execute("INSERT INTO fin_requests(path,payload,digest,maker) VALUES('/api/test','{}','next',1)")
+        with self.assertRaisesRegex(ValueError, '不能重复关账或回退关账日期'):
+            self.close('2024-02-29', preflight_hash=None)
+        with self.assertRaisesRegex(ValueError, '不能重复关账或回退关账日期'):
+            self.close('2024-01-31', preflight_hash=p['preflight_hash'])
+
+    def test_out_of_range_changes_do_not_invalidate_preflight_hash(self):
+        self.account('101', '2024-02-29')
+        self.spend('101', '2024-02-29', 100)
+        p = self.read(through='2024-02-29')['preflight']
+        self.account('102', '2024-03-01')
+        self.spend('101', '2024-03-01', 50)
+        self.spend('102', '2024-03-01', 80)
+        self.spend('101', '2024-03-01', 90)
+        p2 = self.read(through='2024-02-29')['preflight']
+        self.assertEqual(p2['preflight_hash'], p['preflight_hash'])
+        self.assertTrue(self.close('2024-02-29', preflight_hash=p['preflight_hash'])['ok'])

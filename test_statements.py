@@ -2,6 +2,7 @@
 import base64
 from datetime import date
 import io
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -123,6 +124,7 @@ class MonthlyStatements(unittest.TestCase):
         self.assertIsNone(self.get(month="2026-02")["statement"]["rebates"]["customer"]["amount"])
 
     def test_profit_alternatives_and_revised_spend(self):
+        self.spend("2026-01-30", 9000)
         self.spend("2026-01-31", 10000)
         for bps in (100,200):
             p = dict(client="甲", ref_start="2026-01-30", ref_end="2026-01-30",
@@ -138,6 +140,27 @@ class MonthlyStatements(unittest.TestCase):
         s = self.get()["statement"]
         self.assertEqual([r["status"] for r in s["snapshots"]], ["待重算","待重算"])
         self.assertEqual(s["included"], 0)
+
+    def test_legacy_zero_reference_snapshot_excluded_from_summary(self):
+        self.spend("2026-01-31", 10000)
+        p = dict(client="甲", ref_start="2026-01-30", ref_end="2026-01-30",
+                 start="2026-01-31", end="2026-01-31", quality_bps=0, first_bps=0, customer_bps=100)
+        quote = ad_profit.preview(self.db, p)
+        legacy = {k: v for k, v in quote.items() if k not in ("policy_pending", "scenarios")}
+        legacy.update(growth=0, growth_rate_pct=0.0, total=150, profit=50, version="legacy-zero")
+        self.db.execute(
+            "INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result) VALUES(?,?,?,?,?)",
+            ("甲", "legacy-zero", "旧试算", "2026-02-01 00:00:00", json.dumps(legacy)),
+        )
+        s = self.get()["statement"]
+        self.assertEqual([r["status"] for r in s["snapshots"]], ["政策待确认"])
+        self.assertEqual(s["included"], 0)
+        self.assertIsNone(s["profit"])
+        row = self.db.execute("SELECT * FROM ad_profit_snapshots WHERE version='legacy-zero'").fetchone()
+        assessed = ad_profit.assess(self.db, row)
+        self.assertTrue(assessed["stale"])
+        self.assertTrue(assessed["policy_pending"])
+        self.assertEqual((assessed["total"], assessed["profit"]), (150, 50))
 
     def test_immutable_download_version_and_stale_preview(self):
         preview = self.get()

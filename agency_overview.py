@@ -10,7 +10,8 @@ def _profits(db, start, end, *, client=None):
     details = []
     for row in ad_profit.assessed_snapshots(db, start=start, end=end, client=client):
         p = row['inputs']
-        status = ('待复核' if row['unresolved'] else '待重算' if row['stale']
+        status = ('待复核' if row['unresolved'] else '政策待确认' if row.get('policy_pending')
+                  else '待重算' if row['stale']
                   else '重叠' if row['overlap'] else '跨期' if p['start'] < start or p['end'] > end
                   else '计入')
         details.append(dict(id=row['id'], client=p['client'], start=p['start'], end=p['end'],

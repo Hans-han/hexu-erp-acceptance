@@ -1,4 +1,5 @@
 """Ocean Engine incentive periods, profit arithmetic and frozen calculations."""
+import json
 import sqlite3
 import unittest
 from datetime import date, timedelta
@@ -153,9 +154,44 @@ class IncentiveProfitTests(unittest.TestCase):
         self.fill([0, 0, 10000, 10000, 10000])
         result = self.preview()
         self.assertTrue(result["complete"])
-        self.assertIsNone(result["growth_pct"])
+        self.assertTrue(result["policy_pending"])
         self.assertFalse(result["met"])
-        self.assertEqual((result["growth"], result["increment"]), (0, 450))
+        self.assertIsNone(result["growth_pct"])
+        self.assertIsNone(result["growth_rate_pct"])
+        self.assertIsNone(result["growth"])
+        self.assertIsNone(result["total"])
+        self.assertIsNone(result["profit"])
+        self.assertIsNone(result["version"])
+        self.assertEqual((result["material"], result["increment"], result["customer"]), (150, 450, 600))
+        self.assertEqual(result["scenarios"], [
+            dict(growth=0, subtotal=600, total=420, profit=-180),
+            dict(growth=300, subtotal=900, total=630, profit=30),
+        ])
+        for version in (None, "forged"):
+            with self.assertRaisesRegex(ValueError, "参照期零消耗，政策待确认，仅可试算"):
+                self.save(result, version=version)
+        with self.assertRaisesRegex(ValueError, "参照期零消耗，政策待确认，仅可试算"):
+            self.post("/profits", **result["inputs"], _actor="财务甲")
+
+        self.fill([0, 0, 120, 0, 0])
+        rounded = self.preview()
+        self.assertEqual((rounded["material"], rounded["increment"], rounded["customer"]), (1, 2, 2))
+        self.assertEqual(rounded["scenarios"], [
+            dict(growth=0, subtotal=3, total=2, profit=0),
+            dict(growth=1, subtotal=4, total=3, profit=1),
+        ])
+
+        legacy = {k: v for k, v in rounded.items() if k not in ("policy_pending", "scenarios")}
+        legacy.update(growth=0, growth_rate_pct=0.0, total=3, profit=1, version="legacy-zero")
+        with self.db:
+            self.db.execute(
+                "INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result) VALUES(?,?,?,?,?)",
+                ("甲", "legacy-zero", "旧操作", "2024-03-04 00:00:00", json.dumps(legacy)),
+            )
+        row = self.history()[0]
+        self.assertTrue(row["stale"])
+        self.assertTrue(row["policy_pending"])
+        self.assertEqual((row["total"], row["profit"]), (3, 1))
 
     def test_missing_material_shares_cannot_be_saved_as_confirmed_zero(self):
         self.fill()
@@ -345,9 +381,14 @@ class IncentiveProfitTests(unittest.TestCase):
         self.fill([0, 0, 1000000, 1000000, 1000000])
         zero_ref = self.preview()
         self.assertIsNone(zero_ref["growth_pct"])
-        self.assertEqual(zero_ref["growth_rate_pct"], 0.0)
+        self.assertIsNone(zero_ref["growth_rate_pct"])
         self.assertFalse(zero_ref["met"])
-        self.assertEqual(zero_ref["growth"], 0)
+        self.assertIsNone(zero_ref["growth"])
+        self.assertTrue(zero_ref["policy_pending"])
+        self.assertEqual(zero_ref["scenarios"], [
+            dict(growth=0, subtotal=60000, total=42000, profit=-18000),
+            dict(growth=30000, subtotal=90000, total=63000, profit=3000),
+        ])
 
         self.fill([2000000, 2000000, 1000000, 1000000, 1000000])
         neg = self.preview()

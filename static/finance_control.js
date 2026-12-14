@@ -68,6 +68,7 @@ export async function renderFinanceControl({root,api,esc,money,role,toast,refres
       if(version!==serial||signal?.aborted||date.value!==through)return;
       output.innerHTML=preflightView(data,esc,money);
       checked=data.preflight;
+      if(close&&!checked.preflight_hash)throw Error('关账检查版本已更新，请刷新页面后重试。');
       if(close)close.disabled=!!(data.pending.length||checked.pending_review.length);
     }catch(err){if(version===serial&&!signal?.aborted)output.textContent=err.message;}
   }
@@ -88,30 +89,42 @@ export async function renderFinanceControl({root,api,esc,money,role,toast,refres
   for(const form of panel.querySelectorAll('form'))form.onsubmit=async event=>{
     event.preventDefault();
     const target=event.submitter;
-    if(!target||target.disabled)return;
+    if(!target||target.disabled||form.dataset.submitting)return;
     const body={...Object.fromEntries(new FormData(form)),action:target.value};
     const node=form.closest('details');
     if(node)body.id=Number(node.dataset.id);
     let warning='';
     if(form===closeForm){
-      if(!admin||target!==close||checked?.through!==body.through)return;
+      if(!admin||target!==close||checked?.through!==body.through||!checked.preflight_hash)return;
+      body.preflight_hash=checked.preflight_hash;
       if(checked.missing_days)warning='仍有 '+checked.missing_accounts.length+' 个账户缺报，共 '+checked.missing_days+' 个账户日。关账后无法补录这些日耗。\n';
       else if(!checked.account_count)warning='未找到启用的广告账户，请确认已核对账户范围。\n';
       warning+='关账后无法回退。';
     }
     if(!window.confirm(warning+'确认'+target.textContent+(body.id?' #'+body.id:'')+(body.through?'至 '+body.through:'')+'？'))return;
-    target.disabled=true;
+    if(target.disabled||form.dataset.submitting)return;
+    form.dataset.submitting='1';
+    const buttons=[...form.querySelectorAll('button,input[type=submit]')];
+    for(const btn of buttons)btn.disabled=true;
     if(form===closeForm)date.disabled=recheck.disabled=true;
+    let committed=false;
     try{
       await api(endpoint,{method:'POST',body});
+      committed=true;
       toast('操作已完成');
-      await refresh();
     }catch(err){toast(err.message,'error');}
-    finally{
+    if(committed){
       if(form===closeForm){
-        date.disabled=recheck.disabled=false;
-        if(!signal?.aborted)await inspect();
-      }else target.disabled=false;
+        checked=null;
+        if(close)close.disabled=true;
+      }
+      try{await refresh();}catch(err){if(!signal?.aborted)toast('操作已完成，页面刷新失败。请重新加载页面核对结果。','error');}
+      return;
     }
+    delete form.dataset.submitting;
+    if(form===closeForm){
+      date.disabled=recheck.disabled=false;
+      if(!signal?.aborted)await inspect();
+    }else for(const btn of buttons)btn.disabled=false;
   };
 }

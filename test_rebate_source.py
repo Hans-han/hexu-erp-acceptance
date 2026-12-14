@@ -150,6 +150,22 @@ class RebateSourceTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM ad_rebate_proofs").fetchone()[0],1)
         self.assertEqual(self.db.execute("SELECT sum(spend) FROM ad_spend").fetchone()[0],8000)
 
+    def test_zero_reference_official_batch_is_preview_only(self):
+        batch = self.run_job()
+        params = dict(QUOTE, rebate_batch=batch, _actor="财")
+        old_token = source.profit(self.db, params)["version"]
+        with self.db:
+            ads.spend_row(self.db, dict(date="2026-01-01", account_id="111", spend=0, eligible=0))
+        preview = source.profit(self.db, params)
+        self.assertTrue(preview["policy_pending"])
+        self.assertIsNone(preview["version"])
+        self.assertEqual([s["profit"] for s in preview["scenarios"]], [36, 50])
+        for data in (params, dict(params, version=old_token)):
+            with self.assertRaisesRegex(ValueError, "政策待确认"):
+                source.profit(self.db, data, save=True)
+        for table in ("ad_profit_snapshots", "ad_rebate_proofs", "ad_profit_materials"):
+            self.assertEqual(self.db.execute("SELECT count(*) FROM "+table).fetchone()[0], 0)
+
     def test_mismatched_ledger_pending_missing_scope_and_tamper(self):
         batch=self.run_job()
         params=dict(QUOTE,rebate_batch=batch,_actor="财")

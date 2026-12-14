@@ -283,6 +283,9 @@ def spec():
     paths["/api/finance-control"]["get"]["parameters"].append(
         {"name":"through","in":"query","required":False,"schema":{"type":"string","format":"date"},
          "description":"已结束的自然月末。返回 preflight，区分账本缺报、当期待复核和已关账的历史差异。请勿与 id 同用。"})
+    paths["/api/finance-control"]["post"]["description"] = (
+        "关账时请传回预检返回的 preflight.preflight_hash，写入前会再次核对账户及日耗版本。"
+        "未传此字段的旧客户端仍兼容，但无法检测预检后的变更。")
     paths["/api/ads/profits"]["get"]["parameters"]=[
         {"name":"client","in":"query","required":True,"schema":{"type":"string"}},
         {"name":"snapshot","in":"query","required":False,"schema":{"type":"integer","minimum":1},
@@ -304,7 +307,10 @@ def spec():
         paths["/api/"+name]["post"]["requestBody"]={"required":True,"content":{"application/json":{
             "schema":{"type":"object","required":fields,"properties":props}}}}
     for name in ("ads/profit-preview","ads/profits"):
-        paths["/api/"+name]["post"]["description"]="按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
+        paths["/api/"+name]["post"]["description"]=(
+            "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
+            "参照期消耗确认为 0 时 policy_pending 为真，scenarios 提供两种七折试算，"
+            "正式利润及版本为空，政策确认前不可保存。")
     edit = paths["/api/products/edit"]["post"]
     edit["summary"] = "按版本修改商品资料，保留 SKU 和修改记录"
     edit["requestBody"]["content"]["application/json"]["schema"] = {

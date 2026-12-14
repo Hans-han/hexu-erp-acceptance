@@ -185,12 +185,7 @@ def _close_day(raw):
     return end.isoformat()
 
 
-def close_preflight(db, through, previous):
-    """Read the ledger and unposted observations without creating records or filling gaps."""
-    import reconciliation
-    day = _close_day(through)
-    if day <= previous:
-        raise ValueError('不能重复关账或回退关账日期')
+def _preflight_coverage(db, day, previous):
     start = (dt.date.fromisoformat(previous) + dt.timedelta(days=1)).isoformat() if previous else None
     # Each (account_id, date) is unique, including reported zeroes. The first
     # uncovered day is the start or the day after a row with no successor.
@@ -204,15 +199,21 @@ def close_preflight(db, through, previous):
                CAST(julianday(:end)-julianday(a.first_day) AS INTEGER)+1-COUNT(s.date) AS missing_days,
                CASE WHEN MIN(s.date) IS NULL OR MIN(s.date)>a.first_day THEN a.first_day
                     ELSE MIN(CASE WHEN s.date<:end AND n.date IS NULL THEN date(s.date,'+1 day') END)
-               END AS first_missing
+               END AS first_missing,
+               COALESCE((SELECT SUM(v.version) FROM ad_record_versions v
+                         WHERE v.kind='spend' AND v.record_key=a.account_id
+                           AND v.date BETWEEN a.first_day AND :end),0) AS spend_versions
         FROM active a
         LEFT JOIN ad_spend s ON s.account_id=a.account_id AND s.date BETWEEN a.first_day AND :end
         LEFT JOIN ad_spend n ON n.account_id=s.account_id AND n.date=date(s.date,'+1 day')
         GROUP BY a.account_id ORDER BY a.client,a.account_id
     """, {'start': start or '', 'end': day})
+    digest = hashlib.sha256(json.dumps([previous, day], ensure_ascii=False, separators=(',', ':')).encode())
     missing = []
     account_count = 0
-    for client, key, product, first, count, gap in coverage:
+    for client, key, product, first, count, gap, versions in coverage:
+        digest.update(json.dumps([client, key, product, first, count, gap, versions],
+                                 ensure_ascii=False, separators=(',', ':')).encode())
         account_count += 1
         if not previous and (not start or first < start):
             start = first
@@ -221,8 +222,19 @@ def close_preflight(db, through, previous):
                                 missing_days=count, first_missing=gap))
     return dict(start=start, through=day, account_count=account_count, missing_accounts=missing,
                 missing_days=sum(item['missing_days'] for item in missing),
-                pending_review=reconciliation.pending_review(db, day, previous),
-                closed_review=reconciliation.pending_review(db, previous) if previous else [])
+                preflight_hash=digest.hexdigest())
+
+
+def close_preflight(db, through, previous):
+    """Read the ledger and unposted observations without creating records or filling gaps."""
+    import reconciliation
+    day = _close_day(through)
+    if day <= previous:
+        raise ValueError('不能重复关账或回退关账日期')
+    result = _preflight_coverage(db, day, previous)
+    result['pending_review'] = reconciliation.pending_review(db, day, previous)
+    result['closed_review'] = reconciliation.pending_review(db, previous) if previous else []
+    return result
 
 
 def api(db, method, data, who, modules):
@@ -262,16 +274,20 @@ def api(db, method, data, who, modules):
             audit(db,who,'启用双人审批 '+reason)
         else:
             day = _close_day(data.get('through'))
+            previous = db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()[0]
+            if day <= previous:
+                raise ValueError('不能重复关账或回退关账日期')
             if db.execute("SELECT 1 FROM fin_requests WHERE state='pending'").fetchone():
                 raise ValueError('请先处理待审批单据')
             # Previously closed periods are immutable, including late observations.
             import reconciliation
-            previous = db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()[0]
             pending = reconciliation.pending_review(db, day, previous, first_only=True)
             if pending:
                 item = pending[0]
                 raise ValueError(f"千川日耗未复核，无法关账。请核对 {item['day']} 账户尾号 "
                                  f"{item['advertiser_id'][-4:]} 的入账金额及差额")
+            if 'preflight_hash' in data and data['preflight_hash'] != _preflight_coverage(db, day, previous)['preflight_hash']:
+                raise ValueError('预检后账户或日耗已变化，请重新检查')
             if not db.execute("UPDATE fin_control SET closed_through=? WHERE id=1 AND closed_through<?",(day,day)).rowcount:
                 raise ValueError('不能重复关账或回退关账日期')
             audit(db,who,'关账至 '+day+' '+reason)

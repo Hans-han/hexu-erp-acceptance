@@ -181,3 +181,23 @@ class AgencyScale(unittest.TestCase):
             view=agency_overview.overview(db,'2025-11-30')
             self.assertEqual((len(view['pending']),view['included'],view['profit']),(1,39,731250))
             self.assertEqual((view['known'],view['month']['known']),(20000000,600000000))
+
+    def test_legacy_db_upgrade_and_idempotency(self):
+        import sqlite3
+        import ads
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.row_factory = sqlite3.Row
+            db.execute('PRAGMA foreign_keys=ON')
+            ads.init(db)
+            ads.account(db, dict(account_id='101', client='甲', wallet_id='W', start_date='2025-11-01'))
+            db.execute('DROP INDEX ix_ad_client_account_start')
+            indexes = {r['name'] for r in db.execute("PRAGMA index_list('ad_accounts')")}
+            self.assertNotIn('ix_ad_client_account_start', indexes)
+            ads.init(db)
+            ads.init(db)
+            indexes = {r['name'] for r in db.execute("PRAGMA index_list('ad_accounts')")}
+            self.assertIn('ix_ad_client_account_start', indexes)
+            cols = [r['name'] for r in db.execute("PRAGMA index_info('ix_ad_client_account_start')")]
+            self.assertEqual(cols, ['client', 'account_id', 'start_date'])
+            row = db.execute("SELECT client, account_id, start_date FROM ad_accounts WHERE account_id='101'").fetchone()
+            self.assertEqual(tuple(row), ('甲', '101', '2025-11-01'))

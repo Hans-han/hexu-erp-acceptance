@@ -362,6 +362,8 @@ def profit(db, data, *, save=False):
         else:
             result["version"] = token
     elif save:
+        if result.get("policy_pending"):
+            raise ValueError("参照期零消耗，政策待确认，仅可试算")
         raise ValueError("账本明细不完整，请补齐后再试算")
     result["rebate_source"] = dict(id=batch,task_id=job["task_id"],reference=job["reference"],
                                    digest=job["digest"],file_hash=job["file_hash"])

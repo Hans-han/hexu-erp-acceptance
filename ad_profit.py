@@ -216,6 +216,15 @@ def preview(db, data, *, capture=None):
     increment = _round(max(0, delta) * Fraction(15, 1000))
     customer = (inputs["customer_amount"] if "customer_amount" in inputs else
                 _round(Fraction(spend * inputs["customer_bps"], 10000)))
+    if reference["spend"] == 0:
+        scenarios = []
+        for g in (0, _round(Fraction(spend, 100))):
+            sub = material + increment + g
+            discounted = _round(Fraction(sub * 7, 10))
+            scenarios.append(dict(growth=g, subtotal=sub, total=discounted, profit=discounted - customer))
+        result.update(material=material, increment=increment, customer=customer,
+                      policy_pending=True, scenarios=scenarios)
+        return result
     total = material + growth + increment
     result.update(growth_pct=float(ratio * 100) if ratio is not None else None,
                   growth_rate_pct=float(completion), met=met,
@@ -241,15 +250,21 @@ def _assess(db, snapshot, review_index, sources):
         except ValueError:
             sources[key] = None
     live = sources[key]
+    zero_ref = snapshot.get("reference", {}).get("spend") == 0
     if live is None:
         snapshot.update(stale=True, unresolved=0, overlap=False)
         snapshot.setdefault("scope_ids", [])
+        if zero_ref:
+            snapshot["policy_pending"] = True
         return snapshot
+    zero_ref = zero_ref or (not live["reference"]["missing"] and live["reference"]["spend"] == 0)
     pending = live["unresolved"]
     snapshot.setdefault("scope_ids", live["scope_ids"])
     snapshot.update(unresolved=pending, overlap=False,
-                    stale=bool(pending or snapshot.get("source_hash") != live["source_hash"]
+                    stale=bool(pending or zero_ref or snapshot.get("source_hash") != live["source_hash"]
                                or snapshot.get("growth_rule") != "prorated_v3"))
+    if zero_ref:
+        snapshot["policy_pending"] = True
     return snapshot
 
 
@@ -327,6 +342,8 @@ def save(db, data):
         raise ValueError("千川存在未入账或未清差额，请先完成日耗核对再保存")
     if not result["complete"]:
         raise ValueError("消耗数据不完整，请补齐后重新试算")
+    if result.get("policy_pending"):
+        raise ValueError("参照期零消耗，政策待确认，仅可试算")
     if data.get("version") != result["version"]:
         raise ValueError("核算版本已变化，请重新试算后再保存")
     db.execute("""INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result)
