@@ -36,6 +36,7 @@ const mark = '<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><
 symbols.board='<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M8.5 4v16M15.5 4v16"/>';
 symbols.fulfillment=symbols.check;
 symbols.connections=symbols.user;
+symbols.staff=symbols.user;
 symbols.center='<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M10 6h7v5m-3 7H7v-5"/>';
 symbols.reconcile='<path d="M4 3h16v18H4zM8 8h8M8 12h4m-4 4 2 2 5-5"/>';
 symbols.cashdesk=symbols.credit=symbols.cash;
@@ -46,7 +47,7 @@ const sections = [
   ['工作台',[['dashboard','经营总览'],['agency','代理经营'],['board','作业看板'],['mobile','飞书工作台']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
   ['广告业务',[['ads','消耗与余额'],['reconcile','千川日耗核对'],['ad-check','平台文件核对'],['rebates','返点核算'],['advances','垫款回款'],['credit','客户授信'],['statements','客户月结单'],['cashdesk','客户预存']]],
-  ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位']]],
+  ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位'],['staff','账号管理']]],
 ];
 const pageNames = Object.fromEntries(sections.flatMap(s=>s[1]));
 let session = {};
@@ -79,10 +80,13 @@ function homePage(){
   return ({operations:'orders',editor:'orders',finance:'settlements'})[session.role]||'dashboard';
 }
 const financePage=key=>['agency','credit','statements','ad-check'].includes(key);
+const adminPage=key=>key==='staff';
 function showAgency(){return session.demo||['finance','admin'].includes(session.role);}
+function showAdmin(){return session.role==='admin';}
 function route(){
   const slug = location.hash.slice(1).replace(/^\//,'').split('?')[0];
   if(financePage(slug)&&!showAgency())return homePage();
+  if(adminPage(slug)&&!showAdmin())return homePage();
   return Object.hasOwn(pageNames,slug) ? slug : homePage();
 }
 function toast(message,tone=''){
@@ -178,7 +182,7 @@ function shell(){
   }
   disposeAssistant=mountAssistant({api,host:document.body});
   const displayUser=session.username||'操作员';
-  const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.filter(([key])=>!financePage(key)||showAgency()).map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
+  const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.filter(([key])=>(!financePage(key)||showAgency())&&(!adminPage(key)||showAdmin())).map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
   app.setAttribute('aria-busy','false');
   restoreDensity();
   app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" data-commands aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k" aria-label="快速跳转">'+icon('search',15)+'<span>快速跳转</span><kbd>⌘ K</kbd></button><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
@@ -402,6 +406,9 @@ async function display(){
     }else if(page==='center'){
       const {renderCenter}=await import('./center.js');
       if(version===revision)await renderCenter(ui);
+    }else if(page==='staff'){
+      const {renderStaff}=await import('./staff.js');
+      if(version===revision)await renderStaff(ui);
     }else if(page==='board'){
       const pin=document.createElement('button');
       pin.className='btn';

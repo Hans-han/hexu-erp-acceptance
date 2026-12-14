@@ -172,9 +172,9 @@ def preview(db, data, *, capture=None):
             raise ValueError(f"缺少{'、'.join(missing)}，请补录后再核算利润。确认占比为零时请填 0。")
         quality = _bps(data["quality_bps"], "优质素材消耗占比")
         first = _bps(data["first_bps"], "首发素材消耗占比")
-    target = _bps(data.get("target_bps", 1500), "增速封顶值", 1500)
+    target = _bps(data.get("target_bps", 1500), "增速达标门槛", 1500)
     if target == 0:
-        raise ValueError("增速封顶值须大于 0")
+        raise ValueError("增速达标门槛须大于 0")
     inputs = dict(client=client, account_id=account, start=start.isoformat(), end=end.isoformat(),
                   ref_start=ref_start.isoformat(), ref_end=ref_end.isoformat(),
                   quality_bps=quality, first_bps=first, target_bps=target, **_scope(data))
@@ -189,7 +189,7 @@ def preview(db, data, *, capture=None):
     period, reference = source["period"], source["reference"]
     complete = not (period["missing"] or reference["missing"])
     result = dict(inputs=inputs, **source, complete=complete,
-                  growth_rule="proportional_v1", growth_pct=None, growth_rate_pct=None, met=False, material_pct=None if tagged else (quality+first)/4000,
+                  growth_rule="threshold_v2", growth_pct=None, growth_rate_pct=None, met=False, material_pct=None if tagged else (quality+first)/4000,
                   material=None, growth=None, increment=None, customer=None,
                   total=None, profit=None, version=None)
     if not complete:
@@ -199,8 +199,7 @@ def preview(db, data, *, capture=None):
     equivalent = Fraction(reference["spend"] * period["days"], reference["days"])
     delta = spend - equivalent
     ratio = delta / equivalent if equivalent else None
-    # The completion fraction only affects this award, never the incremental spend.
-    completion = min(Fraction(1), max(Fraction(0), ratio or 0) * 10000 / target)
+    met = ratio is not None and ratio >= Fraction(target, 10000)
     if tagged:
         summary,evidence = _evidence(db,inputs,data["material_rows"],spend,set(source["scope_ids"]))
         result["material_summary"] = summary
@@ -211,13 +210,13 @@ def preview(db, data, *, capture=None):
             capture.append(evidence)
     else:
         material = _round(Fraction(spend * (quality + first), 400000))
-    growth = _round(Fraction(spend, 100) * completion)
+    growth = _round(Fraction(spend, 100)) if met else 0
     increment = _round(max(0, delta) * Fraction(15, 1000))
     customer = (inputs["customer_amount"] if "customer_amount" in inputs else
                 _round(Fraction(spend * inputs["customer_bps"], 10000)))
     total = material + growth + increment
     result.update(growth_pct=float(ratio * 100) if ratio is not None else None,
-                  growth_rate_pct=float(completion), met=completion == 1,
+                  growth_rate_pct=1.0 if met else 0.0, met=met,
                   material=material, growth=growth, increment=increment, customer=customer,
                   total=total, profit=total-customer)
     canonical = json.dumps(result, sort_keys=True, separators=(",", ":"))
@@ -247,7 +246,8 @@ def _assess(db, snapshot, review_index, sources):
     pending = live["unresolved"]
     snapshot.setdefault("scope_ids", live["scope_ids"])
     snapshot.update(unresolved=pending, overlap=False,
-                    stale=bool(pending or snapshot.get("source_hash") != live["source_hash"]))
+                    stale=bool(pending or snapshot.get("source_hash") != live["source_hash"]
+                               or snapshot.get("growth_rule") != "threshold_v2"))
     return snapshot
 
 

@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS erp_settings(key TEXT PRIMARY KEY, value TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS erp_users(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('admin','editor','viewer')));
+CREATE TABLE IF NOT EXISTS erp_user_profiles(
+  user_id INTEGER PRIMARY KEY REFERENCES erp_users(id),
+  display_name TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS erp_disabled_users(user_id INTEGER PRIMARY KEY REFERENCES erp_users(id));
 CREATE TABLE IF NOT EXISTS erp_job_roles(
   user_id INTEGER PRIMARY KEY REFERENCES erp_users(id), job TEXT NOT NULL CHECK(job IN ('operations','finance')));
@@ -131,6 +134,17 @@ def check_user(name, password):
         raise ValueError("密码须为 12–256 个字符")
     if not demo_mode() and password.casefold().startswith("demoerp-"):
         raise ValueError("请为正式环境设置独立密码")
+
+
+def check_display_name(value):
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value.strip()) > 64:
+        raise ValueError("姓名/显示名须为 0–64 个字符")
+    cleaned = value.strip()
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("姓名/显示名不能包含控制字符")
+    return cleaned
 
 
 def initialize():
@@ -636,15 +650,29 @@ def route(environ):
                 username=username.strip()
                 operation=data.get("operation")
                 if operation=="create":
+                    display_name=check_display_name(data.get("display_name"))
+                    kind=data.get("kind")
+                    requested_role=data.get("role")
+                    if kind not in (None,"internal","staff","customer","ad_scoped") or (kind=="ad_scoped" and demo_mode()):
+                        raise ValueError("请选择账号类型")
+                    if kind=="customer":
+                        if requested_role not in (None,"","viewer"):
+                            raise ValueError("外部客户账号不可授予内部岗位")
+                    elif requested_role not in (None,"","viewer","operations","finance","editor"):
+                        raise ValueError("新增账号岗位无效，且不可通过网页授予管理员")
                     db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'viewer')",
                         (username,new_hash))
-                    if data.get("kind")=="customer":
+                    uid=db.execute("SELECT id FROM erp_users WHERE name=?",(username,)).fetchone()[0]
+                    if display_name:
+                        db.execute("INSERT INTO erp_user_profiles(user_id,display_name) VALUES(?,?)",(uid,display_name))
+                    if kind=="customer":
                         portal.bind(db,username,data.get("client"),who["id"])
-                    elif data.get("kind")=="ad_scoped" and not demo_mode():
-                        staff_scope.save(db,dict(username=username,restricted=True,expected_version=0,
-                                                grants=[],reason="新建限定广告账号，等待分配客户"),who)
-                    elif data.get("kind") not in (None,"internal","staff"):
-                        raise ValueError("请选择账号类型")
+                    else:
+                        if requested_role and requested_role!="viewer":
+                            integration_api.assign_role(db,{"username":username,"role":requested_role},who["id"])
+                        if kind=="ad_scoped" and not demo_mode():
+                            staff_scope.save(db,dict(username=username,restricted=True,expected_version=0,
+                                                    grants=[],reason="新建限定广告账号，等待分配客户"),who)
                 elif operation=="reset":
                     target=db.execute("SELECT id FROM erp_users WHERE name=? AND role!='admin'",(username,)).fetchone()
                     if not target:
@@ -661,6 +689,8 @@ def route(environ):
                 enabled=data.get("enabled")
                 if not target or type(enabled)!=bool:
                     raise ValueError("请选择非管理员账号和启停状态")
+                if target[0]==who["id"]:
+                    raise ValueError("不能停用当前登录账号")
                 if enabled:
                     db.execute("DELETE FROM erp_disabled_users WHERE user_id=?",tuple(target))
                 else:
@@ -684,12 +714,14 @@ def route(environ):
                     raise ResponseError(403,"仅管理员可分配岗位")
                 if method=="POST":
                     integration_api.assign_role(db,data,who["id"])
-                value={"rows":[dict(r) for r in db.execute("""SELECT name,
+                value={"rows":[dict(r) for r in db.execute("""SELECT u.id AS user_id, u.name,
+                    COALESCE(p.display_name,'') AS display_name,
                     CASE WHEN pc.id IS NOT NULL THEN 'customer' ELSE COALESCE(j.job,u.role) END AS role,
                     EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AS ad_scoped,
                     pc.client,u.id NOT IN (SELECT user_id FROM erp_disabled_users) AS enabled FROM erp_users u
+                    LEFT JOIN erp_user_profiles p ON p.user_id=u.id
                     LEFT JOIN portal_users pu ON pu.user_id=u.id LEFT JOIN portal_clients pc ON pc.id=pu.client_id
-                    LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY name""")]}
+                    LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY u.name""")]}
                 value["clients"]=portal.clients(db)
             elif path=="/api/integrations" and method=="GET":
                 value=integration_api.status(db)

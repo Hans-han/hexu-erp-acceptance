@@ -280,9 +280,30 @@ class OAuthService:
             if k in params:
                 raise OAuthError('存在重复参数')
             params[k] = v
+        extra_group = {'material_auth_status', 'uid', 'scope'}
         allowed = {'state', 'auth_code', 'app_id'}
-        if not {'state', 'auth_code'} <= set(params.keys()) or not set(params.keys()) <= allowed:
+        if _PROFILE.name == 'qianchuan':
+            allowed = allowed | extra_group
+        keys = set(params.keys())
+        if not {'state', 'auth_code'} <= keys or not keys <= allowed:
             raise OAuthError('缺少必要参数或包含未确认参数')
+        if _PROFILE.name == 'qianchuan':
+            present_extra = keys & extra_group
+            if present_extra and present_extra != extra_group:
+                raise OAuthError('回调扩展参数不完整')
+            if present_extra == extra_group:
+                if params['material_auth_status'] != '0':
+                    raise OAuthError('material_auth_status 无效')
+                if not _APP_ID_RE.fullmatch(params['uid']):
+                    raise OAuthError('uid 格式无效')
+                try:
+                    scope_val = json.loads(params['scope'])
+                except (ValueError, RecursionError):
+                    raise OAuthError('scope 格式无效') from None
+                if (not isinstance(scope_val, list) or len(scope_val) != 2
+                        or not all(type(x) is int for x in scope_val)
+                        or set(scope_val) != {20111100, 200000005}):
+                    raise OAuthError('scope 值无效')
         state = params['state']
         auth_code = params['auth_code']
         if not _STATE_RE.fullmatch(state) or not _AUTH_CODE_RE.fullmatch(auth_code):

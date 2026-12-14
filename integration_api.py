@@ -76,19 +76,33 @@ def ingest(db,data,prepared=None):
 
 
 def assign_role(db,data,admin_id):
-    role=data.get("role")
-    if role not in ("viewer","editor","finance","operations"):
-        raise ValueError("岗位无效")
     target=db.execute("SELECT id,role FROM erp_users WHERE name=?",(data.get("username"),)).fetchone()
-    if not target or target["role"]=="admin":
+    if not target or target["role"]=="admin" or target["id"]==admin_id:
         raise ValueError("请选择已有的非管理员账号")
-    db.execute("DELETE FROM erp_job_roles WHERE user_id=?",(target["id"],))
-    db.execute("UPDATE erp_users SET role=? WHERE id=?",("viewer" if role=="viewer" else "editor",target["id"]))
-    if role in ("finance","operations"):
-        db.execute("INSERT INTO erp_job_roles VALUES(?,?)",(target["id"],role))
-    db.execute("DELETE FROM erp_sessions WHERE user_id=?",(target["id"],))
-    db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
-               (admin_id,"岗位 "+data["username"]+" "+role))
+    has_role="role" in data and data.get("role") is not None
+    has_name="display_name" in data
+    if not has_role and not has_name:
+        raise ValueError("请指定要修改的岗位或显示名")
+    if has_role:
+        if db.execute("SELECT 1 FROM portal_users WHERE user_id=?",(target["id"],)).fetchone():
+            raise ValueError("外部客户账号不可授予内部岗位")
+        role=data.get("role")
+        if role not in ("viewer","editor","finance","operations"):
+            raise ValueError("岗位无效")
+        db.execute("DELETE FROM erp_job_roles WHERE user_id=?",(target["id"],))
+        db.execute("UPDATE erp_users SET role=? WHERE id=?",("viewer" if role=="viewer" else "editor",target["id"]))
+        if role in ("finance","operations"):
+            db.execute("INSERT INTO erp_job_roles VALUES(?,?)",(target["id"],role))
+        db.execute("DELETE FROM erp_sessions WHERE user_id=?",(target["id"],))
+        db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+                   (admin_id,"岗位 "+data["username"]+" "+role))
+    if has_name:
+        from server import check_display_name
+        display_name=check_display_name(data.get("display_name"))
+        db.execute("""INSERT INTO erp_user_profiles(user_id,display_name) VALUES(?,?)
+            ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name""",(target["id"],display_name))
+        db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",
+                   (admin_id,"显示名 "+data["username"]+" "+(display_name or "清空")))
 
 
 def status(db):

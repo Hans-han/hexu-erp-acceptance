@@ -1,0 +1,10 @@
+[Unit]
+Description=Hexu Qianchuan Daily Cost Collection Timer (08:30 Asia/Shanghai)
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 Asia/Shanghai
+Persistent=true
+Unit=hexu-qc-daily.service
+
+[Install]
+WantedBy=timers.target

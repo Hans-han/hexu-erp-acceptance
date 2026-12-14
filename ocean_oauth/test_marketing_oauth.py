@@ -311,3 +311,93 @@ class MarketingOAuthTests(unittest.TestCase):
         lock_file.symlink_to('/tmp/nonexistent-target')
         with self.assertRaises(mo.OAuthError):
             self.service.begin()
+
+    def test_qianchuan_callback_optional_group_and_marketing_unchanged(self):
+        from urllib.parse import quote
+        from oauth_profile import get_profile
+
+        qc_profile = get_profile('qianchuan')
+        valid_scope = quote('[200000005,20111100]', safe='')
+        state_mkt = self.service.begin()
+        # Marketing mode must still reject the qianchuan extra group
+        st_mkt, _, _ = dispatch_http(
+            self.service,
+            'GET',
+            f'/auth/oceanengine/callback?state={state_mkt}&auth_code=c1&material_auth_status=0&uid=12345&scope={valid_scope}',
+        )
+        self.assertEqual(st_mkt, 400)
+        self.https.assert_not_called()
+
+        # Switch to qianchuan profile
+        with patch.object(mo, '_PROFILE', qc_profile), patch.object(mo, 'CALLBACK_PATH', qc_profile.callback_path):
+            conn = self.https.return_value
+            conn.getresponse.side_effect = None
+            conn.getresponse.return_value = self._ok_token_response('qc-acc', 'qc-ref')
+
+            # Valid full group (with app_id and reversed scope order)
+            state1 = self.service.begin()
+            st1, headers1, _ = dispatch_http(
+                self.service,
+                'GET',
+                f'/auth/qianchuan/callback?state={state1}&auth_code=qc-c1&app_id={self.app_id}&material_auth_status=0&uid=98765432101234567890&scope={valid_scope}',
+            )
+            self.assertEqual(st1, 303)
+            self.assertEqual(headers1['location'], '/auth/qianchuan/callback')
+            args, kwargs = conn.request.call_args
+            self.assertEqual(args, ('POST', '/open_api/oauth2/access_token/'))
+            sent = json.loads(kwargs['body'])
+            self.assertEqual(sent, {
+                'app_id': self.app_id,
+                'secret': self.secret,
+                'auth_code': 'qc-c1',
+                'grant_type': 'auth_code',
+            })
+            tokens = json.loads((self.state_dir / 'tokens.json').read_text(encoding='utf-8'))
+            self.assertNotIn('uid', tokens)
+            self.assertNotIn('scope', tokens)
+            self.assertNotIn('material_auth_status', tokens)
+
+            # Replay with same state must still fail
+            conn.request.reset_mock()
+            st_replay, _, _ = dispatch_http(
+                self.service,
+                'GET',
+                f'/auth/qianchuan/callback?state={state1}&auth_code=qc-c2&material_auth_status=0&uid=123&scope={valid_scope}',
+            )
+            self.assertEqual(st_replay, 400)
+            conn.request.assert_not_called()
+
+            # Valid without optional group
+            state2 = self.service.begin()
+            conn.getresponse.return_value = self._ok_token_response('qc-acc-2', 'qc-ref-2')
+            st2, _, _ = dispatch_http(
+                self.service,
+                'GET',
+                f'/auth/qianchuan/callback?state={state2}&auth_code=qc-c3',
+            )
+            self.assertEqual(st2, 303)
+
+            # Partial group, invalid values, unknown params must all be rejected
+            state3 = self.service.begin()
+            bad_qc_queries = [
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123',
+                f'state={state3}&auth_code=c&uid=123&scope={valid_scope}',
+                f'state={state3}&auth_code=c&material_auth_status=0&scope={valid_scope}',
+                f'state={state3}&auth_code=c&material_auth_status=1&uid=123&scope={valid_scope}',
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=abc&scope={valid_scope}',
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=' + ('1' * 21) + f'&scope={valid_scope}',
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=&scope={valid_scope}',
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope=' + quote('[20111100,20111100]', safe=''),
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope=' + quote('[20111100]', safe=''),
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope=' + quote('[20111100,200000005,1]', safe=''),
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope=' + quote('["20111100","200000005"]', safe=''),
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope=' + quote('[true,200000005]', safe=''),
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope=notjson',
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope={valid_scope}&extra=1',
+                f'state={state3}&auth_code=c&material_auth_status=0&uid=123&scope={valid_scope}&app_id=999999',
+            ]
+            conn.request.reset_mock()
+            for q in bad_qc_queries:
+                st_bad, _, _ = dispatch_http(self.service, 'GET', '/auth/qianchuan/callback?' + q)
+                self.assertEqual(st_bad, 400, f'expected 400 for {q}')
+            conn.request.assert_not_called()

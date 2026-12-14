@@ -43,7 +43,8 @@ class ProfitScopeTests(unittest.TestCase):
         self.assertEqual(self.estimate(account_ids=["2","1"])["profit"],-100000)
         self.assertEqual(self.estimate(account_ids=["1","2"])["version"],
                          self.estimate(account_ids=["2","1"])["version"])
-        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"])["profit"],33333)
+        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"])["profit"],-40000)
+        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"],target_bps=1000)["profit"],70000)
         for changes in (dict(account_ids=[]),dict(account_ids="1"),dict(account_ids=["1","1"]),
                         dict(account_ids=["1","4"]),dict(account_ids=["1"],account_id="1"),
                         dict(account_ids=["3"],product="巨量千川"),dict(product="不存在")):
