@@ -1,3 +1,4 @@
+import {validPeriodLengths} from './viewScope.js'
 // Fictional preview activity. Currency is always represented in fen.
 export const FIRST_DAY = '2026-11-01'
 export const LAST_DAY = '2026-12-14'
@@ -106,6 +107,7 @@ function fee(total, input) {
 export function calc(accountIds, start, end, refStart, refEnd, deductionPct = null) {
   const raw = Array.isArray(accountIds) ? accountIds : [accountIds]
   const ids = [...new Set(raw.map(String))]
+  if (refEnd>=start) return calculatePeriods(null,null,0,0,deductionPct)
   const {days, total} = readPeriod(ids, start, end)
   const {days: refDays, total: refTotal} = readPeriod(ids, refStart, refEnd)
   return calculatePeriods(total,refTotal,days,refDays,deductionPct)
@@ -123,6 +125,11 @@ export function manualTrial(amount,prior,days,refDays,pct) {
 }
 
 function calculatePeriods(total,refTotal,days,refDays,deductionPct) {
+  if(!validPeriodLengths(days,refDays)){
+    return {days:0,refDays:0,invalidPeriod:true,missing:true,zeroBase:false,invalidPct:false,
+      total:null,refTotal:null,avg:null,refAvg:null,deduction:null,growth:null,
+      growthBonus:null,incrementBonus:null,bonus:null,profit:null}
+  }
   const avg=total==null?null:Math.round(total/days)
   const refAvg=refTotal==null?null:Math.round(refTotal/refDays)
   const missing = total == null || refTotal == null

@@ -2,11 +2,12 @@ import React, {useEffect, useState} from 'react'
 import {IconBuildingWarehouse, IconCalendarMonth, IconCalendarWeek,
   IconCheck, IconChevronLeft, IconChevronRight, IconPlus, IconSearch, IconX} from '@tabler/icons-react'
 import {Tabs,Drawer,Button,Tag,money} from './ui.jsx'
-import {FIRST_DAY} from './model.js'
+import {FIRST_DAY,LAST_DAY} from './model.js'
+import {createPlanner} from './stockPlan.js'
 import './trade.css'
 
 const today = '2026-12-15'
-const latestSales = '2026-12-14'
+const latestSales = LAST_DAY
 const companies = ['山野研究所','有间好物','禾木生活']
 const stocks = ['杭州一仓','宁波二仓']
 const catalogue = [
@@ -53,8 +54,11 @@ const find=(q,...fields)=>fields.join(' ').toLowerCase().includes(q.trim().toLow
 const productOf=sku=>PRODUCTS.find(p=>p.sku===sku)
 
 // Saved drafts and the last selected planning date live only while this page is open.
-let saved=[]
+const planner=createPlanner(PRODUCTS)
 let plannedDay=today
+let lastNew
+export function stockSnapshot(){return planner.snapshot()}
+export function resetPlans(){planner.reset();plannedDay=today;lastNew=undefined}
 
 function Plan({value,select,drafts,onEdit}){
   const [whole,toggle]=useState(false)
@@ -64,6 +68,7 @@ function Plan({value,select,drafts,onEdit}){
     .filter((d,i)=>i<28||shift(d,-(i%7)).slice(0,7)<=month)
   const jump=delta=>select(shift(value,whole?0:delta*7,whole?delta:0))
   const onDay=drafts.filter(row=>row.date===value)
+  const stock=stockSnapshot()
   return <section className="panel hx-plan">
     <div className="hx-bar">
       <div className="hx-actions">
@@ -81,7 +86,7 @@ function Plan({value,select,drafts,onEdit}){
       {cells.map(d=>{
         const n=drafts.filter(r=>r.date===d).length
         return <button key={d} onClick={()=>select(d)} aria-pressed={value===d}
-          aria-label={short(d)+(n?'，'+n+' 个草稿':'')}
+          aria-label={short(d)+(n?'，'+n+' 个团次':'')}
           className={(month===d.slice(0,7)?'':'outside')+(d===today?' is-today':'')}>
           <span>{Number(d.slice(-2))}</span>{n>0&&<small>{n} 团</small>}
         </button>
@@ -90,13 +95,18 @@ function Plan({value,select,drafts,onEdit}){
     <div className="hx-plan-line">
       <span>{short(value)}</span>
       {onDay.length===0 ? <span className="hx-muted">暂无团次，选好商品即可创建草稿</span> :
-        onDay.map(row=><button key={row.id} className="hx-plain" onClick={()=>onEdit(row)}>{row.title}<small>草稿</small></button>)}
+        onDay.map(row=>{
+          const conflict=!row.locked && planner.review(row,stock).some(c=>c.overBy)
+          return <button key={row.id} className={'hx-plain'+(conflict?' hx-risk':'')} onClick={()=>onEdit(row)}>
+            {row.title}<small>{row.locked?'已模拟锁定':conflict?'草稿 · 库存不足':'草稿'}</small>
+          </button>
+        })}
     </div>
+    {onDay.length>0&&<div className="sub hx-disclaimer">草稿不占库存。模拟锁定仅影响本次预览，刷新清空，不写入正式系统。</div>}
   </section>
 }
 
 const views=[['groups','开团管理'],['orders','订单明细'],['stock','商品与库存']]
-const emptyDraft=date=>({date,title:'',company:'',lines:[]})
 const badge=n=>n===0 ? <Tag tone="red">缺货</Tag> : n<60 ? <Tag tone="amber">库存偏低</Tag> : null
 
 function Filter({q,setQ,hint}){
@@ -107,17 +117,25 @@ function Filter({q,setQ,hint}){
   </div>
 }
 
-function ProductsList({initial,calendar,onStock,day}){
+function ProductsList({initial,calendar,onStock,day,scopeClient}){
   const [q,setQ]=useState(initial)
   const [wh,setWh]=useState('')
-  const rows=PRODUCTS.filter(p=>find(q,p.sku,p.name,p.spec))
-  const orderQty=sku=>ORDERS.reduce((n,o)=>o.sku===sku && o.date<=day && o.status!=='已取消'?n+o.qty:n,0)
+  const rows=stockSnapshot().filter(p=>find(q,p.sku,p.name,p.spec))
+  const salesKnown=day>='2026-12-08' && (!scopeClient||companies.includes(scopeClient))
+  const salesInfo=!salesKnown?'当前客户或日期暂无销售样例':(day==='2026-12-08'?'12 月 8 日':'12 月 8 日至 '+short(day))+' 的有效订单'
+  const quantities=new Map()
+  if(calendar)for(const o of ORDERS){
+    if(o.date<=day && o.status!=='已取消' && (!scopeClient||o.company===scopeClient)){
+      quantities.set(o.sku,(quantities.get(o.sku)||0)+o.qty)
+    }
+  }
+  const orderQty=sku=>quantities.get(sku)||0
   if(calendar)rows.sort((a,b)=>orderQty(b.sku)-orderQty(a.sku))
   return <section className="panel">
     <div className="hx-catalogue hx-bar">
       <div>
         <h2>{calendar?'选品参考':'分仓库存'}</h2>
-        <div className="sub">{calendar?(day<'2026-12-08'?'当前日期暂无销售样例':day==='2026-12-08'?'12 月 8 日的有效订单':'12 月 8 日至 '+short(day)+' 的有效订单'):'库存只读 · 低于 60 件提示'}</div>
+        <div className="sub">{calendar?((scopeClient||'全部客户')+' · '+salesInfo):'预览可用量已扣除模拟锁定 · 低于 60 件提示'}</div>
       </div>
       <div className="hx-actions hx-controls">
         <Filter q={q} setQ={setQ} hint="搜索商品名、货号或规格"/>
@@ -138,7 +156,7 @@ function ProductsList({initial,calendar,onStock,day}){
           return <tr key={p.sku}>
             <td><b>{p.name}</b><div className="sub">{p.sku}<span className="hx-mobile"> · {p.spec}</span></div></td>
             <td className="hx-desktop">{p.spec}</td>
-            {calendar ? <td className="num">{day<'2026-12-08'?'—':decimal(orderQty(p.sku))}</td> :
+            {calendar ? <td className="num">{salesKnown?decimal(orderQty(p.sku)):'—'}</td> :
               !wh&&p.warehouses.map(w=><td className="num hx-desktop" key={w.name}>{decimal(w.available)}</td>)}
             <td className="num"><div className="hx-avail">{badge(n)}<b>{decimal(n)}</b></div></td>
             <td className="num"><Button kind="link" onClick={()=>onStock(p)}>核库存</Button></td>
@@ -148,20 +166,29 @@ function ProductsList({initial,calendar,onStock,day}){
   </section>
 }
 
-function OrdersList({initial,until,onDetails}){
+function OrdersList({initial,scopeClient,clearClient,day,setDay,onDetails}){
+  const [company,setCompany]=useState(scopeClient)
+  useEffect(()=>setCompany(scopeClient),[scopeClient])
   const [q,setInput]=useState(initial)
   const [status,setStatus]=useState('')
-  const [date,setDate]=useState(until)
-  const [mode,setMode]=useState(until?'until':'exact')
+  const [mode,setMode]=useState('until')
   const [offset,setOffset]=useState(0)
   const change=(fn,v)=>{fn(v);setOffset(0)}
-  const rows=ORDERS.filter(o=>(!date||(mode==='until'?o.date<=date:o.date===date))&&(!status||o.status===status)&&find(q,o.no,o.sku,o.name,o.company))
-  const reset=()=>{setInput('');setStatus('');setDate('');setMode('exact');setOffset(0)}
+  useEffect(()=>setOffset(0),[day,scopeClient])
+  const rows=ORDERS.filter(o=>(!company||o.company===company)&&(mode==='until'?o.date<=day:o.date===day)&&(!status||o.status===status)&&find(q,o.no,o.sku,o.name,o.company))
+  const canceled=rows.filter(o=>o.status==='已取消').length
+  const clearCompany=()=>{if(company){change(setCompany,'');clearClient?.()}}
+  const hasFilters=!!(q||status||mode==='exact')
+  const reset=()=>{
+    if(!hasFilters)return clearCompany()
+    setInput('');setStatus('');setMode('until');setOffset(0)
+  }
   const limit=10
   const statusTag=s=><Tag tone={{已取消:'gray',已完成:'green',待发货:'amber',已发货:'blue'}[s]}>{s}</Tag>
   return <section className="panel">
     <div className="hx-catalogue hx-bar">
       <div className="hx-actions hx-controls">
+        {company&&<button type="button" className="hx-plain hx-company" aria-label={'清除订单客户筛选 '+company} onClick={clearCompany}>{company}<IconX size={14}/></button>}
         <Filter q={q} setQ={v=>change(setInput,v)} hint="订单号、商品、货号或客户"/>
         <select aria-label="订单状态" value={status} onChange={e=>change(setStatus,e.target.value)}>
           <option value="">全部状态</option>{statuses.map(s=><option key={s}>{s}</option>)}
@@ -170,14 +197,16 @@ function OrdersList({initial,until,onDetails}){
           <select aria-label="下单日期范围" value={mode} onChange={e=>change(setMode,e.target.value)}>
             <option value="exact">当天</option><option value="until">截至</option>
           </select>
-          <input aria-label={mode==='until'?'订单截至日期':'下单日期'} type="date" value={date} min={FIRST_DAY} max={latestSales} onChange={e=>change(setDate,e.target.value)}/>
-          {date&&<button className="hx-plain" aria-label="清空日期" onClick={()=>{setMode('exact');change(setDate,'')}}><IconX size={15}/></button>}
+          <input aria-label={mode==='until'?'订单截至日期':'下单日期'} type="date" value={day} min={FIRST_DAY} max={latestSales} onChange={e=>{
+            if(e.target.value && e.target.validity.valid)change(setDay,e.target.value)
+          }}/>
         </div>
-        {(q||date||status)&&<Button kind="link" onClick={reset}>重置</Button>}
+        {(company||hasFilters)&&<Button kind="link" onClick={reset}>清空筛选</Button>}
+        {day!==latestSales&&<Button kind="link" onClick={()=>change(setDay,latestSales)}>最新日期</Button>}
       </div>
-      <span className="muted">共 {rows.length} 单</span>
+      <span className="muted" role="status">{`共 ${rows.length} 单 · 有效 ${rows.length-canceled} 单 · 已取消 ${canceled} 单`}</span>
     </div>
-    {!rows.length ? <div className="empty">没有符合条件的订单 <Button kind="link" onClick={reset}>清空筛选</Button></div> :
+    {!rows.length ? <div className="empty">{day<'2026-12-08'?'当前日期暂无订单样例，请选择 12 月 8 日至 14 日。':company&&!companies.includes(company)?'当前客户暂无分销订单样例，清空筛选可查看其他客户。':'没有符合条件的订单，请调整筛选条件。'}</div> :
       <div className="table-wrap"><table>
         <thead><tr><th>订单 / 日期</th><th>商品</th><th className="hx-desktop">客户</th>
           <th className="num hx-desktop">件数</th><th className="num">订单金额</th><th className="hx-desktop">状态</th></tr></thead>
@@ -196,12 +225,27 @@ function OrdersList({initial,until,onDetails}){
   </section>
 }
 
-function Warehouse({product:p,draft,onBack,onConfirm}){
+function StockNotice({check,children}){
+  if(!check || check.invalid || (!check.others.length && !check.shortBy))return null
+  const {shortBy,overBy,qty,available,others,holders,total}=check
+  return <div className={overBy?'hx-conflict hx-warning':'hx-note'} role="status">
+    {shortBy ? <b>本团需 {qty} 件，可用 {available} 件，超出 {shortBy} 件。请减量或换仓，整团暂无法确认。</b> :
+      <b>同日同仓合计 {total} 件，可用 {available} 件{overBy?'，超出 '+overBy+' 件。':'。'}</b>}
+    {!!shortBy&&others.length>0&&<div>全部同日草稿共 {total} 件，合计超出 {overBy} 件。</div>}
+    {others.length>0&&<div>同日其他草稿　{others.map(r=>r.title+' '+r.qty+' 件').join('、')}</div>}
+    {!!shortBy&&holders.length>0&&<div>已模拟锁定　{holders.map(r=>short(r.date)+' '+r.title+' '+r.qty+' 件').join('、')}</div>}
+    {!!overBy&&!shortBy&&<div>可先确认本团，其他草稿须按剩余库存调整。</div>}
+    {children}
+  </div>
+}
+
+function Warehouse({product:p,draft,date,onBack,onConfirm}){
   const [wh,setWh]=useState(null)
   const [qty,setQty]=useState('1')
   const count=Number(qty)
   const already=wh ? draft?.lines.find(l=>l.sku===p.sku&&l.wh===wh.name)?.qty||0 : 0
-  const valid=!!wh&&Number.isInteger(count)&&count>=1&&count+already<=wh.available
+  const validQty=Number.isSafeInteger(count)&&count>=1&&Number.isSafeInteger(count+already)
+  const valid=!!wh&&validQty&&count+already<=wh.available
   return <Drawer title="核对库存" subtitle={p.sku} onClose={onBack}
     footer={<><Button onClick={onBack}>{draft?'返回草稿':'取消'}</Button>
       <Button kind="primary" disabled={!valid} onClick={()=>onConfirm({sku:p.sku,wh:wh.name,qty:count})}>带入团次草稿</Button></>}>
@@ -222,38 +266,67 @@ function Warehouse({product:p,draft,onBack,onConfirm}){
         <input type="number" value={qty} min="1" step="1" max={wh?wh.available-already:undefined} onChange={e=>setQty(e.target.value)}/>
       </label>
       {already>0&&<div className="muted">该仓已有 {already} 件在草稿中，添加后将合并。</div>}
-      {wh&&!valid&&<p role="alert" className="hx-warning">请填写正整数，合计不超过 {wh.available} 件。</p>}
+      {wh&&!validQty&&<p role="alert" className="hx-warning">请填写正整数，合计不超过 {wh.available} 件。</p>}
+      {wh&&validQty&&<StockNotice check={planner.review({id:draft?.id,date:draft?.date||date,lines:[{sku:p.sku,wh:wh.name,qty:count+already}]})[0]}/>}
       <p className="hx-note">{p.available?'核对规格和仓库后再带入。草稿仅保留在预览中，不会预占库存。':'两个仓库均无可用库存，请返回选择其他商品。'}</p>
     </div>
   </Drawer>
 }
 
-function Draft({draft,update,onClose,onAdd,onSave}){
+function Draft({draft,update,onClose,onAdd,onSave,error,scopeClient}){
   const set=(key,v)=>update({...draft,[key]:v})
-  return <Drawer title={draft.id?'编辑团次草稿':'新建团次'} subtitle="仅本次预览可见，刷新后清空" onClose={onClose}
-    footer={<><Button onClick={onClose}>取消</Button><Button kind="primary" onClick={onSave}
-      disabled={!draft.title.trim()||!draft.date||draft.date<'1900-01-01'||draft.date>'2099-12-31'}>保存草稿</Button></>}>
+  const checks=planner.review(draft)
+  const invalid=!draft.title.trim()||!draft.date||draft.date<'1900-01-01'||draft.date>'2099-12-31'||checks.some(c=>c.invalid)
+  const missingCustomer=scopeClient&&!companies.includes(scopeClient)&&!draft.company
+  const canConfirm=!invalid&&!missingCustomer&&checks.length>0&&!checks.some(c=>c.shortBy)
+  if(draft.locked)return <Drawer title="已模拟锁定" subtitle={draft.title} onClose={onClose} footer={<Button onClick={onClose}>返回排期</Button>}>
+    <div className="hx-stock">
+      <b>{draft.date} · {draft.company||'暂未选择客户'}</b>
+      {checks.map(c=><div className="hx-item" key={c.sku+c.wh}><div><b>{productOf(c.sku).name}</b><div className="sub">{c.sku} · {c.wh}</div></div>
+        <div>锁定 {c.qty} 件<div className="sub">当前可用 {c.available} 件</div></div>
+      </div>)}
+      <p className="hx-note">模拟锁定仅影响本次预览，刷新清空，不写入正式系统。</p>
+    </div>
+  </Drawer>
+  return <Drawer title={draft.locked===false?'编辑团次草稿':'新建团次'} subtitle="草稿不占库存。模拟确认将锁定本次预览库存，刷新清空，不写入正式系统。" onClose={onClose}
+    footer={<><Button onClick={onClose}>取消</Button>
+      <Button onClick={()=>onSave(false)} disabled={invalid}>保存草稿</Button>
+      <Button kind="primary" onClick={()=>onSave(true)} disabled={!canConfirm}>模拟确认</Button></>}>
     <div className="hx-stock">
       <label className="hx-field">团次名称<input data-focus maxLength={36} value={draft.title} placeholder="例如 12 月护肤专场" onChange={e=>set('title',e.target.value)}/></label>
       <label className="hx-field">开团日<input type="date" value={draft.date} min="1900-01-01" max="2099-12-31" onChange={e=>set('date',e.target.value)}/></label>
       <label className="hx-field">下游客户<select value={draft.company} onChange={e=>set('company',e.target.value)}>
         <option value="">稍后选择</option>{companies.map(c=><option key={c}>{c}</option>)}</select></label>
+      {missingCustomer&&<div className="sub">「{scopeClient}」尚未关联分销客户，请手动选择下游客户。</div>}
       <div className="hx-bar"><strong>团商品 · {draft.lines.length} 项</strong><Button kind="link" onClick={onAdd}><IconPlus size={16}/>添加商品</Button></div>
       {!draft.lines.length&&<p className="hx-note">可以先保存排期，商品和仓库稍后补充。</p>}
       {draft.lines.map((l,i)=>{
         const p=productOf(l.sku)
-        return <div className="hx-item" key={l.sku+l.wh}>
-          <div><b>{p.name}</b><div className="sub">{p.sku} · {p.spec}</div><div>{l.wh}　{l.qty} 件</div></div>
-          <Button kind="link" onClick={()=>set('lines',draft.lines.filter((_,j)=>i!==j))}>移除</Button>
+        const check=checks[i]
+        const transfer=check.shortBy ? planner.transfer(draft,check) : null
+        return <div key={l.sku+l.wh}>
+          <div className="hx-item">
+            <div><b>{p.name}</b><div className="sub">{p.sku} · {p.spec}</div><div>{l.wh} · 可用 {check.available} 件</div></div>
+            <label className="hx-qty"><input type="number" min="1" step="1" aria-label={l.sku+' '+l.wh+'计划件数'} value={l.qty}
+              onChange={e=>set('lines',draft.lines.map((item,j)=>i===j?{...item,qty:e.target.value===''?'':Number(e.target.value)}:item))}/>件</label>
+            <Button kind="link" onClick={()=>set('lines',draft.lines.filter((_,j)=>i!==j))}>移除</Button>
+          </div>
+          {check.invalid?<p className="hx-warning" role="alert">请填写正整数。</p>:<StockNotice check={check}>
+            {transfer&&<div className="hx-transfer">
+              <Button onClick={()=>set('lines',transfer.lines)}>转至{transfer.wh} {transfer.qty} 件</Button>
+              <span>只调整草稿，仍需模拟确认。</span>
+            </div>}
+          </StockNotice>}
         </div>
       })}
+      {error&&<p role="alert" className="hx-warning">{error}</p>}
     </div>
   </Drawer>
 }
 
 function Picker({onClose,onPick}){
   const [q,setQ]=useState('')
-  const hits=PRODUCTS.filter(p=>find(q,p.sku,p.name,p.spec))
+  const hits=stockSnapshot().filter(p=>find(q,p.sku,p.name,p.spec))
   return <Drawer title="添加商品" subtitle="选择后核对仓库和规格" onClose={onClose}
     footer={<Button onClick={onClose}>返回草稿</Button>}>
     <div className="hx-stock">
@@ -267,18 +340,20 @@ function Picker({onClose,onPick}){
   </Drawer>
 }
 
-let lastNew
-export function Trade({route,go,day=latestSales,toast}){
+export function Trade({route,go,day=latestSales,setDay,toast,onPlanChange,scopeClient='',clearClient}){
+  const emptyDraft=date=>({...planner.create(date),company:companies.includes(scopeClient)?scopeClient:''})
   const view=route.view||'groups'
+  const orderClient=route.q===undefined||ORDERS.some(o=>o.no===route.q)?scopeClient:''
   const [date,setDate]=useState(plannedDay)
-  const [drafts,setDrafts]=useState(saved)
+  const drafts=planner.list()
+  const [error,setError]=useState('')
   const [current,setCurrent]=useState(null)
   const [product,setProduct]=useState(null)
   const [order,setOrder]=useState(null)
   const [drawer,setDrawer]=useState('')
   const [version,setVersion]=useState(0)
   const select=d=>{plannedDay=d;setDate(d)}
-  const edit=d=>{setCurrent(d);setDrawer('draft')}
+  const edit=d=>{setError('');setCurrent(d);setDrawer('draft')}
   useEffect(()=>{
     if(route.newDraft && route.newDraft!==lastNew){
       lastNew=route.newDraft
@@ -293,23 +368,26 @@ export function Trade({route,go,day=latestSales,toast}){
     setCurrent(null);setProduct(p);setDrawer('warehouse')
   }
   function add(line){
-    const data=current||{...emptyDraft(date),title:short(date)+' · '+product.name}
+    const baseTitle=short(date)+' · '+product.name
+    let title=baseTitle
+    let indexTitle=2
+    while(drafts.some(r=>r.date===date&&r.title===title))title=`${baseTitle}（${indexTitle++}）`
+    const data=current||{...emptyDraft(date),title}
     const lines=[...data.lines]
     const index=lines.findIndex(l=>l.sku===line.sku&&l.wh===line.wh)
     if(index===-1)lines.push(line)
-    else lines[index]={...line,qty:lines[index].qty+line.qty}
+    else lines[index]={...line,qty:Number(lines[index].qty)+line.qty}
     edit({...data,lines})
   }
-  function save(){
-    const row={...current,title:current.title.trim(),id:current.id||saved.length+1}
-    if(!row.title || !row.date)return
-    saved=[...saved.filter(r=>r.id!==row.id),row]
-    setDrafts(saved)
+  function save(lock){
+    const {row,error}=planner.submit(current,lock)
+    if(error){setError(error);return}
+    if(lock)onPlanChange?.()
     select(row.date)
     setDrawer('')
     if(view!=='groups')go({page:'trade',view:'groups'})
     else document.querySelector('.hx-plan')?.scrollIntoView({block:'nearest'})
-    toast?.(short(row.date)+'的团次草稿已保存')
+    toast?.(short(row.date)+(lock?'已模拟锁定整团库存，刷新清空':'的团次草稿已保存'))
   }
   return <div className="stack hx-trade">
     <div className="page-heading"><h1>分销</h1>
@@ -317,8 +395,8 @@ export function Trade({route,go,day=latestSales,toast}){
     </div>
     <Tabs options={views} value={view} label="分销视图" onChange={v=>go({page:'trade',view:v})}/>
     {view==='groups'&&<Plan value={date} select={select} drafts={drafts} onEdit={edit}/>}
-    {view==='orders' ? <OrdersList key={version} initial={route.q||''} until={route.q?'':route.until||''} onDetails={o=>{setOrder(o);setDrawer('order')}}/> :
-      <ProductsList key={version} calendar={view==='groups'} initial={route.q||''} day={day} onStock={stock}/>}
+    {view==='orders' ? <OrdersList key={version} scopeClient={orderClient} clearClient={clearClient} initial={route.q||''} day={day} setDay={setDay} onDetails={o=>{setOrder(o);setDrawer('order')}}/> :
+      <ProductsList key={version} scopeClient={scopeClient} calendar={view==='groups'} initial={route.q||''} day={day} onStock={stock}/>}
     {drawer==='order'&&<Drawer title="订单明细" subtitle={order.no} onClose={()=>setDrawer('')}
       footer={<Button onClick={()=>setDrawer('')}>返回订单</Button>}>
       <dl className="hx-details">
@@ -327,8 +405,8 @@ export function Trade({route,go,day=latestSales,toast}){
           <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
       </dl><p className="hx-note">{order.status==='已取消'?'此订单已取消，未计入选品参考。':''}订单金额仅供销售核对，实际收付请查看财务。</p>
     </Drawer>}
-    {drawer==='warehouse'&&<Warehouse product={product} draft={current} onBack={()=>setDrawer(current?'draft':'')} onConfirm={add}/>}
-    {drawer==='draft'&&<Draft draft={current} update={setCurrent} onClose={()=>setDrawer('')} onAdd={()=>setDrawer('pick')} onSave={save}/>}
+    {drawer==='warehouse'&&<Warehouse date={date} product={product} draft={current} onBack={()=>setDrawer(current?'draft':'')} onConfirm={add}/>}
+    {drawer==='draft'&&<Draft draft={current} scopeClient={scopeClient} update={edit} error={error} onClose={()=>setDrawer('')} onAdd={()=>setDrawer('pick')} onSave={save}/>}
     {drawer==='pick'&&<Picker onClose={()=>setDrawer('draft')} onPick={p=>{setProduct(p);setDrawer('warehouse')}}/>}
   </div>
 }

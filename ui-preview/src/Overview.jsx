@@ -1,19 +1,13 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {Chart,LineController,LineElement,PointElement,LinearScale,CategoryScale,Filler,Tooltip} from 'chart.js'
 import {IconArrowUpRight,IconArrowDownRight,IconChevronRight,IconArrowRight,IconChartLine,IconUsers,IconShoppingBag,IconBox,IconCalendarPlus,IconClockDollar,IconPackageOff,IconCalendarMonth,IconCircleCheck} from '@tabler/icons-react'
-import {clients,shift,spend,calc,LAST_DAY,FIRST_DAY} from './model.js'
-import {PRODUCTS,ORDERS} from './Trade.jsx'
+import {idsOf,allIds,accountList,cost,growth,period,dates,mtd} from './reporting.js'
+import {ledgerRows} from './ledger.js'
+import {clients,shift,spend,FIRST_DAY} from './model.js'
+import {stockSnapshot,ORDERS} from './Trade.jsx'
 import {money,number,Button,DayPick,Tag,shortDate} from './ui.jsx'
 import './overview.css'
 Chart.register(LineController,LineElement,PointElement,LinearScale,CategoryScale,Filler,Tooltip)
-export const idsOf=c=>c.accounts.map(a=>a.id)
-export const allIds=clients.flatMap(idsOf)
-export const cost=(ids,day)=>day<FIRST_DAY||day>LAST_DAY?null:ids.reduce((n,id)=>n+spend(id,day),0)
-export const growth=(n,b)=>b&&n!=null?100*(n/b-1):null
-export const period=(ids,day,n=7)=>calc(ids,shift(day,1-n),day,shift(day,1-2*n),shift(day,-n))
-export const monthStart=day=>day.slice(0,8)+'01'
-export const dates=(day,n)=>Array.from({length:n},(_,i)=>shift(day,i+1-n))
-export const mtd=(ids,day)=>dates(day,Number(day.slice(-2))).reduce((s,d)=>s+cost(ids,d),0)
 export function Change({value}){
  if(!Number.isFinite(value))return <span className="muted">—</span>
  const Symbol=value>=0?IconArrowUpRight:IconArrowDownRight
@@ -53,33 +47,53 @@ export function Trend({ids,day,onDate,compact=false}){
 export function ClientName({client,onClick}){return <button className="client-name" onClick={onClick}><span className={'client-logo '+client.id}>{client.name[0]}</span><span>{client.name}</span></button>}
 export const clientRoute=(c,view='daily',account='')=>({page:'ads',client:c.id,account,view})
 export function SummaryTable({day,go,list=clients,compact=false}){
- const ranked=list.map(c=>({c,ids:idsOf(c),today:cost(idsOf(c),day),previous:cost(idsOf(c),shift(day,-1))})).sort((a,b)=>b.today-a.today)
+ const ranked=list.map(c=>({c,ids:idsOf(c),today:cost(idsOf(c),day),previous:cost(idsOf(c),shift(day,-1)),week:period(idsOf(c),day)})).sort((a,b)=>b.today-a.today)
  return <div className="table-wrap summary-table"><table><thead><tr><th>客户名称</th><th className="optional">账户数</th><th className="num">当日消耗</th><th className="num">较前日</th><th className="num optional">本月累计</th><th className="num secondary-col">近 7 天返点试算</th><th className="num">操作</th></tr></thead>
- <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{money(period(ids,day).bonus)}</td>
- <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go(clientRoute(c,'rebate'))}>返点</Button></span></td></tr>)}</tbody></table>
+ <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'缺少日报':week.zeroBase?'两种试算':money(week.bonus)}</td>
+ <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go({...clientRoute(c,'rebate'),rebatePeriod:'weekly'})}>返点</Button></span></td></tr>)}</tbody></table>
  {!ranked.length&&<p className="empty">未找到客户，请换个关键词。</p>}</div>
 }
 function Metric({label,icon:Icon,tone,value,note,onClick}){
  return <button className="metric" onClick={onClick}><div><span className={'metric-icon '+tone}><Icon size={17}/></span>{label}<IconChevronRight className="mchev" size={15}/></div><strong>{value}</strong><span className="note">{note}</span></button>
 }
-export function Overview({day,setDay,go}){
+function ResumeClient({last,day,go}){
+ const client=clients.find(c=>c.id===last.client)
+ const ids=last.account?[last.account]:idsOf(client)
+ const report=period(ids,day)
+ const known=ORDERS.some(o=>o.company===client.name && o.date<=day)
+ return <div className="resume-client">
+  <strong>{client.name} · {last.account?'尾号 '+last.account.slice(-4):'全部账户'}</strong>
+  <Button kind="link" onClick={()=>go({...last,view:'daily'})}>日耗 {money(cost(ids,day))}</Button>
+  <Button kind="link" onClick={()=>go({...last,view:'rebate',rebatePeriod:'weekly'})}>七天返点 {report.missing?'缺少日报':report.zeroBase?'两种试算':money(report.bonus)}</Button>
+  {known&&<Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>客户订单</Button>}
+  <Button kind="link" onClick={()=>go({page:'finance',view:'receive'})}>客户应收 <IconArrowRight size={15}/></Button>
+ </div>
+}
+export function Overview({day,setDay,go,last}){
  const amount=cost(allIds,day),before=cost(allIds,shift(day,-1)),paused=allIds.filter(id=>spend(id,day)===0)
- const listed=ORDERS.filter(o=>o.date<=day), done=listed.filter(o=>o.status==='已完成')
- const tasks=[
- [IconClockDollar,'amber','跟进逾期应收','山野研究所 · ¥3,280.00',{page:'finance',view:'receive',q:'山野研究所',status:'已逾期'}],
- [IconPackageOff,'red','核对缺货商品','白茶木质香沐浴露 · 可用 0 件',{page:'trade',view:'stock',q:'HX-2606'}],
- [IconCalendarMonth,'green','核对新户返点','拾光文具 · 参照期无消耗',clientRoute(clients[7],'rebate',clients[7].accounts[1].id)]]
+ const listed=ORDERS.filter(o=>o.date<=day), valid=listed.filter(o=>o.status!=='已取消')
+ const products=stockSnapshot(), empty=products.find(p=>p.available===0)
+ const due=ledgerRows('receive',day).filter(r=>r.state==='已逾期')
+ const newAccount=accountList.find(a=>{const r=period([a.id],day);return r.zeroBase&&r.total>0})
+ const tasks=[]
+ if(due.length) tasks.push([IconClockDollar,'amber','跟进逾期应收',
+   (due.length===1?due[0].name:due.length+' 笔')+' · '+money(due.reduce((n,r)=>n+r.left,0)),
+   {page:'finance',view:'receive',q:due.length===1?due[0].name:'',status:'已逾期'}])
+ if(empty) tasks.push([IconPackageOff,'red','核对缺货商品',empty.name+' · 当前可用 0 件',{page:'trade',view:'stock',q:empty.sku}])
+ if(newAccount) tasks.push([IconCalendarMonth,'green','核对新户返点',newAccount.client.name+' · 参照期无消耗',
+   {...clientRoute(newAccount.client,'rebate',newAccount.id),rebatePeriod:'weekly'}])
  return <div className="stack overview">
  <div className="page-heading"><h1>经营工作台</h1><div className="row"><span className="muted sub">数据截至</span><DayPick day={day} setDay={setDay}/></div></div>
- <div className="panel metrics">
-  <Metric icon={IconChartLine} tone="green" label="当日全域消耗" value={money(amount)} note={<>较前日 <Change value={growth(amount,before)}/></>} onClick={()=>go({page:'ads',view:'accounts'})}/>
+ {last&&<ResumeClient {...{last,day,go}}/>}
+ <div className="panel metrics" aria-label="全部客户汇总">
+  <Metric icon={IconChartLine} tone="green" label={last?"全部客户消耗":"当日全域消耗"} value={money(amount)} note={<>较前日 <Change value={growth(amount,before)}/></>} onClick={()=>go({page:'ads',view:'accounts'})}/>
   <Metric icon={IconUsers} tone="blue" label="投放客户" value={<>{clients.length}<small> 家</small></>} note={<>{allIds.length-paused.length} / {allIds.length} 户有消耗</>} onClick={()=>go({page:'ads'})}/>
-  <Metric icon={IconShoppingBag} tone="sand" label="订单总数" value={listed.length||'—'} note={listed.length?'12/08 起 · 已完成 '+done.length+' 单':'无订单样例'} onClick={()=>go({page:'trade',view:'orders',until:day})}/>
-  <Metric icon={IconBox} tone="purple" label="当前可用库存" value={<>{number(PRODUCTS.reduce((a,b)=>a+b.available,0))}<small> 件</small></>} note={<>共 {PRODUCTS.length} 种商品 · 2 仓</>} onClick={()=>go({page:'trade',view:'stock'})}/>
+  <Metric icon={IconShoppingBag} tone="sand" label={last?"订单总数（全部）":"订单总数"} value={listed.length||'—'} note={listed.length?'含取消 · 有效 '+valid.length+' 单':'无订单样例'} onClick={()=>go({page:'trade',view:'orders',q:''})}/>
+  <Metric icon={IconBox} tone="purple" label="当前可用库存" value={<>{number(products.reduce((a,b)=>a+b.available,0))}<small> 件</small></>} note={<>共 {products.length} 种商品 · {new Set(products.flatMap(p=>p.warehouses.map(w=>w.name))).size} 仓</>} onClick={()=>go({page:'trade',view:'stock'})}/>
  </div>
  <div className="dash-layout"><Trend day={day} ids={allIds} onDate={d=>go({page:'ads'},d)}/>
- <section className="panel todos"><div className="panel-head"><h2>今日待办 <span className="count">{tasks.length}</span></h2><span className="sub">12 月 15 日</span></div>
- {tasks.map(([Icon,color,title,note,route])=><button key={title} onClick={()=>go(route,LAST_DAY)}><span className={'todo-icon '+color}><Icon size={19}/></span><span><b>{title}</b><small>{note}</small></span><IconChevronRight className="todo-arrow" size={16}/></button>)}</section></div>
+ <section className="panel todos"><div className="panel-head"><h2>待办事项 <span className="count">{tasks.length}</span></h2><span className="sub">{shortDate(day)}</span></div>
+ {tasks.map(([Icon,color,title,note,route])=><button key={title} onClick={()=>go(route)}><span className={'todo-icon '+color}><Icon size={19}/></span><span><b>{title}</b><small>{note}</small></span><IconChevronRight className="todo-arrow" size={16}/></button>)}</section></div>
  <section className="panel"><div className="panel-head"><h2>客户投放排行</h2><Button kind="link" onClick={()=>go({page:'ads'})}>全部 {clients.length} 家客户 <IconArrowRight size={16}/></Button></div>
  <SummaryTable compact day={day} go={go}/></section></div>
 }

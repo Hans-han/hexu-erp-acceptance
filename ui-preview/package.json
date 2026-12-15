@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "node --test tests/model.test.mjs",
+    "test": "node --test tests/*.test.mjs",
     "dev": "vite",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "verify:release": "npm test && node scripts/verify-assets.mjs && node --test tests/employee.mjs && cd .. && python3 -B -m unittest test_ui_preview test_inventory_plan"
   },
   "dependencies": {
     "@tabler/icons-react": "^3.35.0",
@@ -16,5 +17,8 @@
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "vite": "6.4.6"
+  },
+  "devDependencies": {
+    "playwright-core": "1.58.2"
   }
 }

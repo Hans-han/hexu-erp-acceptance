@@ -3,53 +3,25 @@ import {IconAlertCircle, IconChevronRight, IconClipboardList, IconLock, IconSear
 import {Tabs, Drawer, Button, DayPick, Tag, money} from './ui.jsx';
 import {clients} from './model.js';
 import {ORDERS} from './Trade.jsx';
+import {dec,labels,ledgerRows} from './ledger.js';
 import './finance.css';
 
 const views = [['receive','客户应收'],['pay','品牌应付'],['funds','客户资金']];
-const dec = n => '2026-12-' + String(n).padStart(2,'0');
-const labels = {receive:'收',pay:'付'};
-// All ledger amounts are integer cents. A sale is never treated as a receipt.
-const ledgers = {
-  receive: [
-    ['山野研究所','YS-1201',1,10,824000,[[8,496000]]],
-    ['有间好物','YS-1203',3,16,1275600,[[5,400000],[12,260000]]],
-    ['禾木生活','YS-1207',7,18,482000,[]],
-    ['山野研究所','YS-1210',10,25,361600,[]],
-    ['有间好物','YS-1202',2,11,744000,[[9,744000]]],
-    ['禾木生活','YS-1204',4,12,184200,[[12,184200]]],
-  ],
-  pay: [
-    ['柚白个护','YF-1203',3,16,724000,[[7,240000]]],
-    ['栖木家居','YF-1206',6,20,381600,[]],
-    ['清风日用','YF-1208',8,22,295000,[[10,100000]]],
-    ['云涧茶业','YF-1202',2,11,591000,[[6,300000],[9,291000]]],
-  ],
-};
-
-function ledgerRows(view, day) {
-  return ledgers[view].filter(row=>dec(row[2])<=day).map(([name,no,start,due,amount,events])=>{
-    const payments=events.filter(([d])=>dec(d)<=day);
-    const paid=payments.reduce((sum,[,value])=>sum+value,0);
-    const left=amount-paid;
-    const state=!left?'已结清':dec(due)<day?'已逾期':'待'+labels[view];
-    return {name,no,start:dec(start),due:dec(due),amount,paid,left,state,payments};
-  });
-}
-
 // No evidence is distinct from a verified zero. All records are fictitious.
-const cashRecords = [
-  {credit:6000000,deposit:1800000,advance:700000},
-  {credit:2400000,deposit:0,advance:null},
-  {credit:null,deposit:560000,advance:0},
-  {credit:5000000,deposit:null,advance:1560000},
-  {credit:1200000,deposit:200000,advance:null},
-];
+const cashRecords = {
+  c1:{day:dec(1),credit:6000000,deposit:1800000,advance:700000},
+  c2:{day:dec(2),credit:2400000,deposit:0,advance:null},
+  c3:{day:dec(3),credit:null,deposit:560000,advance:0},
+  c4:{day:dec(4),credit:5000000,deposit:null,advance:1560000},
+  c5:{day:dec(5),credit:1200000,deposit:200000,advance:null},
+};
 function fundRows(day, canSeeCredit) {
-  return clients.map((client,i)=>{
-    const known=day>=dec(i+1) ? cashRecords[i] : null;
+  return clients.map(client=>{
+    const record=cashRecords[client.id];
+    const known=record && day>=record.day ? record : null;
     const credit=canSeeCredit ? known?.credit : undefined;
     const deposit=known?.deposit, advance=known?.advance;
-    return {name:client.name,no:client.id,credit,deposit,advance,asof:dec(i+1),
+    return {name:client.name,no:client.id,credit,deposit,advance,asof:record?.day,
       hasRecord:[credit,deposit,advance].some(n=>n!=null)};
   });
 }
@@ -123,30 +95,29 @@ function FundsDetail({item,day,canSeeCredit,onClose}) {
   </Drawer>;
 }
 
-export function Finance({route,go,day,role}) {
+export function Finance({route,go,day,role,setDay,scopeClient,clearClient}) {
   const view=views.some(([k])=>k===route.view)?route.view:'receive';
   const isPay=view==='pay',funds=view==='funds',verb=labels[view],canSeeCredit=role==='finance';
-  const [query,setQuery]=useState(route.q||'');
+  const [query,setQuery]=useState('');
   const [state,setState]=useState(route.status||'');
-  const [asOf,setAsOf]=useState(day||dec(14));
+  const company=!isPay && route.q!=='' ? scopeClient : '';
   const [drawer,setDrawer]=useState(null);
   const close=()=>setDrawer(null);
-  useEffect(()=>{setQuery(route.q||'');setState(route.status||'');setDrawer(null)},[route.q,route.status,view,role]);
-  useEffect(()=>{if(day)setAsOf(day)},[day]);
-  const date=asOf||day||dec(14);
+  useEffect(()=>{setQuery('');setState(route.status||'');setDrawer(null)},[route.q,route.status,view,role]);
+  const date=day;
   const entries=funds?fundRows(date,canSeeCredit):ledgerRows(view,date);
   const term=query.trim().toLowerCase();
-  const filtered=entries.filter(row=>[row.name,row.no].some(v=>v.toLowerCase().includes(term))&&(!state||row.state===state));
+  const filtered=entries.filter(row=>(!company||row.name===company)&&[row.name,row.no].some(v=>v.toLowerCase().includes(term))&&(!state||row.state===state));
   const pending=filtered.reduce((s,r)=>s+(r.left||0),0);
   const overdue=filtered.filter(r=>r.state==='已逾期').reduce((s,r)=>s+r.left,0);
   const openSales=company=>setDrawer({kind:'sales',company});
   const show=entry=>setDrawer({kind:funds?'funds':'ledger',item:entry});
-  const dateLabel=<DayPick label="财务截至日期" day={date} setDay={setAsOf} />;
+  const dateLabel=<DayPick label="财务截至日期" day={date} setDay={setDay} />;
   return <div className="stack fx-root">
     <div className="page-heading"><h1>财务</h1>{dateLabel}</div>
-    <Tabs options={views} value={view} onChange={key=>go({page:'finance',view:key,q:''})}/>
+    <Tabs options={views} value={view} onChange={key=>go({page:'finance',view:key})}/>
     {!funds&&<section className="panel fx-totals" aria-label="台账和外部来源">
-      <div><span>{query.trim()||state?'筛选':'台账'}待{verb}合计</span><strong>{filtered.length?money(pending):'无记录'}</strong></div>
+      <div><span>{query.trim()||state||company?'筛选':'台账'}待{verb}合计</span><strong>{filtered.length?money(pending):'无记录'}</strong></div>
       <div><span>逾期待{verb}</span><strong className={overdue?'fx-overdue':''}>{filtered.length?money(overdue):'无记录'}</strong></div>
       <div><span>吉客云{isPay?'供应商':'客户'}余额</span><strong className="fx-unread"><IconAlertCircle size={16}/>未获取</strong></div>
       <div><span>本月{isPay?'应付原单':'销售财务原单'}</span><strong>0 笔</strong></div>
@@ -156,10 +127,10 @@ export function Finance({route,go,day,role}) {
       <div className="panel-head fx-filters">
         <h2>{funds?'资金明细':'往来台账'}<span className="muted" aria-live="polite">{filtered.length} {funds?'家':'笔'}</span></h2>
         <div className="fx-actions">
-          <label className="fx-search"><IconSearch size={16}/><input type="search" placeholder={funds?'搜索客户':'往来单位或单号'} aria-label={funds?'搜索资金客户':'筛选往来单位或单号'} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+          {company&&<Button kind="soft" onClick={clearClient}>{company} ×</Button>}<label className="fx-search"><IconSearch size={16}/><input type="search" placeholder={funds?'搜索客户':'往来单位或单号'} aria-label={funds?'搜索资金客户':'筛选往来单位或单号'} value={query} onChange={e=>setQuery(e.target.value)}/></label>
           {!funds&&<><select aria-label="台账状态" value={state} onChange={e=>setState(e.target.value)}>
             <option value="">全部状态</option>{['已逾期','待'+verb,'已结清'].map(k=><option key={k}>{k}</option>)}
-          </select><Button kind="plain" onClick={()=>openSales('')}><IconClipboardList size={16}/>销售依据</Button></>}
+          </select><Button kind="plain" onClick={()=>openSales(company||'')}><IconClipboardList size={16}/>销售依据</Button></>}
           {funds&&!canSeeCredit&&<span className="fx-lock"><IconLock size={15}/>授信仅财务可见</span>}
         </div>
       </div>
@@ -174,7 +145,7 @@ export function Finance({route,go,day,role}) {
           <td><Button kind="link" aria-label={r.name+' '+r.no+' 明细'} onClick={()=>show(r)}>明细</Button></td>
         </tr>)}</tbody>
       </table></div>
-      {!filtered.length&&<div className="empty">{entries.length?'没有符合条件的记录':'截至所选日期暂无台账记录'} <Button kind="link" onClick={()=>{setState('');setQuery('');if(!entries.length)setAsOf(dec(14))}}>{entries.length?'清空筛选':'查看 12 月 14 日'}</Button></div>}
+      {!filtered.length&&<div className="empty">{entries.length?'没有符合条件的记录':'截至所选日期暂无台账记录'} <Button kind="link" onClick={()=>{setState('');setQuery('');if(company)clearClient();if(!entries.length)setDay(dec(14))}}>{entries.length?'清空筛选':'查看 12 月 14 日'}</Button></div>}
       {funds&&<p className="fx-caption">仅列已确认的金额。无凭证表示数据未知，未按零处理。</p>}
     </section>
     {drawer?.kind==='source'&&<SourceDetail day={date} isPay={isPay} onClose={close}/>}

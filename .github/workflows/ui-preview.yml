@@ -1,0 +1,31 @@
+name: 禾序交互预览验收
+on:
+  push:
+    paths: ['ui-preview/**', '*.py', '.github/workflows/ui-preview.yml']
+  pull_request:
+    paths: ['ui-preview/**', '*.py', '.github/workflows/ui-preview.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: ui-preview
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui-preview/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --no-audit --no-fund
+      - run: ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium
+      - run: npm run verify:release

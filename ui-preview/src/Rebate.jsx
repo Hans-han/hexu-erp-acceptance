@@ -1,12 +1,10 @@
 import React, {useState} from 'react'
 import {IconCalendarEvent, IconChevronDown, IconInfoCircle} from '@tabler/icons-react'
 import {Button, Close, Modal, Tag, money, shortDate} from './ui.jsx'
-import {calc, manualTrial, FIRST_DAY, LAST_DAY, shift} from './model.js'
+import {defaults,period as report} from './reporting.js'
+import {manualTrial, FIRST_DAY, LAST_DAY, shift} from './model.js'
 import './rebate.css'
 
-const defaults = day => ({
-  start: shift(day,-6), end: day, refStart: shift(day,-13), refEnd: shift(day,-7)
-})
 const period = (a,b) => shortDate(a)+' – '+shortDate(b)
 const labels = {refStart:'参照期开始',refEnd:'参照期结束',start:'激励期开始',end:'激励期结束'}
 
@@ -36,7 +34,7 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
   const [editing,setEditing]=useState(false)
   const selected=range || defaults(day)
   const {start,end,refStart,refEnd}=selected
-  const auto=calc(ids,start,end,refStart,refEnd,pct)
+  const auto=report(ids,day,selected,pct)
   const [manual,choose]=useState(null)
   const custom=manual?.key===JSON.stringify(selected)
   const r=custom?manualTrial(manual.now,manual.prior,auto.days,auto.refDays,pct):auto
@@ -109,7 +107,7 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
       </details>
     </div>
     {editing && <RangeDialog initial={selected} day={day} onClose={()=>setEditing(false)} apply={value=>{
-      setDay(value.end);setRange(value);choose(null);setEditing(false)
+      setDay(value.end);setRange(value.start===shift(value.end,-6)&&value.refStart===shift(value.end,-13)&&value.refEnd===shift(value.end,-7)?null:value);choose(null);setEditing(false)
     }}/>}
   </section>
 }

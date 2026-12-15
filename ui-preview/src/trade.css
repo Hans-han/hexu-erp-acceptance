@@ -85,3 +85,13 @@
   .hx-trade .hx-filter{flex-basis:100%}
   .hx-trade .hx-controls input[type=date]{flex:1;max-width:135px}
 }
+.hx-plan-line .hx-risk{color:#884b08;background:#fdf2de}
+.hx-disclaimer{margin-top:8px}
+.hx-stock .hx-qty{display:flex;gap:5px;align-items:center;margin-left:auto}
+.hx-stock .hx-qty input[type=number]{max-width:84px;min-width:0;padding:6px 8px;text-align:right}
+.hx-stock .hx-conflict{overflow-wrap:anywhere}
+.hx-conflict b{font-weight:600}
+.hx-stock .hx-conflict div{margin-top:3px}
+.hx-controls .hx-company{background:#edf5f1;min-height:36px;padding-inline:10px}
+.hx-stock .hx-conflict .hx-transfer{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin-top:9px}
+.hx-transfer .btn{border-color:#e2ca9d;color:#754402}

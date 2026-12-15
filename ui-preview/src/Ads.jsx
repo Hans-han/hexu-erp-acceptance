@@ -2,15 +2,15 @@ import React,{useState,useRef,useLayoutEffect} from 'react'
 import {IconArrowLeft,IconArrowRight,IconSearch,IconChevronRight,IconChevronDown,IconInfoCircle,IconChartBar,IconCalculator,IconCalendarMonth} from '@tabler/icons-react'
 import {Tabs,Tag,DayPick,Button,money,shortDate} from './ui.jsx'
 import {clients,LAST_DAY,FIRST_DAY,shift,spend} from './model.js'
-import {idsOf,cost,growth,period,dates,mtd,monthStart,Trend,clientRoute,Change,ClientName} from './Overview.jsx'
+import {idsOf,cost,growth,period,dates,mtd,accountList} from './reporting.js'
+import {Trend,clientRoute,Change,ClientName} from './Overview.jsx'
 import {Rebate} from './Rebate.jsx'
 import './ads.css'
 
-export const accountList=clients.flatMap(c=>c.accounts.map(a=>({...a,client:c})))
 const includes=(text,q)=>text.toLowerCase().includes(q.trim().toLowerCase())
 const views=[['daily','日耗明细'],['rebate','返点试算'],['month','月度核对']]
 const displayDay=d=>shortDate(d)+' · '+['周日','周一','周二','周三','周四','周五','周六'][new Date(d+'T00:00Z').getUTCDay()]
-const valueLabel=r=>r.zeroBase?'两种口径':money(r.bonus)
+const valueLabel=r=>r.missing?'缺少日报':r.zeroBase?'两种试算':money(r.bonus)
 
 function AdDirectory({day,setDay,go,route,directory,update}){
  const {q,open,activeOnly}=directory, accounts=route.view==='accounts'
@@ -29,6 +29,7 @@ function AdDirectory({day,setDay,go,route,directory,update}){
  }
  function clientRow(c){
   const ids=c.matches.map(a=>a.id), sum=cost(ids,day),single=ids.length===1
+  if(!single&&ids.length<c.accounts.length) return c.matches.map(a=>accountRow(a))
   const expanded=open.includes(c.id)||single
   return <React.Fragment key={c.id}>
    <tr><td><div className="row">{!single?<button className="ax-expand" aria-label={(expanded?'收起':'展开')+c.name+'账户'} aria-expanded={expanded} onClick={()=>update({open:expanded?open.filter(x=>x!==c.id):[...open,c.id]})}>{expanded?<IconChevronDown size={15}/>:<IconChevronRight size={15}/>}</button>:null}
@@ -58,9 +59,9 @@ function Daily({day,setDay,ids,c,goView,account,monthly}){
  <div className="panel ax-totals">
   <div><span>{monthly?'本月累计消耗':'当日全域消耗'}</span><strong>{money(total)}</strong></div>
   <div><span>{monthly?'已覆盖日期':'较前日'}</span><strong>{monthly?days.length+' 天':<Change value={growth(total,cost(ids,shift(day,-1)))}/>}</strong></div>
-  <div><span>{monthly?'日均消耗':'本月累计消耗'}</span><strong>{money(monthly?Math.round(total/days.length):mtd(ids,day))}</strong></div>
+  <div><span>{monthly?'日均消耗':'本月累计消耗'}</span><strong>{money(monthly?(total==null?null:Math.round(total/days.length)):mtd(ids,day))}</strong></div>
   <div><span>近 7 天返点试算</span><strong>{valueLabel(report)}</strong></div>
-  <Button kind="primary" onClick={()=>goView('rebate')}><IconCalculator size={16}/>试算返点</Button>
+  <Button kind="primary" onClick={()=>goView('rebate',day,'weekly')}><IconCalculator size={16}/>试算返点</Button>
  </div>
  {!monthly&&<Trend ids={ids} day={day} onDate={setDay}/>}
  <section className="panel">
@@ -69,7 +70,7 @@ function Daily({day,setDay,ids,c,goView,account,monthly}){
    <tbody>{[...days].reverse().map(date=>{const amount=cost(ids,date);return <tr key={date}><td>{displayDay(date)}</td>
    {accounting.length>1&&accounting.map(a=><td key={a.id} className="num ax-other">{money(spend(a.id,date))}</td>)}
    <td className="num"><b>{money(amount)}</b></td><td className="num"><Change value={growth(amount,cost(ids,shift(date,-1)))}/></td>
-   <td className="num"><Button kind="link" onClick={()=>goView(monthly?'daily':'rebate',date)}>{monthly?'查日耗':'试算返点'}</Button></td></tr>})}</tbody></table></div>
+   <td className="num"><Button kind="link" onClick={()=>goView(monthly?'daily':'rebate',date,monthly?undefined:'weekly')}>{monthly?'查日耗':'试算返点'}</Button></td></tr>})}</tbody></table></div>
  </section>
  {monthly&&<p className="sub">按所选账户汇总千川全域消耗，截止日后的数据未计入。此页仅供核对，不执行月结。</p>}
  </>
@@ -79,7 +80,7 @@ export function Ads({route,day,setDay,go,directory,update,rates,setRates,range,s
  if(!c)return <AdDirectory {...{route,day,setDay,go,directory,update}}/>
  const {account='',view='daily'}=route
  const ids=account?[account]:idsOf(c)
- const key=c.id+'-'+account, goView=(v,d)=>go({...route,view:v},d)
+ const key=c.id+'-'+account, goView=(v,d,rebatePeriod)=>go({...route,view:v,rebatePeriod},d)
  return <div className="stack ad-root">
   <div className="ax-crumb"><button onClick={()=>go({page:'ads',view:route.origin||'clients',restore:route.scroll})}><IconArrowLeft size={15}/>客户与广告</button><IconChevronRight size={14}/>{c.name}</div>
   <div className="page-heading ax-detail"><div className="row">
@@ -88,6 +89,6 @@ export function Ads({route,day,setDay,go,directory,update,rates,setRates,range,s
   <select className="ax-which" aria-label="选择投放账户" value={account} onChange={e=>go({...route,account:e.target.value})}><option value="">全部 {c.accounts.length} 个投放账户</option>{c.accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.id.slice(-4)}</option>)}</select>
   </div><DayPick day={day} setDay={setDay} label="核对截止日"/></div>
   <Tabs label="客户业务" options={views} value={view} onChange={goView}/>
-  {view==='rebate'?<Rebate key={key} ids={ids} day={day} setDay={setDay} pct={rates[key]??''} setPct={value=>setRates(old=>({...old,[key]:value}))} range={range} setRange={setRange}/>:<Daily {...{day,setDay,ids,c,goView,account}} monthly={view==='month'}/>}
+  {view==='rebate'?<Rebate key={key+day} ids={ids} day={day} setDay={setDay} pct={rates[key]??''} setPct={value=>setRates(old=>({...old,[key]:value}))} range={range} setRange={setRange}/>:<Daily {...{day,setDay,ids,c,goView,account}} monthly={view==='month'}/>}
  </div>
 }
