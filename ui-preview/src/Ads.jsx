@@ -1,57 +1,89 @@
-import React,{useState,useRef,useLayoutEffect} from 'react'
+import React,{useState} from 'react'
 import {IconArrowLeft,IconArrowRight,IconSearch,IconChevronRight,IconChevronDown,IconInfoCircle,IconChartBar,IconCalculator,IconCalendarMonth} from '@tabler/icons-react'
 import {Tabs,Tag,DayPick,Button,money,shortDate} from './ui.jsx'
-import {clients,LAST_DAY,FIRST_DAY,shift,spend} from './model.js'
+import {clients,FIRST_DAY,shift,spend} from './model.js'
 import {idsOf,cost,growth,period,dates,mtd,accountList} from './reporting.js'
 import {Trend,clientRoute,Change,ClientName} from './Overview.jsx'
 import {Rebate} from './Rebate.jsx'
+import {adDirectory} from './adDirectory.js'
 import './ads.css'
 
-const includes=(text,q)=>text.toLowerCase().includes(q.trim().toLowerCase())
 const views=[['daily','日耗明细'],['rebate','返点试算'],['month','月度核对']]
 const displayDay=d=>shortDate(d)+' · '+['周日','周一','周二','周三','周四','周五','周六'][new Date(d+'T00:00Z').getUTCDay()]
 const valueLabel=r=>r.missing?'缺少日报':r.zeroBase?'两种试算':money(r.bonus)
 
 function AdDirectory({day,setDay,go,route,directory,update}){
  const {q,open,activeOnly}=directory, accounts=route.view==='accounts'
- const rows=accountList.filter(a=>includes([a.client.name,a.name,a.id].join(' '),q)&&(!activeOnly||spend(a.id,day)>0))
- const companies=clients.map(c=>({...c,matches:rows.filter(a=>a.client.id===c.id)})).filter(c=>c.matches.length).sort((a,b)=>cost(b.matches.map(x=>x.id),day)-cost(a.matches.map(x=>x.id),day))
+ const {rows,companies}=adDirectory(day,q,activeOnly)
+ const prevDay=shift(day,-1)
+ const filterKey=`${day}|${q}|${activeOnly?1:0}`
+ const [closed,setClosed]=useState({key:'',ids:[]})
+ const closedIds=closed.key===filterKey?closed.ids:[]
+ const hasPartial=!accounts&&companies.some(c=>c.matches.length<c.accounts.length)
+
  function detail(c,view,id=''){go({...clientRoute(c,view,id),origin:accounts?'accounts':'clients',scroll:window.scrollY})}
- function actions(c,id){return <div className="action-pair"><Button kind="link" onClick={()=>detail(c,'daily',id)}>查日耗</Button><Button kind="link" onClick={()=>detail(c,'rebate',id)}>试算返点</Button></div>}
+ function clientActions(c){return <div className="action-pair"><Button kind="link" onClick={()=>detail(c,'daily','')}>客户日耗</Button><Button kind="link" onClick={()=>detail(c,'rebate','')}>客户返点</Button></div>}
+ function accountActions(c,id){return <div className="action-pair"><Button kind="link" onClick={()=>detail(c,'daily',id)}>查日耗</Button><Button kind="link" onClick={()=>detail(c,'rebate',id)}>试算返点</Button></div>}
+
+ function toggleClient(id,partial,expanded){
+  if(partial){
+   setClosed({key:filterKey,ids:expanded?[...closedIds,id]:closedIds.filter(x=>x!==id)})
+  }else{
+   update({open:expanded?open.filter(x=>x!==id):[...open,id]})
+  }
+ }
+
  function accountRow(a,sub=false){
   const v=spend(a.id,day)
   return <tr className={sub?'ads-sub':''} key={a.id}>
    <td><button className="account-link" onClick={()=>detail(a.client,'daily',a.id)}>{a.name}<small>{a.id}</small></button></td>
    <td className="ax-other">{sub?'':a.client.name}</td>
-   <td className="num">{money(v)}</td><td className="num ax-other"><Change value={growth(v,spend(a.id,shift(day,-1)))}/></td>
+   <td className="num">{money(v)}</td><td className="num ax-other"><Change value={growth(v,spend(a.id,prevDay))}/></td>
    <td className="num ax-other">{money(mtd([a.id],day))}</td>
-   <td className="num">{actions(a.client,a.id)}</td></tr>
+   <td className="num">{accountActions(a.client,a.id)}</td></tr>
  }
+
  function clientRow(c){
-  const ids=c.matches.map(a=>a.id), sum=cost(ids,day),single=ids.length===1
-  if(!single&&ids.length<c.accounts.length) return c.matches.map(a=>accountRow(a))
-  const expanded=open.includes(c.id)||single
+  const total=c.accounts.length, matchedCount=c.matches.length, partial=matchedCount<total
+  const expanded=partial?!closedIds.includes(c.id):open.includes(c.id)
   return <React.Fragment key={c.id}>
-   <tr><td><div className="row">{!single?<button className="ax-expand" aria-label={(expanded?'收起':'展开')+c.name+'账户'} aria-expanded={expanded} onClick={()=>update({open:expanded?open.filter(x=>x!==c.id):[...open,c.id]})}>{expanded?<IconChevronDown size={15}/>:<IconChevronRight size={15}/>}</button>:null}
-    <ClientName client={c} onClick={()=>detail(c,'daily',single?ids[0]:'')}/></div></td>
-   <td className="ax-other">{single?'匹配 1 户':ids.length+' 户'}</td>
-   <td className="num"><b>{money(sum)}</b></td><td className="num ax-other"><Change value={growth(sum,cost(ids,shift(day,-1)))}/></td><td className="num ax-other">{money(mtd(ids,day))}</td>
-   <td className="num">{actions(c,single?ids[0]:'')}</td></tr>
+   <tr><td><div className="row"><button className="ax-expand" aria-label={(expanded?'收起':'展开')+c.name+'账户'} aria-expanded={expanded} onClick={()=>toggleClient(c.id,partial,expanded)}>{expanded?<IconChevronDown size={15}/>:<IconChevronRight size={15}/>}</button>
+    <ClientName client={c} onClick={()=>detail(c,'daily','')}/></div></td>
+   <td className="ax-other">{partial?`匹配 ${matchedCount} / ${total} 户`:`${total} 户`}</td>
+   <td className="num"><b>{money(c.full.today)}</b></td><td className="num ax-other"><Change value={c.full.change}/></td><td className="num ax-other">{money(c.full.month)}</td>
+   <td className="num">{clientActions(c)}</td></tr>
+   {expanded&&partial&&matchedCount>1&&<tr className="ads-sub">
+     <td>筛选账户小计</td><td className="ax-other">{matchedCount} 户</td><td className="num">{money(c.matched.today)}</td>
+     <td className="num ax-other"><Change value={c.matched.change}/></td>
+     <td className="num ax-other">{money(c.matched.month)}</td><td/></tr>}
    {expanded&&c.matches.map(a=>accountRow(a,true))}</React.Fragment>
  }
- function clear(){update({q:'',open:[],activeOnly:false});go({page:'ads',view:'accounts'})}
+
+ function selectMatch(e){
+  if(e.key!=='Enter'||e.nativeEvent.isComposing||!q.trim())return
+  if(!accounts&&companies.length===1&&companies[0].name.toLowerCase().replace(/\s/g,'').includes(q.toLowerCase().replace(/\s/g,''))){
+   detail(companies[0],'daily')
+  }else if(rows.length===1)detail(rows[0].client,'daily',rows[0].id)
+ }
+ function clear(){
+  update({q:'',open:[],activeOnly:false})
+  setClosed({key:'',ids:[]})
+ }
+
  return <div className="stack ad-root">
   <div className="page-heading"><h1>客户与广告</h1><DayPick day={day} setDay={setDay}/></div>
   <Tabs options={[['clients','客户清单'],['accounts','投放账户']]} value={accounts?'accounts':'clients'} onChange={view=>go({page:'ads',view})}/>
   <section className="panel">
-   <div className="panel-head ax-filter"><label className="ax-query"><IconSearch size={17}/><input type="search" placeholder="筛选客户、投放名称或账户 ID" aria-label="筛选客户与账户" value={q} onChange={e=>update({q:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&rows.length===1)detail(rows[0].client,'daily',rows[0].id)}}/></label>
-   <label className="ax-active"><input type="checkbox" checked={activeOnly} onChange={e=>update({activeOnly:e.target.checked})}/>仅看有消耗</label>
-   <span className="ax-meta">{companies.length} 家客户 · {rows.length} 个账户</span>
+   <div className="panel-head ax-filter"><label className="ax-query"><IconSearch size={17}/><input type="search" placeholder="筛选客户、投放名称或账户 ID" aria-label="筛选客户与账户" value={q} onChange={e=>update({q:e.target.value})} onKeyDown={selectMatch}/></label>
+   <label className="ax-active"><input type="checkbox" checked={activeOnly} onChange={e=>update({activeOnly:e.target.checked})}/>仅看当日有消耗</label>
+   <span className="ax-meta">{(q||activeOnly)?'匹配 ':''}{companies.length} 家客户 · {rows.length} 个账户</span>
    {(q||activeOnly)&&<Button kind="link" onClick={clear}>查看全部 {accountList.length} 户</Button>}</div>
-   {rows.length?<div className="table-wrap ax-list"><table><thead><tr><th>{accounts||rows.length===1?'投放账户':'客户名称'}</th><th className="ax-other">{accounts||rows.length===1?'所属客户':'账户数'}</th><th className="num">当日消耗</th><th className="num ax-other">较前日</th><th className="num ax-other">本月累计</th><th className="num">操作</th></tr></thead>
-   <tbody>{accounts||rows.length===1?rows.map(a=>accountRow(a)):companies.map(clientRow)}</tbody></table></div>:<div className="empty">未找到符合条件的账户。<Button kind="link" onClick={clear}>重置筛选</Button></div>}
+   {hasPartial&&<div className="ax-scope"><IconInfoCircle size={15}/><span>客户合计包含全部账户。展开后仅列出符合筛选条件的账户。</span></div>}
+   {rows.length?<div className="table-wrap ax-list"><table><thead><tr><th>{accounts?'投放账户':'客户名称'}</th><th className="ax-other">{accounts?'所属客户':'账户数'}</th><th className="num">当日消耗</th><th className="num ax-other">较前日</th><th className="num ax-other">本月累计</th><th className="num">操作</th></tr></thead>
+   <tbody>{accounts?rows.map(a=>accountRow(a)):companies.map(clientRow)}</tbody></table></div>:<div className="empty">未找到符合条件的账户。<Button kind="link" onClick={clear}>重置筛选</Button></div>}
   </section></div>
 }
+
 function Daily({day,setDay,ids,c,goView,account,monthly}){
  const n=monthly?+day.slice(-2):7, days=dates(day,n).filter(d=>d>=FIRST_DAY), total=monthly?mtd(ids,day):cost(ids,day), report=period(ids,day)
  const accounting=account?c.accounts.filter(a=>a.id===account):c.accounts

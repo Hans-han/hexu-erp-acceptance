@@ -3,7 +3,7 @@ import {IconAlertCircle, IconChevronRight, IconClipboardList, IconLock, IconSear
 import {Tabs, Drawer, Button, DayPick, Tag, money} from './ui.jsx';
 import {clients} from './model.js';
 import {ORDERS} from './Trade.jsx';
-import {dec,labels,ledgerRows} from './ledger.js';
+import {dec,labels,ledgerRows,salesReference} from './ledger.js';
 import './finance.css';
 
 const views = [['receive','客户应收'],['pay','品牌应付'],['funds','客户资金']];
@@ -21,7 +21,7 @@ function fundRows(day, canSeeCredit) {
     const known=record && day>=record.day ? record : null;
     const credit=canSeeCredit ? known?.credit : undefined;
     const deposit=known?.deposit, advance=known?.advance;
-    return {name:client.name,no:client.id,credit,deposit,advance,asof:record?.day,
+    return {name:client.name,clientId:client.id,no:client.id,credit,deposit,advance,asof:record?.day,
       hasRecord:[credit,deposit,advance].some(n=>n!=null)};
   });
 }
@@ -33,7 +33,7 @@ function Value({amount}) {
 
 function LedgerDetail({item,verb,onClose,sales}) {
   return <Drawer title={item.name} subtitle={'禾序示例台账 · '+item.no} onClose={onClose}
-    footer={<>{sales&&<Button kind="plain" onClick={sales}>查看客户销售依据</Button>}<Button kind="primary" onClick={onClose}>返回列表</Button></>}>
+    footer={<>{sales&&<Button kind="plain" onClick={sales}>查看客户同期销售参考</Button>}<Button kind="primary" onClick={onClose}>返回列表</Button></>}>
     <div className="fx-sheet">
       <div className="fx-balance"><div className="between"><span>台账待{verb}</span><Tag tone={tones[item.state]}>{item.state}</Tag></div><strong>{money(item.left)}</strong></div>
       <dl><dt>应{verb}金额</dt><dd>{money(item.amount)}</dd><dt>已{verb}金额</dt><dd>{money(item.paid)}</dd><dt>登记日</dt><dd>{item.start}</dd><dt>到期日</dt><dd>{item.due}</dd></dl>
@@ -45,19 +45,26 @@ function LedgerDetail({item,verb,onClose,sales}) {
   </Drawer>;
 }
 
-function SalesDetail({day,company,onClose,openOrder}) {
+function SalesDetail({day,rows,onClose,openOrder}) {
   const [lookup,setLookup]=useState('');
-  const orders = ORDERS.filter(order=>order.date<=day && order.date.slice(0,7)===day.slice(0,7) && (!company||order.company===company)&&
-    [order.no,order.sku,order.name,order.company].join(' ').toLowerCase().includes(lookup.trim().toLowerCase()));
-  return <Drawer title="销售依据" subtitle={(company||'全部客户')+' · 月初至 '+day} onClose={onClose}
+  const companies=new Map(rows.filter(r=>r.clientId).map(r=>[r.clientId,r.name]));
+  const scope=companies.size===1 ? companies.values().next().value : '台账内 '+companies.size+' 家客户';
+  const orders=salesReference(ORDERS,rows,day,lookup);
+  const canceled=orders.filter(order=>order.status==='已取消').length;
+  return <Drawer title="同期销售参考" subtitle={scope+' · '+day.slice(0,8)+'01 至 '+day} onClose={onClose}
     footer={<Button kind="primary" onClick={onClose}>返回核对</Button>}>
     <div className="fx-sheet">
-      <p className="fx-note">这里展示终端销售额，含取消单。销售金额不计入待收或待付。</p>
-      <div className="fx-lookup"><input type="search" aria-label="查找销售依据" placeholder="搜索客户、商品或订单号" value={lookup} onChange={e=>setLookup(e.target.value)}/><span>{orders.length} 单</span></div>
-      {orders.length===0&&<p className="empty">所选范围暂无销售单。</p>}
+      {companies.size>1&&<p>{[...companies.values()].join('、')}</p>}
+      <p className="fx-note">示例销售单从 12 月 8 日起，含取消单，仅供核对。销售单未与应收单逐笔关联，销售额不计入待收金额。</p>
+      <div className="fx-lookup">
+        <input type="search" aria-label="查找同期销售" placeholder="搜索客户、商品或订单号" value={lookup} onChange={e=>setLookup(e.target.value)}/>
+        <span>{orders.length} 单</span>
+        {canceled>0&&<span>含 {canceled} 单已取消</span>}
+      </div>
+      {orders.length===0&&<p className="empty">{lookup.trim()?'没有符合条件的销售单。':'所选范围暂无销售单。'}</p>}
       {orders.map(order=><button type="button" className="fx-sale" key={order.no} onClick={()=>openOrder(order.no)}>
         <span><b>{order.name}</b><small>{order.company} · {order.date}</small><small>{order.no} · {order.status}</small></span>
-        <strong>{money(order.amount)}</strong><IconChevronRight size={16}/>
+        <strong>{Number.isSafeInteger(order.amount)?money(order.amount):'金额未获取'}</strong><IconChevronRight size={16}/>
       </button>)}
     </div>
   </Drawer>;
@@ -65,15 +72,15 @@ function SalesDetail({day,company,onClose,openOrder}) {
 
 function SourceDetail({day,isPay,onClose}) {
   const doc=isPay?'供应商应付单':'销售财务单';
-  return <Drawer title="核对依据" subtitle={'月初至 '+day+' · 模拟同步结果'} onClose={onClose}
+  return <Drawer title="核对依据" subtitle={'月初至 '+day+' · 预览数据范围'} onClose={onClose}
     footer={<Button kind="primary" onClick={onClose}>返回核对</Button>}>
     <div className="fx-sheet">
       <h3>禾序往来台账</h3><p>仅汇总所选日期前及当日已登记的单据和收付款。每笔待结金额可在明细中核对。</p>
       <h3>吉客云{isPay?'供应商':'客户'}余额</h3>
-      <p className="fx-note">余额查询失败，暂无可核实的余额。本页保留禾序台账，并单独标出未获取的项目。</p>
+      <p className="fx-note">预览没有读取吉客云余额。金额仅来自本页的示例台账。</p>
       <h3>吉客云{doc}</h3>
-      <dl><dt>{isPay?'单据日期':'创建日期'}</dt><dd>{day.slice(0,7)}-01 至 {day}</dd><dt>来源代码</dt><dd>{isPay?'2, 11, 12, 13, 21, 22':'18'}</dd><dt>匹配单据</dt><dd>0 笔</dd></dl>
-      <p className="muted">只代表本期所选来源没有匹配原单，无法据此确认欠款已结清。</p>
+      <dl><dt>{isPay?'单据日期':'创建日期'}</dt><dd>{day.slice(0,7)}-01 至 {day}</dd><dt>来源代码</dt><dd>{isPay?'2, 11, 12, 13, 21, 22':'18'}</dd><dt>匹配单据</dt><dd>未接入</dd></dl>
+      <p className="muted">预览未查询财务原单，无法据此确认欠款已结清。</p>
     </div>
   </Drawer>;
 }
@@ -95,22 +102,24 @@ function FundsDetail({item,day,canSeeCredit,onClose}) {
   </Drawer>;
 }
 
-export function Finance({route,go,day,role,setDay,scopeClient,clearClient}) {
+export function Finance({route,go,day,role,setDay,scopeClient,clearClient,last}) {
   const view=views.some(([k])=>k===route.view)?route.view:'receive';
   const isPay=view==='pay',funds=view==='funds',verb=labels[view],canSeeCredit=role==='finance';
   const [query,setQuery]=useState('');
   const [state,setState]=useState(route.status||'');
-  const company=!isPay && route.q!=='' ? scopeClient : '';
+  const clientId=!isPay && route.q!=='' ? last?.client : null;
+  const company=clientId ? scopeClient : '';
   const [drawer,setDrawer]=useState(null);
   const close=()=>setDrawer(null);
   useEffect(()=>{setQuery('');setState(route.status||'');setDrawer(null)},[route.q,route.status,view,role]);
+  useEffect(()=>setDrawer(null),[day,clientId]);
   const date=day;
   const entries=funds?fundRows(date,canSeeCredit):ledgerRows(view,date);
   const term=query.trim().toLowerCase();
-  const filtered=entries.filter(row=>(!company||row.name===company)&&[row.name,row.no].some(v=>v.toLowerCase().includes(term))&&(!state||row.state===state));
+  const filtered=entries.filter(row=>(!clientId||row.clientId===clientId)&&[row.name,row.no].some(v=>v.toLowerCase().includes(term))&&(!state||row.state===state));
   const pending=filtered.reduce((s,r)=>s+(r.left||0),0);
   const overdue=filtered.filter(r=>r.state==='已逾期').reduce((s,r)=>s+r.left,0);
-  const openSales=company=>setDrawer({kind:'sales',company});
+  const openSales=rows=>setDrawer({kind:'sales',rows});
   const show=entry=>setDrawer({kind:funds?'funds':'ledger',item:entry});
   const dateLabel=<DayPick label="财务截至日期" day={date} setDay={setDay} />;
   return <div className="stack fx-root">
@@ -120,7 +129,7 @@ export function Finance({route,go,day,role,setDay,scopeClient,clearClient}) {
       <div><span>{query.trim()||state||company?'筛选':'台账'}待{verb}合计</span><strong>{filtered.length?money(pending):'无记录'}</strong></div>
       <div><span>逾期待{verb}</span><strong className={overdue?'fx-overdue':''}>{filtered.length?money(overdue):'无记录'}</strong></div>
       <div><span>吉客云{isPay?'供应商':'客户'}余额</span><strong className="fx-unread"><IconAlertCircle size={16}/>未获取</strong></div>
-      <div><span>本月{isPay?'应付原单':'销售财务原单'}</span><strong>0 笔</strong></div>
+      <div><span>本月{isPay?'应付原单':'销售财务原单'}</span><strong className="fx-unread">未接入</strong></div>
       <Button kind="link" onClick={()=>setDrawer({kind:'source'})}>核对依据<IconChevronRight size={15}/></Button>
     </section>}
     <section className="panel fx-book">
@@ -128,9 +137,12 @@ export function Finance({route,go,day,role,setDay,scopeClient,clearClient}) {
         <h2>{funds?'资金明细':'往来台账'}<span className="muted" aria-live="polite">{filtered.length} {funds?'家':'笔'}</span></h2>
         <div className="fx-actions">
           {company&&<Button kind="soft" onClick={clearClient}>{company} ×</Button>}<label className="fx-search"><IconSearch size={16}/><input type="search" placeholder={funds?'搜索客户':'往来单位或单号'} aria-label={funds?'搜索资金客户':'筛选往来单位或单号'} value={query} onChange={e=>setQuery(e.target.value)}/></label>
-          {!funds&&<><select aria-label="台账状态" value={state} onChange={e=>setState(e.target.value)}>
+          {!funds&&<select aria-label="台账状态" value={state} onChange={e=>setState(e.target.value)}>
             <option value="">全部状态</option>{['已逾期','待'+verb,'已结清'].map(k=><option key={k}>{k}</option>)}
-          </select><Button kind="plain" onClick={()=>openSales(company||'')}><IconClipboardList size={16}/>销售依据</Button></>}
+          </select>}
+          {view==='receive'&&<Button kind="plain" disabled={!filtered.some(row=>row.clientId)} onClick={()=>openSales(filtered)}>
+            <IconClipboardList size={16}/>同期销售参考
+          </Button>}
           {funds&&!canSeeCredit&&<span className="fx-lock"><IconLock size={15}/>授信仅财务可见</span>}
         </div>
       </div>
@@ -149,8 +161,8 @@ export function Finance({route,go,day,role,setDay,scopeClient,clearClient}) {
       {funds&&<p className="fx-caption">仅列已确认的金额。无凭证表示数据未知，未按零处理。</p>}
     </section>
     {drawer?.kind==='source'&&<SourceDetail day={date} isPay={isPay} onClose={close}/>}
-    {drawer?.kind==='ledger'&&<LedgerDetail item={drawer.item} verb={verb} onClose={close} sales={!isPay?()=>openSales(drawer.item.name):null}/>}
+    {drawer?.kind==='ledger'&&<LedgerDetail item={drawer.item} verb={verb} onClose={close} sales={view==='receive'&&drawer.item.clientId?()=>openSales([drawer.item]):null}/>}
     {drawer?.kind==='funds'&&<FundsDetail item={drawer.item} day={date} canSeeCredit={canSeeCredit} onClose={close}/>}
-    {drawer?.kind==='sales'&&<SalesDetail day={date} company={drawer.company} onClose={close} openOrder={q=>go({page:'trade',view:'orders',q})}/>}
+    {view==='receive'&&drawer?.kind==='sales'&&<SalesDetail day={date} rows={drawer.rows} onClose={close} openOrder={q=>go({page:'trade',view:'orders',q})}/>}
   </div>;
 }

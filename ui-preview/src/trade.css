@@ -95,3 +95,17 @@
 .hx-controls .hx-company{background:#edf5f1;min-height:36px;padding-inline:10px}
 .hx-stock .hx-conflict .hx-transfer{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin-top:9px}
 .hx-transfer .btn{border-color:#e2ca9d;color:#754402}
+.hx-warehouse small{display:block;margin-top:3px}
+.hx-fulfill{border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.hx-fulfill .hx-bar:first-child{margin-top:0}
+.hx-fulfill .hx-actions{margin-top:10px}
+.hx-fulfill .hx-qty input[type=number]{max-width:110px}
+.hx-trade .hx-short{color:#90460e;font-weight:600}
+.hx-plan-line button{flex-wrap:wrap;justify-content:flex-start}
+.hx-plan-line button:disabled{cursor:not-allowed;opacity:1;background:#f4f6f5;color:#64766f}
+.hx-stock .hx-note,.hx-stock .hx-warning,.hx-stock-dialog .drawer-head{overflow-wrap:anywhere}
+.hx-stock-dialog .drawer-footer{flex-wrap:wrap;gap:8px}
+@media(max-width:445px){
+  .hx-stock-dialog .drawer-footer{display:grid;grid-template-columns:1fr 1fr}
+  .hx-stock-dialog .drawer-footer .btn:only-child{grid-column:1/-1}
+}

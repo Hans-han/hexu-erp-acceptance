@@ -5,7 +5,7 @@ import {Overview,clientRoute} from './Overview.jsx'
 import {accountList} from './reporting.js'
 import {adTarget,nextScope} from './viewScope.js'
 import {Ads} from './Ads.jsx'
-import {Trade,stockSnapshot,ORDERS} from './Trade.jsx'
+import {Trade,stockSnapshot,ORDERS,subscribeStock} from './Trade.jsx'
 import {Finance} from './Finance.jsx'
 import {Button,Tag,Modal,Drawer,Close,DayPick,money} from './ui.jsx'
 import './shell.css'
@@ -61,7 +61,9 @@ function Finder({go,close,role,last,recent,day,pick}){
  const ref=useRef()
  useEffect(()=>{ref.current?.querySelector('.chosen')?.scrollIntoView({block:'nearest'})},[idx,q])
  function key(e){
-  if(e.nativeEvent.isComposing||!options.length)return
+  if(e.nativeEvent.isComposing)return
+  if(e.key==='Escape'){e.preventDefault();close();return}
+  if(!options.length)return
   if(e.key==='Enter'){e.preventDefault();go(options[idx].r)}
   if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();select((idx+(e.key==='ArrowUp'?-1:1)+options.length)%options.length)}
  }
@@ -81,7 +83,7 @@ function Preferences({role,setRole,close,go,open,clear}){
   <div className="stack extras">
    <div><h3>模拟岗位</h3><p className="sub">切换后可在“财务 → 客户资金”对比授信列。</p></div>
    <div className="switch-role">{[['ops','开团编辑','可建团次草稿，授信隐藏'],['finance','财务','可查授信与资金明细']].map(([k,l,desc])=><button key={k} aria-pressed={role===k} onClick={()=>setRole(k)}><span>{l}<small>{desc}</small></span>{role===k&&<IconCheck size={19}/>}</button>)}</div>
-   <div className="explore"><h3>独立交互预览</h3><p>客户、账户与金额均为虚构示例，不读写正式账套。广告数据截至 12 月 14 日，销售单覆盖 12 月 8 日至 14 日。试算、草稿、模拟锁定和岗位只在当前页面有效。</p>
+   <div className="explore"><h3>独立交互预览</h3><p>客户、账户与金额均为虚构示例，不读写正式账套。广告数据截至 12 月 14 日，销售单覆盖 12 月 8 日至 14 日。试算、草稿、预占、模拟锁定和发货只在当前页面有效，刷新后清空。</p>
    <Button kind="link" onClick={()=>open('helper')}><IconSparkles size={16}/>体验业务助手 <IconArrowRight size={15}/></Button></div>
    <div><h3>系统管理</h3><p className="sub">以下仅展示入口位置，预览不连接外部服务。</p>
     {[['平台连接与数据任务','千川与吉客云同步记录、失败原因和重试入口。'],['账号与岗位','岗位分配、权限与密码管理。'],['手机与飞书','移动端入口、飞书连接及日报设置。']].map(([l,d])=><details className="setting-info" key={l}><summary>{l}</summary><p>{d}</p></details>)}</div>
@@ -107,6 +109,7 @@ function Shell(){
  const [overlay,open]=useState(''),[role,switchRole]=useState('ops'),[recent,setRecent]=useState([])
  const [directory,setDirectory]=useState(directoryDefault),[rates,setRates]=useState({}),[message,say]=useState('')
  const [,refreshStock]=useState(0)
+ useEffect(()=>subscribeStock(()=>refreshStock(n=>n+1)),[])
  const timer=useRef(),close=()=>open(''),page=route.page
  const scopeClient=clients.find(c=>c.id===last?.client)?.name||''
  function toast(msg){clearTimeout(timer.current);say(msg);timer.current=setTimeout(()=>say(''),2800)}
@@ -133,7 +136,8 @@ function Shell(){
   const order=r.page==='trade'&&r.view==='orders'&&ORDERS.find(o=>o.no===r.q)
   if(order && order.date>next.day){toast('订单晚于截止日，请先调整业务日期');return}
   if(order || r.page==='finance'&&r.q){
-   const company=clients.find(c=>c.name===(order?.company||r.q))
+   const id=order?.clientId||r.clientId
+   const company=clients.find(c=>id?c.id===id:c.name===r.q)
    if(company && company.id!==last?.client) next.last=clientRoute(company)
   }
   if(r.q==='' && (r.page==='finance'||r.view==='orders')) next.last=null

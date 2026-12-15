@@ -101,6 +101,7 @@ class InventoryPlanTests(unittest.TestCase):
                      ordered_on=self.first, status='待发货')
         with self.db:
             trade.enter_order(self.db, order)
+        self.proof('B', 4, False)
         peer = self.draft('B', 4)['items'][0]
         self.assertEqual((peer['pending'], peer['reserved_other'], peer['available'], peer['shortage']), (4,3,3,1))
         with self.assertRaisesRegex(ValueError, '配额不足'), self.db:
@@ -131,6 +132,7 @@ class InventoryPlanTests(unittest.TestCase):
             fulfillment.set_limit(self.db, dict(group_code='old', sku=sku, capacity=10))
             trade.enter_order(self.db, dict(source_id='A1', order_no='1', group_code='old',
                               sku=sku, qty=3, ordered_on=self.day(-2), status='待发货'))
+        self.proof('B', 7, False)
         self.assertEqual(self.draft('B', 7)['items'][0]['available'], 7)
         with self.assertRaisesRegex(ValueError, '已结束'):
             self.draft('old', 10)
@@ -246,6 +248,222 @@ class InventoryPlanTests(unittest.TestCase):
             fulfillment.set_limit(self.db, dict(group_code='A', sku=sku, capacity=9))
         with self.assertRaisesRegex(ValueError, '未绑定'):
             self.draft('B', 2)
+
+    def proof(self, group, qty, included):
+        draft = self.draft(group, qty)
+        self.assertFalse(draft['can_confirm'])
+        line = draft['items'][0]
+        self.assertIsNone(line['available'])
+        items = [dict(sku=line['sku'], capacity=qty)]
+        args = dict(token=line['unresolved'][0]['token'], included=included, reference='DOC-1')
+        with self.assertRaises(PermissionError):
+            plan.reconcile(self.db, group, items, actor_id=self.uid, **args)
+        plan.reconcile(self.db, group, items, actor_id=self.ids['owner'], **args)
+
+    def test_shipment_never_releases_units_until_evidence_matches_new_status(self):
+        self.publish(age=1)
+        sku = self.group('A', start=0)
+        self.group('B', start=0)
+        self.lock(self.draft('A', 10))
+        order = dict(source_id='A1', order_no='1', group_code='A', sku=sku, qty=10,
+                     ordered_on=self.day(0), status_on=self.day(0), status='待发货')
+        with self.db:
+            trade.enter_order(self.db, order)
+        self.proof('B', 1, False)
+        self.assertEqual(self.draft('B', 1)['items'][0]['available'], 0)
+        with self.db:
+            trade.enter_order(self.db, dict(order, status='已发货'))
+        draft = self.draft('B', 10)
+        self.assertEqual(draft['items'][0]['shipped'], 10)
+        with self.assertRaisesRegex(ValueError, '尚未核实'):
+            self.lock(draft)
+        self.proof('B', 10, False)
+        self.assertEqual(self.draft('B', 10)['items'][0]['available'], 0)
+        self.publish(0)
+        self.proof('B', 1, True)
+        self.assertEqual(self.draft('B', 1)['items'][0]['available'], 0)
+
+    def test_pending_already_deducted_not_counted_twice(self):
+        sku = self.group('A')
+        self.group('B')
+        self.lock(self.draft('A', 4))
+        with self.db:
+            trade.enter_order(self.db, dict(source_id='A1', order_no='1', group_code='A',
+                              sku=sku, qty=4, ordered_on=self.first, status='待发货'))
+        old = self.draft('B', 6)['items'][0]['unresolved'][0]['token']
+        self.publish(6)
+        with self.assertRaisesRegex(ValueError, '重新核对'):
+            plan.reconcile(self.db, 'B', [dict(sku=sku, capacity=6)], actor_id=self.ids['owner'],
+                           token=old, included=True, reference='STALE')
+        self.proof('B', 6, True)
+        draft = self.draft('B', 6)
+        self.assertEqual(draft['items'][0]['available'], 6)
+        self.assertEqual(self.lock(draft)['count'], 1)
+
+    def test_holds_release_expiry_conversion_and_permissions(self):
+        sku = self.group('A')
+        self.group('B')
+        items = [dict(sku=sku, capacity=8)]
+        def reserve():
+            return plan.hold(self.db, 'A', items, actor_id=self.uid, minutes=1,
+                             revision=self.draft('A', 8)['revision'])['hold_id']
+        token = reserve()
+        self.assertEqual(self.draft('B', 3)['items'][0]['available'], 2)
+        with self.assertRaisesRegex(ValueError, '先释放'):
+            self.lock(self.draft('A', 9))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, '单仓入口'), self.db:
+            trade.enter_order(self.db, dict(source_id='A1', order_no='1', group_code='A', sku=sku,
+                              qty=1, ordered_on=self.first, status='待发货'))
+        with self.assertRaises(PermissionError):
+            plan.release(self.db, 'A', actor_id=self.ids['preview'], hold_id=token)
+        with self.assertRaises(ValueError):
+            plan.release(self.db, 'A', actor_id=self.uid, hold_id='wrong')
+        self.assertEqual(plan.release(self.db, 'A', actor_id=self.uid, hold_id=token)['count'], 1)
+        self.assertTrue(self.draft('B', 10)['can_confirm'])
+        token = reserve()
+        with patch.object(catalog, 'now', return_value=self.now+dt.timedelta(minutes=2)):
+            self.assertTrue(self.draft('B', 10)['can_confirm'])
+            with self.assertRaises(ValueError):
+                plan.release(self.db, 'A', actor_id=self.uid, hold_id=token)
+            reserve()
+            self.lock(self.draft('A', 8))
+            self.assertEqual(self.draft('B', 3)['items'][0]['available'], 2)
+
+    def test_split_dispatch_uses_actual_warehouse_and_blocks_old_order(self):
+        stamp = self.now.strftime(catalog.TIME_FORMAT)
+        self.snapshot = catalog.merge_snapshot(None, dict(start=stamp, end=stamp, observed_at=stamp,
+            rows=[item(1, 38), item(1, 14, quantityId=3, warehouseId='3',
+                                    warehouseName='二仓', warehouseCode='003')]))
+        jackyun_report.publish(self.path, self.snapshot)
+        sku = self.group('A', start=0)
+        self.group('B', start=0)
+        parts = [dict(quantity_id='2', capacity=28), dict(quantity_id='3', capacity=7)]
+        items = [dict(sku=sku, capacity=35, parts=parts)]
+        for wrong in ([parts[0]]*2, parts[:1], [dict(quantity_id='2', capacity=True)]):
+            with self.assertRaises(ValueError):
+                plan.preview(self.db, 'A', [dict(items[0], parts=wrong)], actor_id=self.uid)
+        review = plan.preview(self.db, 'A', items, actor_id=self.uid)
+        plan.confirm(self.db, 'A', items, actor_id=self.uid, revision=review['revision'])
+        with self.assertRaisesRegex(sqlite3.IntegrityError, '单仓入口'), self.db:
+            fulfillment.set_limit(self.db, dict(group_code='A', sku=sku, capacity=99))
+        with self.assertRaisesRegex(ValueError, '配额不足'), self.db:
+            trade.enter_order(self.db, dict(source_id='A1', order_no='1', group_code='A', sku=sku,
+                              qty=1, ordered_on=self.day(0), status='待发货'))
+        self.assertEqual(self.draft('B', 10)['items'][0]['available'], 10)
+        def secondary():
+            lines = [dict(sku=sku, capacity=8, parts=[dict(quantity_id='3', capacity=8)])]
+            return plan.preview(self.db, 'B', lines, actor_id=self.uid)['items'][0]
+        self.assertEqual(secondary()['shortage'], 1)
+        def dispatch(qty, status):
+            return plan.dispatch(self.db, 'A', sku, '3', source_id='D1', qty=qty, status=status, actor_id=self.uid)
+        with self.assertRaisesRegex(ValueError, '不足'):
+            dispatch(8, '待发货')
+        self.assertEqual(dispatch(7, '待发货')['count'], 1)
+        self.assertTrue(dispatch(7, '待发货')['duplicate'])
+        self.assertEqual(dispatch(7, '已发货')['count'], 1)
+        with self.assertRaises(ValueError):
+            dispatch(7, '已取消')
+        self.assertIsNone(secondary()['available'])
+        self.assertEqual(self.draft('B', 10)['items'][0]['available'], 10)
+        self.lock(self.draft('B', 10))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, '来源行'), self.db:
+            trade.enter_order(self.db, dict(source_id='D1', order_no='1', group_code='B', sku=sku,
+                              qty=1, ordered_on=self.day(0), status='待发货'))
+        with self.db:
+            result = trade.enter_order(self.db, dict(source_id='D2', order_no='2', group_code='B', sku=sku,
+                              qty=1, ordered_on=self.day(0), status='已发货'))
+            fulfillment.reverse_dispatch(self.db, dict(order_id=result['id'], ref='VERIFY-1',
+                reason='错误测试记录', occurred_on=self.day(0), confirmed_unshipped=True, _actor='sales'))
+        self.assertEqual(self.draft('B', 10)['items'][0]['available'], 10)
+        with self.assertRaisesRegex(ValueError, '撤销'):
+            plan.dispatch(self.db, 'A', sku, '2', source_id='D2', qty=1, status='待发货', actor_id=self.uid)
+        with self.db:
+            self.db.execute('UPDATE fin_control SET closed_through=?', (self.day(0),))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, '关闭'):
+            plan.dispatch(self.db, 'A', sku, '2', source_id='D3', qty=1, status='待发货', actor_id=self.uid)
+
+    def test_hold_default_and_owner_mismatch(self):
+        sku = self.group('A')
+        items = [dict(sku=sku, capacity=8)]
+        review = self.draft('A', 8)
+        with patch.object(catalog, 'now', return_value=self.now):
+            hold = plan.hold(self.db, 'A', items, actor_id=self.uid, revision=review['revision'])
+        self.assertEqual(hold['expires'], (self.now.replace(tzinfo=None)+dt.timedelta(minutes=15)).isoformat())
+        stamp = self.now.strftime(catalog.TIME_FORMAT)
+        with self.assertRaisesRegex(ValueError, '货主不一致'):
+            catalog.merge_snapshot(None, dict(start=stamp, end=stamp, observed_at=stamp,
+                rows=[item(1, 10), item(1, 100, quantityId=3, ownerId='902', warehouseId='3')]))
+        base = self.snapshot['rows'][0]
+        changed = dict(base, ownerId='902', quantityId='3', warehouseId='3')
+        with self.assertRaisesRegex(ValueError, '不一致'):
+            plan.alloc.validate_split([dict(quantity_id='3', capacity=8)], 8, base, {'3': changed})
+
+    def split(self, code='A'):
+        sku = self.group(code, start=0)
+        items = [dict(sku=sku, capacity=10, parts=[dict(quantity_id='2', capacity=10)])]
+        review = plan.preview(self.db, code, items, actor_id=self.uid)
+        plan.confirm(self.db, code, items, actor_id=self.uid, revision=review['revision'])
+        return sku
+
+    def test_cancel_remaining_does_not_cancel_pending_or_shipped(self):
+        sku = self.split()
+        self.group('B', start=0)
+        def stop(ref='cancel-1', actor=None):
+            return plan.cancel_remaining(self.db, 'A', sku, '2', actor_id=actor or self.uid, request_id=ref)
+        def send(ref, qty, status):
+            return plan.dispatch(self.db, 'A', sku, '2', actor_id=self.uid, source_id=ref, qty=qty, status=status)
+        send('P1', 4, '待发货')
+        send('P2', 3, '待发货')
+        with self.assertRaises(PermissionError):
+            stop(actor=self.ids['preview'])
+        self.assertEqual(stop()['released'], 3)
+        with self.assertRaisesRegex(ValueError, '取消剩余'):
+            send('P3', 1, '已发货')
+        with self.assertRaisesRegex(ValueError, '其他请求'):
+            stop('cancel-2')
+        with self.assertRaisesRegex(ValueError, '不一致'):
+            stop(actor=self.ids['owner'])
+        self.proof('B', 3, False)
+        self.proof('B', 3, False)
+        self.assertEqual(self.draft('B', 3)['items'][0]['available'], 3)
+        send('P1', 4, '已取消')
+        self.assertEqual(self.draft('B', 7)['items'][0]['available'], 7)
+        send('P2', 3, '已发货')
+        self.assertIsNone(self.draft('B', 7)['items'][0]['available'])
+        self.proof('B', 7, False)
+        self.assertEqual(self.draft('B', 7)['items'][0]['available'], 7)
+        again = stop()
+        self.assertTrue(again['duplicate'])
+        self.assertEqual((again['released'], again['count']), (3, 0))
+        trace = self.db.execute("SELECT details FROM erp_trace WHERE action='inventory_plan.cancel_remaining' ORDER BY id").fetchall()
+        self.assertEqual(len(trace), 2)
+        self.assertIn('cancel-1', trace[0][0])
+        with self.db:
+            self.db.execute('UPDATE fin_control SET closed_through=?', (self.day(0),))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, '关闭'):
+            stop()
+
+    def test_protected_legacy_window_limits_and_unallocated_orders(self):
+        sku = self.split()
+        alias = self.group('B', start=0, alias=True)
+        self.group('C', start=0, bound=False)
+        self.assertFalse(self.draft('B', 10)['can_confirm'])
+        for group, code in [('B',alias), ('C',sku)]:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, '单仓入口'), self.db:
+                trade.enter_order(self.db, dict(source_id='O1', order_no='1', group_code=group, sku=code,
+                                  qty=10, ordered_on=self.day(0), status='待发货'))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, '单仓入口'), self.db:
+                fulfillment.set_limit(self.db, dict(group_code=group, sku=code, capacity=10))
+        plan.cancel_remaining(self.db, 'A', sku, '2', actor_id=self.uid, request_id='cancel')
+        self.lock(self.draft('B', 10))
+        for group in ('A','B'):
+            for data in [dict(starts_on=self.day(-2), ends_on=self.day(-1)),
+                         dict(starts_at=self.day(0)+'T01:00', ends_on=self.day(4))]:
+                with self.assertRaisesRegex(sqlite3.IntegrityError, '档期'), self.db:
+                    promotions.update_window(self.db, dict(data, group_code=group))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, '单仓入口'), self.db:
+            fulfillment.set_limit(self.db, dict(group_code='B', sku=alias, capacity=20))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM inv_permit').fetchone()[0], 0)
 
 
 if __name__ == '__main__':

@@ -60,7 +60,7 @@ function ResumeClient({last,day,go}){
  const client=clients.find(c=>c.id===last.client)
  const ids=last.account?[last.account]:idsOf(client)
  const report=period(ids,day)
- const known=ORDERS.some(o=>o.company===client.name && o.date<=day)
+ const known=ORDERS.some(o=>o.clientId===client.id && o.date<=day)
  return <div className="resume-client">
   <strong>{client.name} · {last.account?'尾号 '+last.account.slice(-4):'全部账户'}</strong>
   <Button kind="link" onClick={()=>go({...last,view:'daily'})}>日耗 {money(cost(ids,day))}</Button>
@@ -78,7 +78,7 @@ export function Overview({day,setDay,go,last}){
  const tasks=[]
  if(due.length) tasks.push([IconClockDollar,'amber','跟进逾期应收',
    (due.length===1?due[0].name:due.length+' 笔')+' · '+money(due.reduce((n,r)=>n+r.left,0)),
-   {page:'finance',view:'receive',q:due.length===1?due[0].name:'',status:'已逾期'}])
+   {page:'finance',view:'receive',clientId:due.length===1?due[0].clientId:null,q:due.length===1?due[0].name:'',status:'已逾期'}])
  if(empty) tasks.push([IconPackageOff,'red','核对缺货商品',empty.name+' · 当前可用 0 件',{page:'trade',view:'stock',q:empty.sku}])
  if(newAccount) tasks.push([IconCalendarMonth,'green','核对新户返点',newAccount.client.name+' · 参照期无消耗',
    {...clientRoute(newAccount.client,'rebate',newAccount.id),rebatePeriod:'weekly'}])

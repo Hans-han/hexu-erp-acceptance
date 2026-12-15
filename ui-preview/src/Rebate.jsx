@@ -35,10 +35,25 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
   const selected=range || defaults(day)
   const {start,end,refStart,refEnd}=selected
   const auto=report(ids,day,selected,pct)
-  const [manual,choose]=useState(null)
-  const custom=manual?.key===JSON.stringify(selected)
-  const r=custom?manualTrial(manual.now,manual.prior,auto.days,auto.refDays,pct):auto
-  const enterManual=()=>choose({key:JSON.stringify(selected),now:auto.total==null?'':(auto.total/100).toFixed(2),prior:auto.refTotal==null?'':(auto.refTotal/100).toFixed(2)})
+  const [manual, choose] = useState(null)
+  const scope = JSON.stringify([ids, day, selected])
+  const custom = manual !== null && manual.scope === scope
+  const toYuan = (cents) => cents == null ? '' : (cents / 100).toFixed(2)
+  const enterManual = () =>
+    choose({
+      scope,
+      now: toYuan(auto.total),
+      prior: toYuan(auto.refTotal),
+      pct,
+    })
+  const activePct = custom ? manual.pct : pct
+  const r = custom
+    ? manualTrial(manual.now, manual.prior, auto.days, auto.refDays, activePct)
+    : auto
+  const changePct = (next) => {
+    if (custom) choose((m) => (m && m.scope === scope ? { ...m, pct: next } : m))
+    else setPct(next)
+  }
   const delta=r.growth==null?null:r.growth.toFixed(2)+'%'
   const warn=r.invalidPct
   const lines=[
@@ -55,7 +70,7 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
     <div className="rb-body">
       {custom&&<div className="manual-block"><div className="between"><b>手动试算 · 仅本次有效</b><Button kind="link" onClick={()=>choose(null)}>恢复自动核算</Button></div>
        <div className="rb-inputs">{[['prior','参照期'],['now','激励期']].map(([k,l])=><label key={k}>{l}总消耗（元）<input type="text" inputMode="decimal" placeholder="输入金额" maxLength={16} value={manual[k]} onChange={e=>choose({...manual,[k]:e.target.value})}/></label>)}</div>
-       <small>调整周期、切换账户或离开本页后恢复自动核算。</small></div>}
+       <small>本次修改的消耗和扣点只用于试算。调整周期、切换账户或离开本页会恢复原值。</small></div>}
       <div className="rb-result">
         <div className="rb-total">
           <span>平台返点合计</span>
@@ -66,8 +81,8 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
           <label htmlFor="rb-pct">对客扣点<span>（选填）</span></label>
           <div className="row">
             <div className="rb-pct"><input id="rb-pct" type="text" inputMode="decimal" placeholder="如 0.5" maxLength="14"
-              aria-invalid={warn} value={pct ?? ''} onChange={e=>setPct(e.target.value)}/><span>%</span></div>
-            {pct!=='' && pct!=null && <Button kind="link" aria-label="清除扣点" onClick={()=>setPct('')}>清除</Button>}
+              aria-invalid={warn} value={activePct ?? ''} onChange={e=>changePct(e.target.value)}/><span>%</span></div>
+            {activePct!=='' && activePct!=null && <Button kind="link" aria-label="清除扣点" onClick={()=>changePct('')}>清除</Button>}
           </div>
           <small className={warn?'rb-warn':''}>{warn?'请输入 0 到 100 之间的百分数':r.deduction==null?'按激励期消耗计算':'返给客户 '+money(r.deduction)}</small>
         </div>
