@@ -139,6 +139,81 @@ def enrich_existing(snapshot, rows):
     return validate_catalog(copy)
 
 
+HOT_BATCH_SIZE = 15
+HOT_BATCHES = 5
+
+
+def _hot_page(reply, barcodes):
+    """Never interpret truncated or unrelated rows as a completed lookup."""
+    if not isinstance(reply, dict) or str(reply.get('code')) != '200':
+        raise ValueError('库存定向复核失败')
+    result = reply.get('result')
+    data = result.get('data') if isinstance(result, dict) else None
+    items = data.get('goodsStockQuantity') if isinstance(data, dict) else None
+    if not isinstance(items, list) or len(items) >= PAGE_SIZE:
+        raise ValueError('库存定向响应不完整')
+    for level in (result, data):
+        total = level.get('totalResults')
+        if total is not None and str(total) != str(len(items)):
+            raise ValueError('库存定向条数不符')
+        if str(level.get('hasNext', '')).lower() in ('1', 'true'):
+            raise ValueError('库存定向查询存在后续记录')
+    if any(not isinstance(r, dict) or r.get('skuBarcode') not in barcodes for r in items):
+        raise ValueError('库存定向响应超出查询范围')
+    return items
+
+
+def apply_hot_rows(snapshot, rows):
+    """Update availability and locks together without advancing the incremental cursor."""
+    copy = validate_catalog(snapshot)
+    if not isinstance(rows, list) or len(rows) > HOT_BATCHES * PAGE_SIZE:
+        raise ValueError("补充库存列表无效")
+    id_keys = ("ownerId", "warehouseId", "skuId", "skuBarcode", "warehouseCode", "ownerName", "goodsNo", "unitName")
+    by_id = {row["quantityId"]: row for row in copy["rows"]}
+    seen = set()
+    for raw in rows:
+        item = normalize(raw)
+        qid = item["quantityId"]
+        if qid in seen:
+            raise ValueError("同一批次重复库存记录")
+        seen.add(qid)
+        old = by_id.get(qid)
+        if old is None or any(old.get(k) != item.get(k) for k in id_keys):
+            continue
+        if old["currentQuantity"] is None or item["currentQuantity"] is None:
+            continue
+        if not item["skuBarcode"] or "," in item["skuBarcode"] or item.get("lockedQuantity") is None:
+            continue
+        if Decimal(old["currentQuantity"]) != Decimal(item["currentQuantity"]):
+            continue
+        old["useQuantity"] = item["useQuantity"]
+        for k in _DETAIL_QUANTITIES:
+            if item.get(k) is None:
+                old.pop(k, None)
+            else:
+                old[k] = item[k]
+    return validate_catalog(copy)
+
+
+def hot_refresh(snapshot, fetch):
+    """Recheck locks on up to 75 known non-zero barcodes; never request an entire warehouse."""
+    baseline = validate_catalog(snapshot)
+    candidates = {}
+    for row in baseline['rows']:
+        barcode = row['skuBarcode']
+        if not barcode or ',' in barcode or not (row['useQuantity'] or row['currentQuantity']):
+            continue
+        rank = 0 if row['useQuantity'] > 0 else 1
+        candidates[barcode] = min(rank, candidates.get(barcode, 1))
+    codes = sorted(candidates, key=lambda code: (candidates[code], code))[:HOT_BATCH_SIZE * HOT_BATCHES]
+    rows = []
+    for offset in range(0, len(codes), HOT_BATCH_SIZE):
+        batch = codes[offset:offset + HOT_BATCH_SIZE]
+        reply = fetch(dict(skuBarcode=','.join(batch), pageIndex=0, pageSize=PAGE_SIZE))
+        rows.extend(_hot_page(reply, batch))
+    return apply_hot_rows(baseline, rows) if rows else baseline
+
+
 def merge_snapshot(previous, batch):
     start, end = batch['start'], batch['end']
     if previous is None:
@@ -303,7 +378,7 @@ def refresh(previous, fetch, *, progress=None):
             raise Pending(f'库存分页未完成，已暂存 {len(rows)} 条，保留旧快照，下轮续查')
 
 
-def run(args):
+def run(args, *, verify_active=False):
     expiry = ts(args.until)
     if now() > expiry:
         print('库存查询授权期已结束，保留上次快照')
@@ -339,16 +414,27 @@ def run(args):
     if result['end'] != prev['end']:
         publish(path, result, group_read=True)
         progress.unlink(missing_ok=True)
+        # Commit the known-good increment first. A delayed optional lookup must
+        # never discard those updates, even when the service is interrupted.
+        if verify_active:
+            try:
+                verified = hot_refresh(result, fetch)
+                changed = sum(a != b for a, b in zip(result['rows'], verified['rows']))
+                if changed:
+                    publish(path, verified, group_read=True)
+                print('库存定向复核更新', changed, '条')
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError, OverflowError, RecursionError):
+                print('库存定向复核未完成，已保留本轮增量', file=sys.stderr)
     print('inventory through', result['end'], 'rows', len(result['rows']), 'changed', result['changed'])
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='仅增量查询库存。需已有本账套的完整初始快照。')
+    parser = argparse.ArgumentParser(description='按修改时间增量查询库存，随后定向复核非零条码。需已有完整初始快照。')
     parser.add_argument('--catalog', required=True)
     parser.add_argument('--cli', required=True)
     parser.add_argument('--until', required=True)
     try:
-        run(parser.parse_args())
+        run(parser.parse_args(), verify_active=True)
     except PagingError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1)

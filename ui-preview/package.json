@@ -8,7 +8,7 @@
     "test": "node --test tests/*.test.mjs",
     "dev": "vite",
     "preview": "vite preview",
-    "verify:release": "npm test && node scripts/verify-assets.mjs && node --test tests/employee.mjs tests/liveEmployee.mjs && cd .. && python3 -B -m unittest test_ui_preview test_live_compact_ads test_order_reader test_order_snapshot test_sales_evidence test_sales_cards test_jky_financial test_live_sources test_jackyun_report test_inventory_plan test_schedule_lock test_group_editor test_inventory_catalog test_pilot_workflows"
+    "verify:release": "npm test && node scripts/verify-assets.mjs && node --test tests/employee.mjs tests/liveEmployee.mjs && cd .. && python3 -B -m unittest test_ui_preview test_live_compact_ads test_order_reader test_order_snapshot test_sales_evidence test_sales_cards test_jky_financial test_live_sources test_jackyun_report test_inventory_plan test_schedule_lock test_group_editor test_inventory_catalog test_inventory_hot test_pilot_workflows"
   },
   "dependencies": {
     "@tabler/icons-react": "^3.35.0",
