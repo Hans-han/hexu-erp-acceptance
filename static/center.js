@@ -14,9 +14,9 @@ const templates={
     prices:{"retail":{"mode":"line_total","field":"customerTotal","allow_missing":true},"supply":{"mode":"group_contract"},"cost":{"mode":"group_contract"}},
   }},
   stock:{mapping:{
-    tenant:"演示租户",
+    tenant:"",
     response:{"code":"code","success":200,"records":"result.data.goodsStockQuantity","warehouseCode":"warehouseCode","skuBarcode":"skuBarcode","available":"useQuantity"},
-    items:[{"warehouseCode":"REMOTE-A","skuBarcode":"SAMPLE-001","sku":"DEMO-SKU","warehouse":"示例代发仓","owner":"示例品牌"}],
+    items:[{"warehouseCode":"","skuBarcode":"","sku":"","warehouse":"","owner":""}],
   }},
   supplier:{mapping:{
     tenant:"与销售同步相同的账套标识",

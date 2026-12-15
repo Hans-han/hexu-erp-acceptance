@@ -103,6 +103,7 @@ class DemoAutoProfitTests(unittest.TestCase):
         self.assertEqual(res["growth"], 6160)
         self.assertEqual(res["customer"], 2310)
         self.assertEqual(res["total"], res["material"] + res["growth"] + res["increment"])
+        self.assertEqual(res["known_platform_cents"], res["total"])
         self.assertEqual(res["profit"], res["total"] - res["customer"])
         self.assertEqual(self._snapshots(), 0)
         no_roll = auto_profit.preview(self.db, dict(
@@ -126,6 +127,7 @@ class DemoAutoProfitTests(unittest.TestCase):
         self.assertEqual(miss["period"]["spend"], 600000)
         self.assertEqual(miss["period"]["missing"], 1)
         self.assertIsNone(miss["profit"])
+        self.assertIsNone(miss["known_platform_cents"])
         self.assertTrue(miss["issues"])
 
         _fill(self.db, "A2", "2026-11-28", [0] * 7 + [100000] * 7)
@@ -172,6 +174,32 @@ class DemoAutoProfitTests(unittest.TestCase):
 
 
 class ProductionAutoProfitTests(unittest.TestCase):
+    def test_agent_partial_rewards_and_discount_are_not_profit(self):
+        db = _new_db("production")
+        self.addCleanup(db.close)
+        with db:
+            ads.account(db, dict(client="甲", account_id="111", wallet_id="111",
+                                 product="巨量千川", start_date="2026-01-01"))
+        _fill(db, "111", "2026-01-01", [1000000,1100000,500000,0,100000000])
+        def calc(day):
+            start = f"2026-01-{day:02d}"
+            ref = f"2026-01-{day-1:02d}"
+            row = auto_profit.preview(db, dict(algorithm="auto_2026", client="甲",
+                product="巨量千川", account_id="111", ref_start=ref, ref_end=ref, start=start, end=start),
+                demo=False, role="viewer", observation_only=True)
+            for k in ("material","customer","total","profit","version"):
+                self.assertIsNone(row[k])
+            return row
+        up = calc(2)
+        self.assertEqual((up["growth"],up["increment"],up["known_platform_cents"]),(7333,1500,8833))
+        self.assertEqual(calc(3)["known_platform_cents"],0)
+        pending = calc(5)
+        self.assertIsNone(pending["known_platform_cents"])
+        self.assertEqual(pending["known_scenarios"], [
+            {"growth":0,"known_platform_cents":1050000},
+            {"growth":1000000,"known_platform_cents":1750000}])
+        self.assertIsNone(calc(6)["known_platform_cents"])
+
     def test_production_pending_without_sources(self):
         db = _new_db("production")
         self.addCleanup(db.close)

@@ -394,7 +394,7 @@ async function display(){
       if(listing.source!=='qianchuan_agent')throw Error('读取代理商数据失败，请重新登录。');
       const accounts=listing.accounts.map(r=>({account_id:r.advertiser_id,client:r.customer,product:'巨量千川'}));
       const recent=listing.accounts.map(r=>r.latest_day).sort().at(-1);
-      root.innerHTML='<section class="stack"><p class="rc-origin">试算依据为千川代理商全域消耗。缺少素材明细与对客条款时，利润显示待核。试算不入账。</p><div data-live-profit></div></section>';
+      root.innerHTML='<section class="stack"><p class="rc-origin">按千川全域消耗试算。平台返给凯美的金额，减去凯美返给客户的金额，才是试算利润。结果不入账。</p><div data-live-profit></div></section>';
       mod.mountProfit(root.querySelector('[data-live-profit]'),ui,accounts,ui.params.get('date')||recent);
     }else if(ui.agentFeed&&['credit','ad-check'].includes(page)&&ui.role==='viewer'){
       root.innerHTML='<section class="panel"><h2>'+esc(pageNames[page])+'</h2><p>当前账号仅可查看千川消耗，授信和文件核对由财务人员处理。</p><a class="btn" href="#reconcile">千川日耗核对</a></section>';
@@ -483,10 +483,10 @@ async function display(){
       const {renderProducts}=await import('./products.js');await renderProducts(page,ui);
     }
     if(version!==revision)return;
-    if(version===revision&&ui.agentFeed&&['orders','inventory','groups','settlements','fulfillment','products','cashdesk','supplier','advances'].includes(page)){
+    if(version===revision&&ui.agentFeed&&['orders','settlements','fulfillment','products','cashdesk','supplier','advances'].includes(page)){
       const note=document.createElement('p');
       note.className='rc-source-note';
-      note.textContent=pageNames[page]+'只显示已入库的真实记录。外部业务数据尚未接入，空表不代表没有业务。';
+      note.textContent=pageNames[page]+'只显示已入库的真实记录。请以业务台账和对应来源的同步记录为准。';
       root.prepend(note);
     }
     const position=displayedTab.scroll;

@@ -753,6 +753,16 @@ def route(environ):
                     LEFT JOIN portal_users pu ON pu.user_id=u.id LEFT JOIN portal_clients pc ON pc.id=pu.client_id
                     LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY u.name""")]}
                 value["clients"]=portal.clients(db)
+            elif method=="GET" and path=="/api/trade/stock" and query.get("include_jackyun")=="1" and not query.get("sku"):
+                value = trade.api(db, method, "/stock", {}, query)
+                value["stock_source"] = center.stock_status(db)
+                report = os.environ.get("ERP_JKY_INVENTORY_FILE")
+                if report and not demo_mode():
+                    from jackyun_report import load_report
+                    try:
+                        value["jackyun"] = load_report(report)
+                    except (ValueError, OSError, RecursionError):
+                        value["report_error"] = True
             elif path=="/api/integrations" and method=="GET":
                 value=integration_api.status(db)
             elif path == "/api/dashboard" and method == "GET":

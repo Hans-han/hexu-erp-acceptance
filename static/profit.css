@@ -159,3 +159,6 @@
   .ap-dates { grid-template-columns: minmax(0,1fr) }
   .ap-period .ap-tag { margin:4px 0 0;display:block;width:fit-content }
 }
+.ap-supplement{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:7px;background:#f0f6f3;color:#245547;font-size:13px}
+.ap-line b.ap-missing{color:#805024;font-size:13px;font-weight:500}
+.ap-hero-side>div{min-width:0;overflow-wrap:anywhere}

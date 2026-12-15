@@ -225,8 +225,8 @@ def preview(db, data, *, demo, role, observation_only=False):
         if demo:
             raise ValueError("演示环境不能读取代理商报表")
         material_ok = customer_ok = False
-        material_source = "缺少已核验的素材明细"
-        customer_source = "对客条款待确认"
+        material_source = "千川消耗报表没有优质和首发素材的消耗明细"
+        customer_source = "未提供该客户的合同返点比例或固定金额"
         issues.extend([material_source, customer_source])
         result = ad_profit.preview(db, dict(base, quality_bps=0, first_bps=0, customer_bps=0))
     elif demo:
@@ -287,7 +287,13 @@ def preview(db, data, *, demo, role, observation_only=False):
         result["total"] = None
         result["profit"] = None
         result.pop("material_summary", None)
-        result.pop("scenarios", None)
+        # Only show discounted comparisons of the available components, never a
+        # full reward or profit based on the calculator's internal zero placeholders.
+        scenarios = result.pop("scenarios", None)
+        if scenarios and not result["unresolved"]:
+            result["known_scenarios"] = [
+                {"growth": s["growth"], "known_platform_cents": s["total"]} for s in scenarios
+            ]
 
     if not customer_ok:
         result["inputs"]["customer_bps"] = None
@@ -305,6 +311,11 @@ def preview(db, data, *, demo, role, observation_only=False):
             item["profit"] = None
         issues.append(f"存在 {unresolved} 项待复核数据，暂不显示总激励与利润")
 
+    result["known_platform_cents"] = None
+    if result["complete"] and not unresolved and not result.get("policy_pending"):
+        components = [result[k] for k in ("growth", "increment", "material") if result[k] is not None]
+        if components:
+            result["known_platform_cents"] = sum(components)
     result["algorithm"] = "auto_2026"
     result["demo"] = demo
     result["material_source"] = material_source

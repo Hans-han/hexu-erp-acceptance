@@ -1,8 +1,7 @@
 export function mountAuto(host, ui, accounts, day) {
   const { esc, money, api, signal, demo, params } = ui;
-  const fmt = v => (v == null ? '待核' : money(v));
-  const bps = v => (v == null ? '待核' : `${Number((v / 100).toFixed(4))}%`);
-  const pct = v => (v == null ? '—' : `${Number(v.toFixed(4))}%`);
+  const bps = v => (v == null ? '未提供' : `${Number((v / 100).toFixed(4))}%`);
+  const pct = v => (v == null ? '—' : `${Number(v.toFixed(6))}%`);
   const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
 
   if (!accounts.length) {
@@ -61,60 +60,101 @@ export function mountAuto(host, ui, accounts, day) {
   function render(row) {
     const { period: p, reference: r, inputs: i } = row;
     const isDemo = Boolean(row.demo ?? demo);
+    const hasUnresolved = (row.unresolved || 0) > 0;
+    const pending = Boolean(row.policy_pending);
+    const completeProfit = Boolean(row.complete && !hasUnresolved && !pending && row.profit != null);
     const issues = [...(row.issues || [])];
     if (!row.complete && !issues.length) issues.push('消耗记录不全，请先核对缺报日期。');
-    const pending = Boolean(row.policy_pending && row.scenarios?.length);
-    const noProfit = !pending && (row.profit == null || !row.complete);
 
-    const heroProfit = pending ? '政策待确认' : (noProfit ? '待核' : money(row.profit));
-    const heroLoss = !pending && !noProfit && row.profit < 0 ? ' ap-loss' : '';
-    const heroSub = row.policy_pending ? '参照期消耗为零，政策待确认。两种七折方案均不入账。' :
-      (noProfit ? '仅显示有依据的分项，待核项目不按零计算。' :
-        '素材返点 ＋ 增速返点 ＋ 增量返点 − 对客返点');
-    modeEl.textContent = (customDates ? '自定义周期' : '最近 '+p.days+' 天与前 '+r.days+' 天')+
-      ' · '+(isDemo&&!customDates&&i.end<day?'最近有账日 ':'截至 ')+i.end;
 
-    const baseCard = (name, range, s, e) => `<div class="ap-base">
-      <div class="ap-base-hd"><strong>${name} · ${range.days}天</strong><span>${esc(s)} 至 ${esc(e)}</span></div>
-      <div class="ap-base-val"><span>${range.missing ? '已报消耗' : '消耗'} ${fmt(range.missing === range.days * range.accounts ? null : range.spend)}</span><span>日均 ${fmt(range.average)}</span></div>
-      ${range.missing ? `<small class="ap-warn">缺 ${range.missing} 个账户日消耗</small>` : ''}
-    </div>`;
+    modeEl.textContent = (customDates ? '自定义周期' : `最近 ${p.days} 天与前 ${r.days} 天`) +
+      ' · ' + (isDemo && !customDates && i.end < day ? '最近有账日 ' : '截至 ') + i.end;
 
-    const line = (title, formula, val, sub = '') => `<div class="ap-line">
-      <div><strong>${title}</strong><small>${esc(formula)}${sub ? ` · ${esc(sub)}` : ''}</small></div>
-      <b>${val}</b>
-    </div>`;
-
-    const scenHtml = pending ? `<div class="ap-scenarios">${row.scenarios.map((s, idx) => `<div class="ap-scen">
-      <strong>${idx === 0 ? '口径一 · 增速不计' : '口径二 · 增速按 1%'}</strong>
-      <span>增速(折前) ${fmt(s.growth)} · 折前合计 ${fmt(s.subtotal)}</span>
-      <span>七折后 ${fmt(s.total)} · 试算利润 <b>${fmt(s.profit)}</b></span>
+    const masked = !row.complete || hasUnresolved;
+    const materialMissing = row.material == null && (i.quality_bps == null || i.first_bps == null);
+    const need = [materialMissing && '优质和首发素材的消耗占比', i.customer_bps == null && i.customer_amount == null && '客户合同返点比例或金额'].filter(Boolean);
+    let heroLabel, heroVal, heroSub;
+    if (masked) {
+      heroLabel = '试算范围不完整';
+      heroVal = !row.complete ? '消耗缺报' : '消耗有差异';
+      heroSub = !row.complete ? '请先补齐下方缺报的账户日，再计算返点。' : '请先核对消耗差异，再计算合计和利润。';
+    } else if (pending) {
+      heroLabel = '参照期消耗为零';
+      heroVal = '两种口径并列试算';
+      heroSub = '平台三项奖励合计后打七折，客户返点不打折。两种结果均不入账。';
+    } else if (completeProfit) {
+      heroLabel = '试算利润';
+      heroVal = money(row.profit);
+      heroSub = '平台返点合计 − 返给客户的金额';
+    } else {
+      heroLabel = materialMissing ? '已算出的平台返点小计' : '平台返点合计';
+      heroVal = money(row.known_platform_cents);
+      heroSub = `增速 ${money(row.growth)} ＋ 增量 ${money(row.increment)}` +
+        (materialMissing ? '，未含素材返点' : ' ＋ 素材 '+money(row.material));
+    }
+    const sideInfo = completeProfit
+      ? '<div><small>平台返点合计</small><b>'+money(row.total)+'</b></div>'
+      : '<div><small>试算利润</small><b>'+(masked?'需先核对消耗':pending?'见两种口径':materialMissing&&row.customer==null?'缺素材和合同':materialMissing?'缺素材数据':'缺客户合同')+'</b></div>';
+    const sideCustomerVal = row.customer != null ? money(row.customer) : !row.complete ? '消耗缺报' : '需合同返点金额或比例';
+    const scenarios = row.scenarios || row.known_scenarios || [];
+    const scenHtml = pending&&!masked ? `<div class="ap-scenarios">${scenarios.map((s, idx) => `<div class="ap-scen">
+      <strong>${idx === 0 ? '口径一 · 不计增速' : '口径二 · 增速按 1%'}</strong>
+      <span>折前增速返点 ${money(s.growth)} · 折前增量返点 ${money(row.increment)}</span>
+      <span>${s.known_platform_cents != null ? '七折后小计（未含素材） '+money(s.known_platform_cents) : '七折后平台返点 '+money(s.total)}</span>
+      ${s.profit != null?'<b>试算利润 '+money(s.profit)+'</b>':''}
     </div>`).join('')}</div>` : '';
 
-    bodyEl.innerHTML = `${isDemo ? '<p class="ap-demo">演示数据 · 素材占比和对客费率为模拟参数，仅供试算。</p>' : ''}
-      ${issues.length ? `<div class="ap-notice">${issues.map(t => `<p>${esc(t)}</p>`).join('')}</div>` : ''}
-      <div class="ap-hero${heroLoss}${noProfit || pending ? ' ap-pending' : ''}">
-        <div class="ap-hero-main"><small>试算利润</small><strong>${heroProfit}</strong><span>${heroSub}</span></div>
+    const growthFormula = pending ? '参照期日均为零，无法计算增速。按两种口径试算。' :
+      !row.complete ? '需补齐两期消耗后计算日均增速' :
+      `激励期消耗 ${money(p.spend)} × 奖励率。日均增速 ${pct(row.growth_pct)} ÷ 15% × 1%，奖励率约 ${pct(row.growth_rate_pct)}（最低 0%，最高 1%）。`;
+    const materialFormula = materialMissing
+      ? '优质素材消耗 × 2.5% ＋ 首发素材消耗 × 2.5%。需补两类消耗占比或导入标签明细。'
+      : i.quality_bps==null||i.first_bps==null ? '优质与首发素材消耗分别按 2.5% 计奖。'
+      : `激励期消耗 ×（优质占比 ${bps(i.quality_bps)} ＋ 首发占比 ${bps(i.first_bps)}）× 2.5%`;
+    const customerFormula = i.customer_amount!=null ? '按客户合同约定的固定金额返还' :
+      i.customer_bps!=null ? '激励期消耗 × 合同返点比例 '+bps(i.customer_bps) :
+      '按激励期消耗 × 合同返点比例，或按约定固定金额返还给客户。利润中要减去这笔钱。';
+    const items = [
+      ['增速返点', growthFormula, row.growth, pending?'见两种口径':'消耗缺报'],
+      [pending?'增量返点（折前）':'增量返点', `（激励期日均消耗 − 参照期日均消耗）× ${p.days} 天 × 1.5%，负增量按 0 计。`, row.increment, '消耗缺报'],
+      [pending?'素材返点（折前）':'素材返点', materialFormula, row.material, materialMissing?'缺素材消耗':'消耗缺报'],
+      ['返给客户的金额', customerFormula, row.customer, !row.complete?'消耗缺报':'缺合同返点']
+    ];
+    const baseCard = (name, range, s, e) => {
+      const allMissing = range.missing && range.missing === range.days * range.accounts;
+      const spendText = range.spend != null && !allMissing ? money(range.spend) : '暂无';
+      const avgText = range.average != null ? money(range.average) : '暂缺';
+      return `<div class="ap-base">
+        <div class="ap-base-hd"><strong>${name} · ${range.days}天</strong><span>${esc(s)} 至 ${esc(e)}</span></div>
+        <div class="ap-base-val"><span>${range.missing ? '已报消耗' : '消耗'} ${spendText}</span><span>日均 ${avgText}</span></div>
+        ${range.missing ? `<small class="ap-warn">缺 ${range.missing} 个账户日消耗</small>` : ''}
+      </div>`;
+    };
+
+    bodyEl.innerHTML = `${isDemo ? '<p class="ap-demo">演示数据 · 含模拟参数，仅供试算。</p>' : ''}
+      <div class="ap-hero${completeProfit&&row.profit<0?' ap-loss':masked||pending?' ap-pending':''}">
+        <div class="ap-hero-main"><small>${heroLabel}</small><strong>${heroVal}</strong><span>${esc(heroSub)}</span></div>
         <div class="ap-hero-side">
-          <div><small>平台合计</small><b>${pending ? '待确认' : fmt(row.total)}</b></div>
-          <div><small>对客扣减</small><b>${fmt(row.customer)}</b></div>
+          <div><small>返给客户</small><b>${sideCustomerVal}</b></div>
+          ${sideInfo}
         </div>
       </div>
       ${scenHtml}
-      <div class="ap-bases">${baseCard('参照期', r, i.ref_start, i.ref_end)}${baseCard('激励期', p, i.start, i.end)}</div>
+      ${masked?'<div class="ap-notice">'+issues.map(t=>'<p>'+esc(t)+'</p>').join('')+'</div>':''}
+      ${!masked&&need.length?`<div class="ap-supplement"><span>还需补充${esc(need.join('、'))}。将沿用所选账户和日期。</span><button type="button" class="ap-btn" data-fill-profit>补充资料试算</button></div>`:''}
       <div class="ap-lines">
-        ${line('素材返点', `优质 ${bps(i.quality_bps)} × 2.5% + 首发 ${bps(i.first_bps)} × 2.5%`, fmt(row.material), row.material_source)}
-        ${line('增速返点', row.policy_pending ? '参照期为零，增速无计算基数' : `日均增速 ${pct(row.growth_pct)} ÷ 15% × 1% · 实际奖励率 ${pct(row.growth_rate_pct)}（0% 至 1%）`, fmt(row.growth))}
-        ${line('增量返点', `（激励期日均 − 参照期日均）× ${p.days}天 × 1.5%（负增量按零计）`, fmt(row.increment))}
-        ${line('对客扣减', `激励期总消耗 × ${bps(i.customer_bps)}`, row.customer == null ? '待核' : `− ${money(row.customer)}`, row.customer_source)}
+        ${items.map(([title,formula,amount,missing]) => `<div class="ap-line">
+          <div><strong>${title}</strong><small>${esc(formula)}</small></div>
+          <b${amount==null?' class="ap-missing"':''}>${amount==null?missing:money(amount)}</b>
+        </div>`).join('')}
       </div>
+      <div class="ap-bases">${baseCard('参照期', r, i.ref_start, i.ref_end)}${baseCard('激励期', p, i.start, i.end)}</div>
       <details class="ap-details">
-        <summary>查看数据来源与计算规则</summary>
+        <summary>查看数据来源与口径说明</summary>
         <ul>
-          <li>素材来源：${esc(row.material_source || '—')}（优质 ${bps(i.quality_bps)} / 首发 ${bps(i.first_bps)}）</li>
-          <li>对客来源：${esc(row.customer_source || '—')}（比例 ${bps(i.customer_bps)}）</li>
-          <li>2026 年算法按两期实际日均消耗比较，增速达到 15% 时拿满 1%，负增长不计奖。每项四舍五入到分。</li>
-          <li>默认周期用于比较近期表现，请按活动约定调整日期。自动核算仅供试算，不保存或入账。</li>
+          <li>素材依据为${esc(row.material_source || '未提供')}（优质 ${bps(i.quality_bps)} / 首发 ${bps(i.first_bps)}）</li>
+          <li>客户返点依据为${esc(row.customer_source || '未提供')}（比例 ${bps(i.customer_bps)}）</li>
+          <li>日均增速等于激励期日均消耗除以参照期日均消耗再减 1。按未取整的日均和比率计算，各项四舍五入到分。缺数据不补零。</li>
         </ul>
       </details>`;
   }

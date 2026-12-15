@@ -153,6 +153,22 @@ export function mountProfit(host,ui,accounts,day){
     }
   };
   for(const btn of buttons)btn.addEventListener('click',()=>{if(btn.dataset.mode!==mode)activate(btn.dataset.mode);});
+  hosts.auto.addEventListener('click',event=>{
+    if(!event.target.closest('[data-fill-profit]')||!state.autoResult)return;
+    const a=state.autoResult, current=state.profit;
+    const same=current&&['client','product','account_id','ref_start','ref_end','start','end'].every(k=>current[k]===a[k])
+      && !current.snapshot && current.coverage===(a.account_id?'single':'all');
+    if(!same){
+      if(current&&!confirm('要用当前客户、账户和日期开始新试算吗？原手动试算页的未保存输入将清空。')) return;
+      state.profit={client:a.client,product:a.product,account_id:a.account_id,coverage:a.account_id?'single':'all',
+        ref_start:a.ref_start,ref_end:a.ref_end,start:a.start,end:a.end,
+        quality_bps:a.quality_bps==null?'':String(a.quality_bps/100),first_bps:a.first_bps==null?'':String(a.first_bps/100),
+        target_bps:'15',unit:'bps',charge:a.customer_bps==null?'':String(a.customer_bps/100)};
+      mounted.manual=false;
+    }
+    activate('manual');
+    hosts.manual.querySelector('input:enabled:required:invalid')?.focus();
+  });
   activate(mode);
 }
 

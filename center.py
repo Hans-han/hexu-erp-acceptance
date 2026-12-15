@@ -83,6 +83,20 @@ PREVIEWS = """SELECT day FROM platform_runs WHERE channel=? AND version=? AND ac
               GROUP BY day HAVING max(id)=max(CASE WHEN state='success' THEN id END)"""
 
 
+def stock_status(db):
+    """Only the active mapping version counts. A successful probe never implies a stock sync."""
+    row = db.execute("SELECT version,config IS NOT NULL AND config!='' FROM platform_config WHERE channel='stock'").fetchone()
+    if not row or not row[1]:
+        return {"configured": False}
+    params = ("stock", row[0])
+    runs = " FROM platform_runs WHERE channel=? AND version=?"
+    busy = db.execute("SELECT 1"+runs+" AND "+ACTIVE+" LIMIT 1", params).fetchone()
+    last = db.execute("SELECT state"+runs+" AND action='sync' ORDER BY id DESC LIMIT 1", params).fetchone()
+    done = db.execute("SELECT finished_at"+runs+" AND action='sync' AND state='success' ORDER BY id DESC LIMIT 1", params).fetchone()
+    return dict(configured=True, busy=bool(busy), last_failed=bool(last and last[0]=='failed'),
+                last_sync=done[0] if done else None, previewed=bool(db.execute(PREVIEWS, params).fetchone()))
+
+
 def status(db,admin,demo):
     channels=[]
     for key,name in SOURCES.items():

@@ -70,3 +70,31 @@
 #workspace-tabs .workspace-tab[data-drop=before]{box-shadow:inset 3px 0 var(--forest)}
 #workspace-tabs .workspace-tab[data-drop=after]{box-shadow:inset -3px 0 var(--forest)}
 #workspace-tabs [role=tab]:focus-visible{outline:2px solid var(--forest);outline-offset:-3px}
+
+/* The month and its detail list use Beijing business dates. */
+.tr-calendar-head,.tr-calendar-foot,.tr-calendar-nav,.tr-source-info{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.tr-calendar-head,.tr-calendar-foot{justify-content:space-between}
+.tr-calendar-title{font-weight:650;letter-spacing:.02em}
+.tr-calendar-empty,.tr-source-info{margin:12px 0;background:#eef5f2;padding:12px;border-radius:7px;color:#28594d;line-height:1.65;font-size:14px}
+.tr-calendar-weekdays,.tr-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.tr-calendar-weekdays{text-align:center;color:#617670;margin:12px 0 8px;font-size:13px}
+.tr-calendar .tr-calendar-day{font:inherit;font-variant-numeric:tabular-nums;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;padding:8px 12px;min-height:54px;font-size:14px;color:#233735;background:white;border:1px solid #dfe9e4;border-radius:7px;cursor:pointer}
+.tr-calendar .tr-calendar-day.is-out{color:#73857e;background:#f7f9f8}
+.tr-calendar .tr-calendar-day.is-today{font-weight:700;border-color:#216658}
+.tr-calendar .tr-calendar-day.is-today .tr-calendar-num{text-decoration:underline;text-underline-offset:4px}
+.tr-calendar .tr-calendar-day:hover,.tr-calendar .tr-calendar-day:focus-visible{background:#edf6f2;border-color:#15634f}
+.tr-calendar-count{padding:2px 7px;border-radius:8px;color:#155f51;background:#def2e7;font-size:12px}
+.tr-calendar .tr-calendar-day.is-selected{background:#146253;border-color:#146253;color:white}
+.tr-calendar-foot{min-height:36px;font-size:13px;margin-top:10px}
+.tr-dialog label.tr-add-item{display:flex;align-items:center;gap:8px}
+.tr-dialog .tr-add-item input{width:auto}
+.tr-dialog fieldset{border:none;padding:0;min-width:0;margin:0}
+.tr-source .tr-help{margin:10px 0 0;line-height:1.6}
+.tr-source .tr-error{color:#a3392a}
+@media(max-width:720px){
+  .tr-calendar .tr-calendar-day{padding:6px 1px;flex-direction:column;justify-content:flex-start;gap:3px;min-height:52px}
+  .tr-calendar-grid,.tr-calendar-weekdays{gap:2px}
+  .tr-calendar-count{padding:1px 3px;font-size:11px}
+  .tr-calendar-nav{gap:4px}
+  .tr-calendar-nav .btn{padding:5px 8px}
+}

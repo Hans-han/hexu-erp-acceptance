@@ -89,6 +89,109 @@ function downloadCSV(filename, csv) {
   setTimeout(()=>URL.revokeObjectURL(url),1500);
 }
 
+function groupCalendar(groups, month, selectedDay, canOperate) {
+  const dayMs = 86400000;
+  const parseYmd = s => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''));
+    if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3];
+    const ms = Date.UTC(y, mo - 1, d);
+    const dt = new Date(ms);
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d ? ms : null;
+  };
+  const fmtZh = ymd => {
+    const [y, m, d] = ymd.split('-');
+    return y + '年' + Number(m) + '月' + Number(d) + '日';
+  };
+  const today = bjt();
+  const baseYm = /^\d{4}-\d{2}$/.test(String(month || '')) ? String(month) : today.slice(0, 7);
+  const [yr, mo] = baseYm.split('-').map(Number);
+  const firstMs = Date.UTC(yr, mo - 1, 1);
+  const offset = (new Date(firstMs).getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+  const totalCells = Math.ceil((offset + daysInMonth) / 7) * 7;
+  const gridStartMs = firstMs - offset * dayMs;
+  const gridEndMs = gridStartMs + (totalCells - 1) * dayMs;
+
+  const list = Array.isArray(groups) ? groups : [];
+  const diff = new Int32Array(totalCells + 1);
+  for (let i = 0; i < list.length; i++) {
+    const g = list[i];
+    if (!g) continue;
+    const sMs = parseYmd(g.starts_at);
+    if (sMs === null) continue;
+    let eMs = parseYmd(g.ends_at);
+    if (eMs === null || eMs < sMs) continue;
+    if (eMs < gridStartMs || sMs > gridEndMs) continue;
+    const i0 = Math.max(0, Math.round((sMs - gridStartMs) / dayMs));
+    const i1 = Math.min(totalCells - 1, Math.round((eMs - gridStartMs) / dayMs));
+    if (i0 <= i1) {
+      diff[i0] += 1;
+      diff[i1 + 1] -= 1;
+    }
+  }
+
+  const picked = parseYmd(selectedDay) !== null ? String(selectedDay).slice(0, 10) : '';
+  const weeks = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  let cells = '';
+  let running = 0;
+  for (let i = 0; i < totalCells; i++) {
+    running += diff[i];
+    const dt = new Date(gridStartMs + i * dayMs);
+    const ymd = dt.toISOString().slice(0, 10);
+    const inMonth = dt.getUTCFullYear() === yr && dt.getUTCMonth() === mo - 1;
+    const isToday = ymd === today;
+    const isSelected = ymd === picked;
+    const cls = ['tr-calendar-day'];
+    if (!inMonth) cls.push('is-out');
+    if (isToday) cls.push('is-today');
+    if (isSelected) cls.push('is-selected');
+    if (running > 0) cls.push('has-groups');
+    const aria = fmtZh(ymd) + (isToday ? '（今天）' : '') + (running > 0 ? '，' + running + '个团次' : '，未录入团次');
+    cells += '<button type="button" class="' + cls.join(' ') + '" data-action="pick-day" data-day="' + h(ymd) + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '" aria-label="' + h(aria) + '">' +
+      '<span class="tr-calendar-num">' + dt.getUTCDate() + '</span>' +
+      (running > 0 ? '<span class="tr-calendar-count">' + running + '团</span>' : '') +
+      '</button>';
+  }
+
+  const emptyHint = list.length ? '' : '<p class="tr-calendar-empty">尚未录入开团排期。'+
+    (canOperate ? '选择开团日，先建团次，商品和价格可后补。' : '由运营或管理员登记客户、品牌和起止时间。当前账号只读。')+'</p>';
+  const footerText = picked ? '已选 '+h(fmtZh(picked)) : '选择日期查看当天的团次';
+  return '<div class="tr-calendar">' +
+    '<div class="tr-calendar-head">' +
+      '<div class="tr-calendar-title">' + yr + '年' + mo + '月</div>' +
+      '<div class="tr-calendar-nav">' + button('prev-month', '上月') + button('this-month', '本月') + button('next-month', '下月') + '</div>' +
+    '</div>' +
+    emptyHint +
+    '<div class="tr-calendar-weekdays">' + weeks.map(w => '<span>' + w + '</span>').join('') + '</div>' +
+    '<div class="tr-calendar-grid">' + cells + '</div>' +
+    '<div class="tr-calendar-foot">' +
+      '<div class="tr-calendar-selected">' + footerText + '</div>' +
+      '<div class="tr-calendar-actions">' + (picked ? button('clear-day', '清除选择') : '') + '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function shiftMonth(month, delta) {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(month || ''));
+  const base = m ? new Date(Date.UTC(+m[1], +m[2] - 1 + Number(delta || 0), 1)) : new Date(Date.now() + 8 * 3600000);
+  return base.getUTCFullYear() + '-' + String(base.getUTCMonth() + 1).padStart(2, '0');
+}
+
+function stockStats(rows) {
+  if (!rows || !rows.length) return '';
+  const own = rows.filter(r => r.kind === '自有');
+  const ownAvailable = !own.length ? '—' : own.some(r => r.available == null) ? '待确认' : own.reduce((s, r) => s + Number(r.available), 0);
+  const reserved = rows.some(r=>r.reserved==null) ? '待确认' : rows.reduce((s,r)=>s+r.reserved,0);
+  const pendingCount = rows.filter(r => r.on_hand == null || r.available == null).length;
+  return stats([
+    ['仓库货品', rows.length],
+    ['自有仓可用件数', ownAvailable],
+    ['待发占用', reserved],
+    ['库存待确认', pendingCount]
+  ]);
+}
+
 export async function renderTrade(page,ui) {
   const {root,api,money,toast}=ui;
   const canOperate=['admin','editor','operations'].includes(ui.role);
@@ -113,7 +216,15 @@ export async function renderTrade(page,ui) {
   const orderStatus=ui.params?.get('status'), orderNumber=ui.params?.get('order_no');
   const orderScope=[groupFilter,orderStatus,orderNumber].filter(Boolean).join(' · ');
   if (grouping) groups=await getRows('/groups');
-  if (stockPage) stock=await getRows('/stock');
+  let source, report, reportError;
+  if (stockPage) {
+    const model=await get('/stock?include_jackyun=1',{signal:ui.signal});
+    stock=model.rows;
+    source=model.stock_source;
+    report=model.jackyun;
+    reportError=model.report_error;
+  }
+  let month=state.month||bjt().slice(0,7), selectedDay=state.selectedDay||'';
   function orderFilter() {
     const query=new URLSearchParams();
     if(groupFilter) query.set('group_code',groupFilter);
@@ -148,14 +259,18 @@ export async function renderTrade(page,ui) {
   if (finances) [ar,ap]=await Promise.all([getRows('/settlements?side=ar'),getRows('/settlements?side=ap')]);
   if (!root.isConnected) return;
   let visible=[];
-  const searchable=(...str)=>str.some(v=>String(v??'').toLowerCase().includes(search.toLowerCase()));
+  const searchable=(...str)=>str.some(v=>String(v??'').toLowerCase().includes(search.trim().toLowerCase()));
   function main() {
     if (grouping) {
-      root.innerHTML=stats([['团次数',groups.length],['进行中',groups.filter(g=>g.status==='进行中').length],
+      const summary=groups.length ? stats([['团次数',groups.length],['进行中',groups.filter(g=>g.status==='进行中').length],
         ['有效订单',groups.reduce((n,g)=>n+g.orders,0)],
-        ['已知净销售额',money(groups.reduce((s,g)=>s+g.sales,0))]])+
-        '<section class="panel tr-panel">'+title('全部团次',button('client-performance','按客户汇总')+(readonly?'':button('add-group','新建团次',true)))+'<div class="tr-controls">'+
-        listSearch('搜索团名、客户、品牌或团号',search)+'</div><div data-list></div></section>';
+        ['已知净销售额',money(groups.reduce((s,g)=>s+g.sales,0))]]) : '';
+      const actions=button('refresh','刷新')+(groups.length?button('client-performance','按客户汇总'):'')+
+        (readonly?'':button('add-group','新建团次',true));
+      root.innerHTML=summary+'<section class="panel tr-panel">'+title('开团排期',actions)+
+        groupCalendar(groups,month,selectedDay,canOperate)+'</section>'+
+        (groups.length ? '<section class="panel tr-panel">'+title(selectedDay?selectedDay+' 当日团次':'全部团次')+
+          '<div class="tr-controls">'+listSearch('搜索团名、客户、品牌或团号',search)+'</div><div data-list></div></section>' : '');
     } else if (tradePage) {
       const missing=orders.filter(o=>o.rank>=0&&o.retail_total_cents===null).length;
       root.innerHTML=stats([['本页订单行',orders.length],['本页销售件数',orders.reduce((s,o)=>s+(o.rank>=0 && o.line_role!=='gift'?o.qty:0),0)],
@@ -164,10 +279,9 @@ export async function renderTrade(page,ui) {
         '<div class="tr-controls">'+listSearch('搜索订单号、SKU、团号或客户',search)+'</div><div data-list></div><div class="actions">'+
         (offset ? button('prev','上一页') : '')+'第 '+(1+Math.floor(offset/50))+' 页'+(nextOffset!=null ? button('next','下一页') : '')+'</div></section>';
     } else if (stockPage) {
-      root.innerHTML=stats([['仓库货品',stock.length],['自有仓可用件数',stock.reduce((s,i)=>s+(i.kind==='自有'?(i.available||0):0),0)],
-        ['待发占用',stock.reduce((s,i)=>s+i.reserved,0)],['库存待确认',stock.filter(i=>i.available==null).length]])+
-        '<section class="panel tr-panel">'+title('库存明细',button('moves','库存流水'))+
-        '<div class="tr-controls">'+listSearch('搜索 SKU、商品、仓库或货主',search)+'</div><div data-list></div></section>';
+      root.innerHTML=stockSourcePanel()+stockStats(stock)+
+        (stock.length||report?.rows.length ? '<section class="panel tr-panel">'+title('库存明细',stock.length?button('moves','库存流水'):'')+
+          '<div class="tr-controls">'+listSearch('搜索 SKU、商品、仓库、货主或条码',search)+'</div><div data-list></div></section>' : '');
     } else {
       const sum=(a,key)=>a.reduce((s,r)=>s+r[key],0);
       root.innerHTML=stats([['客户未收',money(sum(ar,'balance'))],['品牌未付',money(sum(ap,'balance'))],
@@ -177,7 +291,8 @@ export async function renderTrade(page,ui) {
     }
     paintList();
     let searchTimer;
-    root.querySelector('[data-search]').oninput=e=>{
+    const inputEl=root.querySelector('[data-search]');
+    if(inputEl) inputEl.oninput=e=>{
       state.search=search=e.target.value;
       clearTimeout(searchTimer);
       if(tradePage) pending?.abort();
@@ -195,14 +310,36 @@ export async function renderTrade(page,ui) {
     };
     root.onclick=async e=>{
       const b=e.target.closest('[data-action]'); if (!b||!root.contains(b)) return;
-      try { await action(b.dataset.action,visible[Number(b.dataset.index)]); }
+      try { await action(b.dataset.action,visible[Number(b.dataset.index)],b.dataset.day); }
       catch(err) { toast(err.message || String(err)); }
     };
   }
+  function stockSourcePanel() {
+    const connected=source?.configured;
+    const label=!source?'状态未知':source.busy?'任务运行中':!connected?'代发库存未配置':
+      source.last_failed?'最近同步失败':source.last_sync?'已同步':source.previewed?'已预演，待同步':'待预演';
+    const status=badge(label,connected&&source.last_sync&&!source.last_failed?'good':'warn');
+    const actions='<a class="btn secondary" href="#center?channel=stock">查看吉客云连接</a>'+button('refresh','刷新');
+    const info=source?.last_sync?'上次成功同步 '+h(localStamp(source.last_sync))+'。':'';
+    const note=stock.length?'':(report?.rows.length?'ERP 尚未建立库存档案。':
+      '尚未收到库存记录，实际库存待确认。');
+    const guide=connected?'请在平台连接中心核对同步记录。':'需由管理员核对吉客云授权、仓库和商品条码。';
+    return '<section class="panel tr-panel tr-source">'+title('吉客云库存',actions)+
+      '<div class="tr-source-info">'+status+'<span>'+info+h(note)+(stock.length?'':h(guide))+'</span></div>'+
+      (reportError?'<p class="tr-error" role="alert">吉客云变动明细读取失败，请联系管理员检查文件。ERP 台账仍可单独查看。</p>':'')+
+      (report?'<p class="tr-help">变动区间（北京） '+h(report.start)+' 至 '+h(report.end)+' · 采集于 '+h(localStamp(report.observed_at))+
+        '。仅含区间内变动的货品，未计入 ERP 可用量。</p>':'')+
+      '<p class="tr-help">刷新只读取 ERP 已保存的数据，不向吉客云发起查询。</p></section>';
+  }
   function paintList() {
+    const target=root.querySelector('[data-list]');
+    if(!target) return;
+    const noMatch=()=>'<div class="empty">'+(search.trim()?'没有匹配的记录。 '+button('clear-search','清除搜索'):'')+
+      (grouping&&selectedDay?(!search.trim()?'当天尚未录入团次。 ':'')+button('all-days','查看全部团次'):'')+'</div>';
     let headers,body;
     if (grouping) {
-      visible=groups.filter(g=>searchable(g.code,g.name,g.client,g.brand));
+      visible=groups.filter(g=>(!selectedDay||(g.starts_at.slice(0,10)<=selectedDay&&g.ends_at.slice(0,10)>=selectedDay))&&
+        searchable(g.code,g.name,g.client,g.brand));
       headers=['团次 / 团号','下游客户','品牌','档期','状态','订单','净销售额','操作'];
       body=visible.map((g,i)=>[stacked(g.name,g.code),h(g.client),h(g.brand),h(localStamp(g.starts_at).slice(0,16))+'<br>'+codeOf(localStamp(g.ends_at).slice(0,16)),
         statusBadge(g.status),h(g.orders),cash(money,g.sales)+(g.missing_retail?' '+badge('实付待补','warn'):''),tiny('group','查看',i)]);
@@ -224,7 +361,17 @@ export async function renderTrade(page,ui) {
       body=visible.map((v,i)=>[h(v.party),h(v.groups),cash(money,v.total),cash(money,v.paid),cash(money,v.balance),
         tiny('party','逐单核销',i)]);
     }
-    root.querySelector('[data-list]').innerHTML=table(headers,body);
+    if (stockPage && report) {
+      const changes=report.rows.filter(r=>searchable(r.warehouseCode,r.warehouseName,r.skuBarcode,r.goodsName,r.goodsNo,r.skuName));
+      target.innerHTML=(changes.length?title('吉客云变动明细 · 仅供核对')+table(
+        ['商品 / 货号','规格 / 条码','仓库 / 仓码','吉客云可用量'],
+        changes.map(r=>[stacked(r.goodsName,r.goodsNo),stacked(r.skuName,r.skuBarcode),
+          stacked(r.warehouseName,r.warehouseCode),h(r.useQuantity??'待确认')])):'')+
+        (body.length?title('ERP 库存台账')+table(headers,body):'')+
+        (!changes.length&&!body.length?noMatch():'');
+      return;
+    }
+    target.innerHTML=(grouping||stockPage)&&!body.length ? noMatch() : table(headers,body);
   }
   const itemFields=() => field('商品 SKU',input('sku'))+field('商品名称',input('item_name'))+
     field('开团标价（元）',priceInput('retail',null,true))+field('下游供货单价（元）',priceInput('supply',null))+
@@ -233,15 +380,26 @@ export async function renderTrade(page,ui) {
   const itemFrom=v=>({sku:v.sku,name:v.item_name,retail_cents:cents(v.retail),supply_cents:cents(v.supply),
     cost_cents:cents(v.cost),warehouse:v.warehouse,kind:v.kind});
   function newGroup() {
+    const day=selectedDay||bjt();
     const nodes=rankLabels.slice(1).map(s=>[s,s]);
     const controls=field('团号',input('code',reference('GR')))+field('团次名称',input('name'))+
-      field('下游客户',input('client'))+field('上游品牌',input('brand'))+field('开团时间（北京时间）',timeInput('starts_at',bjt()+'T00:00:00'))+
-      field('截团时间（北京时间）',timeInput('ends_at',bjt()+'T23:59:59'))+field('下游应收确认节点',select('ar_node',nodes,'已发货'))+
+      field('下游客户',input('client'))+field('上游品牌',input('brand'))+field('开团时间（北京时间）',timeInput('starts_at',day+'T00:00:00'))+
+      field('截团时间（北京时间）',timeInput('ends_at',day+'T23:59:59'))+field('下游应收确认节点',select('ar_node',nodes,'已发货'))+
       field('上游应付确认节点',select('ap_node',nodes,'已发货'));
     modal('新建团次','<div class="form-grid">'+controls+'</div>'+field('开团机制','<textarea name="mechanism" placeholder="规格、买赠、包邮、优惠及费用承担"></textarea>')+
-      '<h4>首个商品</h4><div class="form-grid">'+itemFields()+'</div>',{onSubmit:async v=>{
+      '<p class="tr-help">可以先保存排期，之后从团次详情添加商品。未关联商品前不会产生库存记录。</p>'+
+      '<label class="tr-add-item"><input type="checkbox" name="with_item">同时添加首个商品</label>'+
+      '<fieldset hidden disabled><div class="form-grid">'+itemFields()+'</div></fieldset>',{
+        onOpen:dlg=>{
+          const extra=dlg.querySelector('fieldset');
+          dlg.querySelector('[name=with_item]').onchange=e=>{extra.disabled=extra.hidden=!e.target.checked;};
+        },onSubmit:async v=>{
         await post('/groups',{code:v.code,name:v.name,client:v.client,brand:v.brand,starts_at:v.starts_at,ends_at:v.ends_at,
-          ar_node:v.ar_node,ap_node:v.ap_node,mechanism:v.mechanism,items:[itemFrom(v)]}); await saved('团次已建立');
+          ar_node:v.ar_node,ap_node:v.ap_node,mechanism:v.mechanism,items:v.with_item?[itemFrom(v)]:[]});
+        state.search='';
+        state.month=v.starts_at.slice(0,7);
+        state.selectedDay=v.starts_at.slice(0,10);
+        await saved('团次已建立');
       }});
   }
   function groupDetails(g) {
@@ -479,7 +637,20 @@ export async function renderTrade(page,ui) {
     detail.querySelector('[data-action=allocate]')?.addEventListener('click',()=>allocation(false));
     detail.querySelector('[data-action=reverse]')?.addEventListener('click',()=>allocation(true));
   }
-  async function action(key, row) {
+  async function action(key, row, day) {
+    if (key==='refresh') return ui.refresh();
+    if (key==='clear-search') {state.search=search='';main();root.querySelector('[data-search]')?.focus();return;}
+    if (key==='pick-day'||key==='clear-day'||key==='all-days'||key.endsWith('-month')) {
+      if(key==='all-days') state.search=search='';
+      if(key==='pick-day') month=day.slice(0,7);
+      if(key==='this-month') month=bjt().slice(0,7);
+      if(key==='next-month'||key==='prev-month') month=shiftMonth(month,key==='next-month'?1:-1);
+      state.month=month;
+      state.selectedDay=selectedDay=key==='pick-day'?day:'';
+      main();
+      if(day) root.querySelector('[data-day="'+day+'"]')?.focus({preventScroll:true});
+      return;
+    }
     if (key==='client-performance') return clientPerformance();
     if (key==='add-group') return newGroup();
     if (key==='group') return groupDetails(row);
@@ -499,7 +670,7 @@ export async function renderTrade(page,ui) {
       modal('更新库存 · '+row.name,'<p class="tr-help">'+h(row.owner+' / '+row.warehouse)+'。'+
         (row.kind==='代发'?'登记品牌最新回传的可供量。':'登记本次实盘实物总数，待发占用将自动扣除。')+'</p><div class="form-grid">'+
         field('操作编号',input('ref',reference('ST')))+field('库存日期',input('occurred_on',bjt(),'date'))+
-        field(row.kind==='代发'?'品牌可供件数':'实物总件数',qtyInput('quantity',row.on_hand??0))+'</div>',{onSubmit:async v=>{
+        field(row.kind==='代发'?'品牌可供件数':'实物总件数',qtyInput('quantity',row.on_hand??''))+'</div>',{onSubmit:async v=>{
           await post('/stock',{ref:v.ref,sku:row.sku,warehouse:row.warehouse,owner:row.owner,occurred_on:v.occurred_on,quantity:Number(v.quantity)});
           await saved('库存已更新');
         }});return;
