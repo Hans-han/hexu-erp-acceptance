@@ -66,3 +66,96 @@
 .jp-source .jp-verify { display:flex; flex-wrap:nowrap; line-height:1.6 }
 .jp-source .jp-verify input { flex:none; width:17px; height:17px; min-height:0; accent-color:var(--forest) }
 @container (max-width:610px){.jp-scope{grid-template-columns:minmax(0,1fr)}}
+
+.jp-profit [hidden], .ap-head[hidden], .ap-wrap[hidden] { display: none }
+.ap-head, .ap-bar, .ap-hero, .ap-base-hd, .ap-base-val, .ap-line {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.ap-head { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line) }
+.ap-head > div:first-child { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0 }
+.ap-head h2 { margin: 0; font-size: 17px; color: var(--forest) }
+.ap-year, .ap-tag {
+  display: inline-block; max-width: 100%; overflow-wrap: anywhere;
+  font-size: 12px; color: var(--forest); background: #edf6f0; padding: 2px 8px; border-radius: 99px;
+}
+.ap-switch {
+  display: inline-flex; padding: 3px; border-radius: 8px; background: #f2f4f3; border: 1px solid var(--line);
+}
+.ap-switch button {
+  border: 0; background: transparent; color: var(--muted); padding: 5px 12px; border-radius: 6px;
+  font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.ap-switch button[aria-pressed="true"] { background: var(--forest-deep); color: #fff; font-weight: 600 }
+.ap-wrap { display: grid; gap: 12px }
+.ap-wrap [data-body] { display:grid; gap:10px; min-width:0 }
+.ap-wrap [data-body] > * { min-width:0 }
+.ap-head .ap-year[hidden] { display:none }
+.ap-bar { align-items: end }
+.ap-filters {
+  flex: 1 1 480px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+}
+.ap-filters label, .ap-dates label {
+  display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0;
+}
+.ap-filters select, .ap-dates input { height: 34px; box-sizing: border-box; min-width: 0; max-width: 100% }
+.ap-btn, .ap-btn-ghost {
+  height: 34px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.ap-btn { border: 1px solid var(--forest); background: #fff; color: var(--forest) }
+.ap-btn-ghost { border: 1px solid var(--line); background: #fff; color: var(--muted); justify-self: start }
+.ap-period, .ap-details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: #fafbfb }
+.ap-period summary, .ap-details summary { cursor: pointer; font-size: 13px; color: var(--forest); overflow-wrap: anywhere }
+.ap-tag { margin-left: 6px }
+.ap-dates {
+  margin-top: 10px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 8px; align-items: end;
+}
+.ap-loading { margin: 0; font-size: 13px; color: var(--muted) }
+.ap-demo, .ap-notice, .ap-notice p { margin: 0; font-size: 13px; line-height: 1.55 }
+.ap-demo { padding: 8px 12px; border-radius: 6px; background: #edf6f0; color: var(--forest) }
+.ap-notice { padding: 10px 12px; border-radius: 6px; background: #fff6e5; color: #804815; display: grid; gap: 4px }
+.ap-hero {
+  background: var(--forest-deep); color: #fff; padding: 14px 16px; border-radius: 8px; align-items: flex-end;
+}
+.ap-hero.ap-loss { background: #833f34 }
+.ap-hero.ap-pending { background: #f4f6f6; color: #24302b; border: 1px solid var(--line) }
+.jp-profit .ap-hero small { display: block; color: #ffffffcc; line-height: 1.4 }
+.jp-profit .ap-hero.ap-pending small { color: var(--muted) }
+.ap-hero-main { flex: 1 1 240px; min-width: 0 }
+.ap-hero-main strong { display: block; font-size: 26px; line-height: 1.25; margin: 2px 0 4px; overflow-wrap: anywhere }
+.ap-hero-main span { display: block; font-size: 12px; opacity: .88; overflow-wrap: anywhere }
+.ap-hero-side { display: flex; gap: 18px; flex-wrap: wrap; min-width: 0 }
+.ap-hero-side b { font-size: 16px; font-weight: 600 }
+.ap-scenarios, .ap-bases { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.ap-scen, .ap-base {
+  background: #f4f6f6; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0;
+  display: grid; gap: 4px; font-size: 13px; overflow-wrap: anywhere;
+}
+.ap-base-hd span { font-size: 12px; color: var(--muted) }
+.jp-profit .ap-warn { color: #804815 }
+.ap-lines { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
+.ap-line { padding: 9px 2px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.ap-line:last-child { border-bottom: 0 }
+.ap-line > div { flex: 1 1 180px; min-width: 0 }
+.ap-line strong { display: block; font-size: 13px; font-weight: 600 }
+.jp-profit .ap-line small { display: block; margin-top: 2px; overflow-wrap: anywhere }
+.ap-line b { margin-left: auto; font-size: 14px; color: var(--forest); white-space: nowrap }
+.ap-details ul { margin: 8px 0 2px; padding-left: 18px; font-size: 12px; color: var(--muted); display: grid; gap: 4px; overflow-wrap: anywhere }
+@container (max-width: 720px) {
+  .ap-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); flex-basis: 100% }
+  .ap-dates { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@container (max-width: 540px) {
+  .ap-bases, .ap-scenarios { grid-template-columns: minmax(0, 1fr) }
+  .ap-filters { flex:1 1 100% }
+  .ap-filters label:last-child { grid-column:1/-1 }
+  .ap-hero-side { width:100%;justify-content:space-between }
+  .ap-btn,.ap-btn-ghost,.ap-switch button { min-height:38px }
+  .ap-hero { padding: 12px }
+  .ap-hero-main strong { font-size: 22px }
+  .ap-switch { width: 100% }
+  .ap-switch button { flex: 1; padding: 5px 8px }
+}
+@container (max-width: 340px) {
+  .ap-dates { grid-template-columns: minmax(0,1fr) }
+  .ap-period .ap-tag { margin:4px 0 0;display:block;width:fit-content }
+}

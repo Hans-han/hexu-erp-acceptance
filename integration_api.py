@@ -311,6 +311,10 @@ def spec():
             "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
             "参照期消耗确认为 0 时 policy_pending 为真，scenarios 提供两种七折试算，"
             "正式利润及版本为空，政策确认前不可保存。")
+    paths["/api/ads/profit-preview"]["post"]["description"] += (
+        "传入 algorithm=auto_2026、client、product、account_id（可为空）和 as_of 即可自动试算。"
+        "自选周期需一并提供 ref_start、ref_end、start、end。仅适用于 2026 年激励期。"
+        "素材和对客参数由服务端匹配，缺项以 null 和 issues 说明。自动结果始终不提供可保存版本。")
     edit = paths["/api/products/edit"]["post"]
     edit["summary"] = "按版本修改商品资料，保留 SKU 和修改记录"
     edit["requestBody"]["content"]["application/json"]["schema"] = {

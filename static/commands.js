@@ -4,7 +4,7 @@ const aliases = new Map(Object.entries({
   settlements:'收款 付款 结算', supplier:'供应商 应付原单', ads:'巨量引擎 钱包 广告消耗',
   reconcile:'对账 千川消耗 日消耗 修正', 'ad-check':'平台文件核对 CSV 消耗核对 接入自查', rebates:'利润 激励 政策 返利',
   jobs:'导入 导出 报表', center:'吉客云 巨量引擎 千川 同步',
-  connections:'账号 权限 审计 日志 用户', mobile:'飞书 移动端'
+  connections:'账号 权限 审计 日志 用户', mobile:'飞书 飞书工作台 移动端'
 }));
 const normalize = text => text.normalize('NFKC').trim().toLowerCase();
 const available = link => link.isConnected && !link.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]');

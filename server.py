@@ -628,6 +628,13 @@ def route(environ):
                 else:
                     module=credit if path=="/api/credit" else statements
                     value=module.api(db,method,data if method=="POST" else {},query,who)
+            elif method=="POST" and path in ("/api/ads/profit-preview","/api/ads/profits") and "algorithm" in data:
+                if path!="/api/ads/profit-preview":
+                    raise ResponseError(400,"自动核算不支持保存")
+                if data.get("algorithm")!="auto_2026":
+                    raise ResponseError(400,"不支持的利润算法")
+                import auto_profit
+                value=auto_profit.preview(db,data,demo=demo_mode(),role=who["role"])
             elif method=="POST" and path in ("/api/ads/profit-preview","/api/ads/profits") and "rebate_batch" in data:
                 if demo_mode() or who["role"] not in ("admin","finance"):
                     raise ResponseError(403,"仅正式环境管理员和财务可使用返点批次")

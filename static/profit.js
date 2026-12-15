@@ -1,4 +1,5 @@
 import {mountRebateSource,showRebateProof} from './rebate-source.js';
+import {mountAuto} from './auto-profit.js';
 
 // Only convert user-entered percentages and yuan here. The server computes all payouts.
 function hundredths(text){
@@ -107,6 +108,55 @@ function profitSummary(row,{esc,money}){
 }
 
 export function mountProfit(host,ui,accounts,day){
+  const state=ui.tabState||(ui.tabState={});
+  const deepSnapshot=ui.params?.get('snapshot');
+  let mode=(deepSnapshot!=null&&deepSnapshot!==state.profitSnapshotSeen)||(!state.profitMode&&state.profit?.snapshot!=null)?'manual':(state.profitMode||'auto');
+  if(deepSnapshot!=null)state.profitSnapshotSeen=deepSnapshot;
+  host.innerHTML=`<section class="panel jp-profit">
+    <div class="ap-head">
+      <div><h2>巨量激励 · 利润核算</h2><span class="ap-year"${mode==='auto'?'':' hidden'}>2026 年算法</span></div>
+      <div class="ap-switch" role="group" aria-label="核算模式">
+        <button type="button" data-mode="auto" aria-pressed="${mode==='auto'}">自动核算</button>
+        <button type="button" data-mode="manual" aria-pressed="${mode==='manual'}">手动试算</button>
+      </div>
+    </div>
+    <div data-host="auto"${mode==='auto'?'':' hidden'}></div>
+    <div data-host="manual"${mode==='manual'?'':' hidden'}></div>
+  </section>`;
+  const year=host.querySelector('.ap-year');
+  const hosts={auto:host.querySelector('[data-host="auto"]'),manual:host.querySelector('[data-host="manual"]')};
+  const buttons=[...host.querySelectorAll('.ap-switch [data-mode]')];
+  const mounted={auto:false,manual:false};
+  const activate=next=>{
+    mode=next;
+    state.profitMode=mode;
+    year.hidden=mode!=='auto';
+    for(const btn of buttons)btn.setAttribute('aria-pressed',String(btn.dataset.mode===mode));
+    hosts.auto.hidden=mode!=='auto';
+    hosts.manual.hidden=mode!=='manual';
+    if(!mounted[mode]){
+      mounted[mode]=true;
+      if(mode==='auto'){
+        mountAuto(hosts.auto,ui,accounts,day);
+      }else{
+        // Seed only the first manual comparison. Never overwrite edits or a historical snapshot.
+        const a=state.autoResult || state.autoScope;
+        if(a&&!state.profit&&deepSnapshot==null){
+          const rate=v=>v==null?'':String(v/100);
+          state.profit={client:a.client,product:a.product,account_id:a.account_id,
+            coverage:a.account_id?'single':'all',ref_start:a.ref_start,ref_end:a.ref_end,start:a.start,end:a.end,
+            quality_bps:ui.demo?rate(a.quality_bps):'',first_bps:ui.demo?rate(a.first_bps):'',
+            target_bps:'15',unit:'bps',charge:rate(a.customer_bps)};
+        }
+        mountManual(hosts.manual,ui,accounts,day);
+      }
+    }
+  };
+  for(const btn of buttons)btn.addEventListener('click',()=>{if(btn.dataset.mode!==mode)activate(btn.dataset.mode);});
+  activate(mode);
+}
+
+function mountManual(host,ui,accounts,day){
   const {esc,api,signal,money}=ui;
   const clients=[...new Set(accounts.map(a=>a.client))];
   const canSave=['admin','editor','finance'].includes(ui.role);
@@ -115,8 +165,8 @@ export function mountProfit(host,ui,accounts,day){
   const date=(label,name,n)=>`<label>${label}<input type="date" required name="${name}" value="${shift(n)}"></label>`;
   const percent=(label,name,value='',max=100,min=0)=>`<label>${label} (%)<input type="number" inputmode="decimal" required min="${min}" max="${max}" step="0.01" name="${name}" value="${value}" placeholder="如 10"></label>`;
   const option=(id,text)=>`<option value="${esc(id)}">${esc(text)}</option>`;
-  host.innerHTML=`<section class="panel jp-profit">
-    <div class="jp-head"><div><h2>巨量激励 · 利润核算</h2><small>自选起止日，含首尾两天。按全部消耗独立试算，不写入政策台账。</small></div>
+  host.innerHTML=`
+    <div class="jp-head"><div><small>可调整周期、素材占比和对客费率，或查看历史快照。手动试算不改变自动核算结果。</small></div>
       <label><select aria-label="核算历史" data-history disabled><option>核算历史</option></select></label></div>
     <p data-selected class="jp-selected" role="status" hidden></p>
     <form>
@@ -152,8 +202,7 @@ export function mountProfit(host,ui,accounts,day){
     <div data-output aria-live="polite"></div>
     <p data-message role="status" class="jp-notice" hidden></p>
     <div class="jp-buttons" data-save hidden><small>按当前消耗保存核算快照，供后续复核。</small>
-      <button type="button" class="btn secondary">保存核算结果</button></div>
-  </section>`;
+      <button type="button" class="btn secondary">保存核算结果</button></div>`;
   const q=sel=>host.querySelector(sel), form=q('form'), f=form.elements;
   const history=q('[data-history]'), save=q('[data-save]'), output=q('[data-output]'), msg=q('[data-message]');
   const selected=q('[data-selected]');

@@ -29,13 +29,30 @@ try {
   const routes = await page.locator('nav [data-route]').evaluateAll(links =>
     links.map(a => a.dataset.route));
   for (const key of ['fulfillment','cashdesk','connections','board','center','mobile','agency','reconcile','ad-check','credit','statements']) assert.ok(routes.includes(key));
-  assert.equal(routes.length, 22);
+  assert.ok(routes.includes('staff'), '管理员缺少账号入口');
+  assert.equal(routes.length, 23);
+  assert.equal(new Set(routes).size, routes.length);
+  const mobileLink=page.locator('#sidebar nav [data-route="mobile"]');
+  assert.equal(await mobileLink.innerText(),'移动速览');
+  assert.equal(await mobileLink.evaluate(a=>a.closest('.nav-section').querySelector('.nav-caption').innerText),'运营工具');
+  assert.equal(routes.at(-1),'mobile');
 
   console.log('PASS dashboard');
   for (const key of routes.filter(key => key !== 'dashboard')) {
     await page.locator('nav [data-route="' + key + '"]').click();
     await page.locator('nav [data-route="' + key + '"][aria-current="page"]').waitFor();
     await page.locator('#work-panel[aria-busy="false"]').waitFor();
+    if(key==='rebates'){
+      assert.equal(await page.locator('.ap-year').innerText(),'2026 年算法');
+      const auto=page.locator('.jp-profit [data-host="auto"]');
+      await auto.locator('.ap-hero-main strong').waitFor();
+      assert.match(await auto.locator('.ap-hero-main strong').innerText(),/¥/);
+      assert.equal(await auto.locator('.ap-line').count(),4);
+      await page.getByRole('button',{name:'手动试算',exact:true}).click();
+      await page.locator('.jp-profit form [name="quality_bps"]').waitFor();
+      await page.getByRole('button',{name:'自动核算',exact:true}).click();
+      assert.ok(await auto.isVisible());
+    }
     if(key==='mobile'){
       await page.locator('.mx-quick').waitFor();
       for(const [id,question,answer] of [['ads','查询昨天的广告消耗','广告日报'],['distribution','分销经营汇总','净销售']]){
@@ -100,7 +117,7 @@ try {
   await page.locator('#logout').click();
   await page.locator('#demo-login').waitFor();
   assert.deepEqual(faults, []);
-  console.log('演示登录、22 个页面、趋势切换、手机导航及退出均通过。');
+  console.log('演示登录、'+routes.length+' 个页面、趋势切换、手机导航及退出均通过。');
 } finally {
   await browser.close();
 }
