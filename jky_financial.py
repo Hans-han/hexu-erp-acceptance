@@ -321,6 +321,8 @@ def refresh_current(path,config,fetch):
             try:
                 single=collect(dict(scope,sources={key:opts}),bounded)
                 sources[key]=dict(single['sources'][key],observed_at=single['observed_at'])
+            except UpstreamNullError:
+                failures[key]='upstream_null'
             except (OSError,subprocess.SubprocessError):
                 failures[key]='upstream'
             except (ValueError,TypeError,KeyError,RecursionError,OverflowError):
@@ -341,7 +343,7 @@ def _validate(doc):
         stamp=_time(doc['attempted_at'])
         _current(doc['scope'],stamp)
         failed=doc['failures']
-        _require(type(failed) is dict and all(v in ('upstream','validation') for v in failed.values()))
+        _require(type(failed) is dict and all(v in ('upstream','upstream_null','validation') for v in failed.values()))
     else:
         _require(set(doc)=={'format','observed_at','sources'} and doc['format']==FORMAT)
         stamp=_time(doc['observed_at'])
@@ -423,6 +425,54 @@ def read(path,query):
     return out
 
 
+class UpstreamNullError(OSError):
+    pass
+
+
+def _cli_payload(result):
+    max_success_bytes = 8_000_000
+    max_error_bytes = 65_536
+
+    def _reject_constant(_value):
+        raise ValueError("invalid payload")
+
+    def _is_upstream_null(raw):
+        # The CLI can surround a JSON response with its own diagnostic text.
+        # Retain only a fixed category, never messages or request identifiers.
+        if type(raw) is not bytes or not 0 < len(raw) <= max_error_bytes:
+            return False
+        text = raw.decode('utf-8', errors='replace')
+        return '空指针' in text and bool(re.search(r'"subCode"\s*:\s*"0030099009"', text))
+
+    stdout, stderr = result.stdout, result.stderr
+
+    if result.returncode != 0:
+        if _is_upstream_null(stdout) or _is_upstream_null(stderr):
+            raise UpstreamNullError("upstream null error")
+        raise OSError("upstream")
+
+    _require(type(stdout) is bytes and len(stdout) <= max_success_bytes)
+
+    try:
+        payload = json.loads(
+            stdout.decode("utf-8"),
+            parse_float=Decimal,
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError, ArithmeticError):
+        payload = None
+
+    if not isinstance(payload, dict):
+        raise ValueError("invalid payload")
+
+    if str(payload.get('code')) == '200':
+        return payload
+
+    if _is_upstream_null(stdout) or _is_upstream_null(stderr):
+        raise UpstreamNullError("upstream null error")
+    raise OSError("upstream")
+
+
 def run(args):
     expiry=_time(args.until)
     _require(_now()<=expiry)
@@ -440,10 +490,7 @@ def run(args):
         _require(method in METHODS.values() and _now()<=expiry)
         result=subprocess.run([args.cli,'api','call','--method',method,'--json',json.dumps(params)],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=45)
-        if result.returncode:
-            raise OSError('吉客云查询未成功')
-        _require(len(result.stdout)<=8_000_000)
-        return json.loads(result.stdout,parse_float=Decimal)
+        return _cli_payload(result)
     update=refresh_current if args.current_month else refresh
     print('finance counts',update(args.output,config,fetch))
 

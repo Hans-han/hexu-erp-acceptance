@@ -6,6 +6,51 @@ import jackyun_report
 import query_feeds
 
 
+def stock_counts(rows):
+    if isinstance(rows, (str, bytes, dict)):
+        raise ValueError("rows must be an iterable of dicts")
+    try:
+        iterator = iter(rows)
+    except TypeError as exc:
+        raise ValueError("rows must be an iterable of dicts") from exc
+
+    max_safe = 9007199254740991
+    positive_rows = 0
+    negative_rows = 0
+    zero_rows = 0
+    test_positive_rows = 0
+
+    for row in iterator:
+        if not isinstance(row, dict):
+            raise ValueError("each row must be a dict")
+        if "useQuantity" not in row or "warehouseName" not in row:
+            raise ValueError("missing required field")
+
+        qty = row["useQuantity"]
+        warehouse = row["warehouseName"]
+
+        if isinstance(qty, bool) or not isinstance(qty, int) or abs(qty) > max_safe:
+            raise ValueError("invalid useQuantity")
+        if not isinstance(warehouse, str):
+            raise ValueError("invalid warehouseName")
+
+        if qty > 0:
+            positive_rows += 1
+            if "测试" in warehouse:
+                test_positive_rows += 1
+        elif qty < 0:
+            negative_rows += 1
+        else:
+            zero_rows += 1
+
+    return {
+        "positive_rows": positive_rows,
+        "negative_rows": negative_rows,
+        "zero_rows": zero_rows,
+        "test_positive_rows": test_positive_rows,
+    }
+
+
 def status(who, demo, *, now=None):
     if demo or not who or who["role"] == "customer" or ("ad_scoped" in who.keys() and who["ad_scoped"]):
         return []
@@ -22,11 +67,14 @@ def status(who, demo, *, now=None):
         sources.append(item)
         return item
 
+    stock_totals = {}
     def stock():
         report = jackyun_report.load_report(os.environ["ERP_JKY_INVENTORY_FILE"])
         stamp = datetime.strptime(report["end"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=now.tzinfo)
         if stamp > now or report.get("kind") != "inventory":
             raise ValueError
+        if who["role"]=="admin" or agent_read.allowed(who,demo):
+            stock_totals.update(stock_counts(report["rows"]))
         return report["end"], len(report["rows"]), now-stamp > timedelta(hours=4)
 
     def daily():
@@ -38,7 +86,7 @@ def status(who, demo, *, now=None):
         return day, len(days[day]), stamp < now.date()-timedelta(days=1)
 
     if os.getenv("ERP_JKY_INVENTORY_FILE","").strip():
-        check("stock","吉客云库存","条库存记录", stock)
+        check("stock","吉客云库存","条库存记录", stock).update(stock_totals)
     def orders():
         import order_snapshot
         page = order_snapshot.page(os.environ["ERP_JKY_ORDERS_FILE"])

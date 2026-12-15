@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {financeSyncNotice} from '../../static/finance-evidence.js'
 import assert from 'node:assert/strict'
 import {evidencePage,evidenceURL,ledgerRows,selectFunds,sumCents,validatedDetail} from '../src/liveFinance.js'
 
@@ -75,4 +76,19 @@ test('垫款、预存、授信保留各自截止日与客户限制，拒绝串�
   assert.deepEqual(selectFunds({date:day,rows:[{client:'甲',limit_cents:null,advances:[]}]},'credit',day),[])
   const credit={client:'甲',limit_cents:0,effective_on:day}
   assert.deepEqual(selectFunds({date:day,rows:[credit]},'credit',day),[credit])
+})
+
+test('失败时间与上次快照时间分开，错误文案不透传接口内容',()=>{
+  const error={state:'error',sync_error:'upstream_null',attempted_at:'2026-12-15 11:12:13'}
+  const msg=financeSyncNotice(error)
+  assert.match(msg,/11:12:13/)
+  assert.match(msg,/0030099009/)
+  assert.match(msg,/不能据此认定欠款为零/)
+  assert.equal(financeSyncNotice(source),'')
+  for(const state of ['ready','stale']){
+    const snapshot=financeSyncNotice({...error,state,observed_at:'2026-12-15 09:12:13'})
+    assert.match(snapshot,/上次成功同步/)
+    assert.doesNotMatch(snapshot,/暂无可核对/)
+  }
+  assert.doesNotMatch(financeSyncNotice({state:'error',sync_error:'omit_this',attempted_at:'omit_this'}),/omit_this/)
 })

@@ -57,11 +57,33 @@ class OrderReaderTests(unittest.TestCase):
             self.assertEqual(r['hasTotal'], 1)
             self.assertEqual(r['shopIds'], 'shop1')
             self.assertEqual(set(r['fields'].split(',')), set(snap.FIELDS) | {'shopId'})
+            requested=set(r['fields'].split(','))
+            self.assertTrue({'goodsDetail.customerTotal','goodsDetail.sellTotal',
+                             'goodsDetail.shareFavourableAfterFee','goodsDetail.isGift',
+                             'goodsDetail.isPlatGift'} <= requested)
+            self.assertFalse({'payment','realFee','totalFee','goodsDetail.divideSellTotal'} & requested)
             self.assertNotRegex(r['fields'], r'customerName|receiver|mobile|address|phone|memo')
         snap.publish(self.path, report)
         self.assertNotIn(b'PRIVATE', self.path.read_bytes())
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(snap.page(self.path)['rows'], report['rows'])
+
+    def test_line_amount_coverage_filtered_before_pagination(self):
+        rows = [sample(i) for i in range(53)]
+        for i, raw in enumerate(rows):
+            raw['goodsDetail'][0].update(sellTotal='10.00', shareFavourableAfterFee=0,
+                                           customerTotal=0, isGift=0, isPlatGift=0)
+        rows[-1]['goodsDetail'][0].update(sellTotal=0, isGift=1, shareFavourableAfterFee=None)
+        rows[-2]['goodsDetail'][0].update(sellTotal=False, isGift=True, isPlatGift='unknown')
+        snap.publish(self.path,self.collect(reply(rows)))
+        first=snap.page(self.path,until='2026-12-14')
+        last=snap.page(self.path,offset=50,until='2026-12-14')
+        self.assertEqual(first['sales_coverage'],last['sales_coverage'])
+        self.assertEqual(first['sales_coverage'],dict(zero_sales=1,unknown_sales=1,
+            terminal_zero_with_sale=51,zero_gifts=1,unknown_allocated=1))
+        self.assertIsNone(last['rows'][1]['gift'])
+        self.assertEqual(snap.page(self.path, q="JK-00052",until='2026-12-14')['sales_coverage']['terminal_zero_with_sale'],0)
+        self.assertEqual(snap.page(self.path,until='2026-12-11')['sales_coverage']['zero_sales'],0)
 
     def test_full_page_at_hard_cap_must_confirm_eof(self):
         with patch.object(snap, 'MAX_ORDERS', 2):

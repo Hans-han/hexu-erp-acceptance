@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -59,6 +60,75 @@ class CatalogTests(unittest.TestCase):
                         dict(ownerId=None),dict(quantityId=''),dict(currentQuantity='NaN')]:
             with self.assertRaises(ValueError):
                 inv.normalize(item(1, **changes))
+
+    def test_snapshot_roundtrip_zero_negative_missing_and_fractions(self):
+        rows = [
+            item(1, qty=0, currentQuantity="0.00", lockedQuantity=0,
+                 reserveQuantity=Decimal("-0.0"), nested={"lockedQuantity": 9}),
+            item(2, qty=-2, currentQuantity="-3", lockedQuantity="-0.50", reserveQuantity=Decimal("1.250")),
+            item(3, qty=4, currentQuantity="12.3400", lockedQuantity=Decimal("0.050"), reserveQuantity="  "),
+            item(4, qty=1, currentQuantity="", lockedQuantity=None),
+        ]
+        normalized = [inv.normalize(r) for r in rows]
+        self.assertEqual(normalized[0]["currentQuantity"], 0)
+        self.assertIs(type(normalized[0]["currentQuantity"]), int)
+        self.assertEqual(normalized[0]["lockedQuantity"], 0)
+        self.assertEqual(normalized[0]["reserveQuantity"], 0)
+        self.assertNotIn("nested", normalized[0])
+        self.assertEqual(normalized[1]["useQuantity"], -2)
+        self.assertEqual(normalized[1]["lockedQuantity"], "-0.50")
+        self.assertEqual(normalized[1]["reserveQuantity"], "1.250")
+        self.assertEqual(normalized[2]["currentQuantity"], "12.3400")
+        self.assertEqual(normalized[2]["lockedQuantity"], "0.050")
+        self.assertNotIn("reserveQuantity", normalized[2])
+        self.assertIsNone(normalized[3]["currentQuantity"])
+        self.assertNotIn("lockedQuantity", normalized[3])
+        self.assertNotIn("reserveQuantity", normalized[3])
+        loaded = json.loads(json.dumps(normalized), parse_float=Decimal)
+        self.assertEqual([inv.normalize(r) for r in loaded], normalized)
+        for invalid in (True, {}, [], '9e2', Decimal('NaN'), Decimal('1E-50'), 2**53):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                inv.normalize(item(2, lockedQuantity=invalid))
+
+    def test_increment_replaces_details_without_reusing_stale_locks(self):
+        previous=seed(1)
+        updated=inv.refresh(previous, lambda _:response([item(0, 3, lockedQuantity=4, reserveQuantity=0)]))
+        self.assertEqual(updated["rows"][0]["lockedQuantity"],4)
+        self.assertEqual(updated["rows"][0]["reserveQuantity"],0)
+        untouched=inv.refresh(updated,lambda _:response([]))
+        self.assertEqual(untouched["rows"],updated["rows"])
+        cleared=inv.refresh(untouched, lambda _:response([item(0, 3)]))
+        self.assertNotIn("lockedQuantity",cleared["rows"][0])
+        self.assertNotIn("reserveQuantity",cleared["rows"][0])
+
+    def test_targeted_enrichment_keeps_original_catalog_timestamps_and_unmatched_rows(self):
+        old = seed(3)
+        old['rows'][0].update(currentQuantity='10.50')
+        before = json.dumps(old)
+        exact = item(0, 9, currentQuantity='10.500', lockedQuantity='1.50', reserveQuantity=0)
+        moved = item(1, 7, lockedQuantity=2)
+        unknown = item(99, 8, lockedQuantity=2)
+        newer = inv.enrich_existing(old,[exact,moved,unknown])
+        self.assertEqual(json.dumps(old),before)
+        self.assertEqual(newer,dict(old,rows=[dict(old['rows'][0],lockedQuantity='1.50',reserveQuantity=0),
+                                               *old['rows'][1:]]))
+        with self.assertRaises(ValueError):
+            inv.enrich_existing(old,[exact,exact])
+        with tempfile.TemporaryDirectory() as tmp:
+            filename=Path(tmp)/'stock.json'
+            publish(filename,newer,group_read=True)
+            self.assertEqual(load_report(filename),newer)
+
+    def test_targeted_enrichment_refuses_to_mix_stock_identities_or_moments(self):
+        old = seed(1)
+        row = item(0,9,lockedQuantity=2)
+        for changes in [dict(currentQuantity=None),dict(currentQuantity='1.25'),dict(warehouseId='22'),
+                        dict(ownerId='31'),dict(skuId='44'),dict(unitName='千克'),dict(ownerName='其他货主'),
+                        dict(skuBarcode='90001'),dict(warehouseCode='WH'),dict(goodsNo='OTHER')]:
+            with self.subTest(changes=changes):
+                self.assertEqual(inv.enrich_existing(old,[dict(row,**changes)]),old)
+        old['rows'][0]['currentQuantity']=None
+        self.assertEqual(inv.enrich_existing(old,[dict(row,currentQuantity=None)]),old)
 
     def test_full_page_needs_next_page_and_empty_window_preserves_rows(self):
         prev = seed(5)

@@ -28,7 +28,7 @@ export async function mountOrderReader(ui) {
     <section class="panel tr-panel rc-daily rc-overview" id="sales-window" aria-label="吉客云销售单" hidden>
       <div class="panel-head">
         <div><h2>吉客云销售单 <span class="badge">只读</span></h2>
-          <small>按吉客云修改时间筛选，每行对应一条商品明细。终端销售金额来自吉客云，不能作为收款凭证，不写入 ERP 台账。</small>
+          <small>按吉客云修改时间筛选，每行对应一条商品明细。商品销售金额、分摊后金额和终端销售金额分别读取，不累加，不作为收款凭证。</small>
         </div>
         <button type="button" data-read="refresh">重新读取</button>
       </div>
@@ -74,6 +74,7 @@ export async function mountOrderReader(ui) {
     status.innerHTML = `<div class="rc-origin">
       ${stale ? '<strong class="rc-gap">数据已过期，来源窗口截止已超过 24 小时，仅供历史查看。</strong><br>' : ''}
       ${data.excluded_orders ? '<strong class="rc-gap">本次同步有 '+esc(data.excluded_orders)+' 单因已删除、删除标志不明或资料不全，未列入明细。</strong><br>' : ''}
+      ${data.legacy_amounts ? '<span>旧快照只有终端金额，其他金额待重新同步。</span><br>' : ''}
       修改时间（北京） ${esc(start)} 至 ${esc(end)}<br>同步时间（北京） ${esc(observed_at)}
     </div>`;
     if (!rows.length && !offset) {
@@ -86,13 +87,15 @@ export async function mountOrderReader(ui) {
         ${next_offset === null ? '' : '<button type="button" data-read="'+next_offset+'">下一页</button>'}
       </div></div>`;
     lines.innerHTML = pager + (rows.length ? `<div class="table-wrap"><table aria-label="吉客云销售单商品明细">
-      <thead><tr><th>订单号</th><th>商品 / 货号</th><th>下单时间（北京）</th><th>销售单状态</th><th class="num">数量</th><th class="num">终端销售金额</th></tr></thead>
+      <thead><tr><th>订单号</th><th>商品 / 货号</th><th>下单时间（北京）</th><th>销售单状态</th><th class="num">数量</th><th class="num">商品销售金额</th><th class="num">分摊后金额</th><th class="num">终端销售金额</th></tr></thead>
       <tbody>${rows.map(r => `<tr>
         <td data-label="订单号"><b>${esc(r.order_no)}</b></td>
-        <td data-label="商品 / 货号"><span>${esc(r.goods_name || r.sku || '未知')}${r.goods_name && r.sku ? '<small>'+esc(r.sku)+'</small>' : ''}</span></td>
+        <td data-label="商品 / 货号"><span>${esc(r.goods_name || r.sku || '未知')}${r.gift===1?' · 赠品':''}${r.goods_name && r.sku ? '<small>'+esc(r.sku)+'</small>' : ''}</span></td>
         <td data-label="下单时间（北京）">${esc(r.ordered_at || '未知')}</td>
         <td data-label="销售单状态"><span title="${esc(r.status)}">${esc(r.status ? statuses.get(String(r.status)) || '状态码 '+r.status : '未知')}</span></td>
         <td data-label="数量" class="num">${esc(r.qty ?? '未知')}</td>
+        <td data-label="商品销售金额" class="num">${r.sale_cents == null ? '未知' : esc(money(r.sale_cents))}</td>
+        <td data-label="分摊后金额" class="num">${r.allocated_cents == null ? '未知' : esc(money(r.allocated_cents))}</td>
         <td data-label="终端销售金额" class="num">${r.amount_cents == null ? '未知' : esc(money(r.amount_cents))}</td>
       </tr>`).join('')}</tbody></table></div>` : '');
   }

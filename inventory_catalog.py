@@ -32,6 +32,35 @@ def ts(value):
     return dt.datetime.strptime(value, TIME_FORMAT).replace(tzinfo=BJ_TZ)
 
 
+_DETAIL_QUANTITIES = ('lockedQuantity', 'reserveQuantity')
+
+
+def _optional_quantity(raw):
+    """Keep reported zeroes separate from fields missing on older snapshots."""
+    if raw is None:
+        return None
+    if type(raw) is int:
+        return _parse_qty(raw)
+    if isinstance(raw, Decimal):
+        if not raw.is_finite():
+            raise ValueError('库存数量格式无效')
+        _, digits, exp = raw.as_tuple()
+        if max(1, len(digits) + exp) > 16 or max(0, -exp) > 16:
+            raise ValueError('库存数量超出有效范围')
+        text = format(raw, 'f')
+    elif type(raw) in (str, float):
+        text = str(raw).strip()
+        if not text:
+            return None
+        if not re.fullmatch(r'-?[0-9]{1,16}(?:[.][0-9]{1,16})?', text):
+            raise ValueError('库存数量格式无效')
+        text = format(Decimal(text), 'f')
+    else:
+        raise ValueError('库存数量格式无效')
+    int_part, _, fraction = text.partition('.')
+    return text if fraction.strip('0') else _parse_qty(int(int_part))
+
+
 def normalize(raw):
     if not isinstance(raw, dict):
         raise ValueError('明细格式无效')
@@ -51,15 +80,11 @@ def normalize(raw):
     if not row['ownerName'] or raw.get('useQuantity') is None:
         raise ValueError('缺少货主或正品可用量')
     row['useQuantity'] = _parse_qty(raw['useQuantity'])
-    current = raw.get('currentQuantity')
-    if isinstance(current, str):
-        current = current.strip() or None
-    if current is not None:
-        if not re.fullmatch(r'-?[0-9]{1,16}(?:[.][0-9]{1,16})?', str(current)):
-            raise ValueError('当前库存格式无效')
-        value = Decimal(str(current))
-        current = _parse_qty(value) if value == value.to_integral_value() else format(value, 'f')
-    row['currentQuantity'] = current
+    row['currentQuantity'] = _optional_quantity(raw.get('currentQuantity'))
+    for key in _DETAIL_QUANTITIES:
+        qty = _optional_quantity(raw.get(key))
+        if qty is not None:
+            row[key] = qty
     return row
 
 
@@ -83,6 +108,35 @@ def validate_catalog(obj):
         raise ValueError('发现重复库存记录')
     return dict(kind='inventory', start=obj['start'], end=obj['end'], observed_at=obj['observed_at'],
                 changed=changed, rows=rows)
+
+
+def enrich_existing(snapshot, rows):
+    """Attach per-row details only. A targeted lookup never advances the incremental cursor."""
+    copy = validate_catalog(snapshot)
+    if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
+        raise ValueError("补充库存列表无效")
+    id_keys = ("ownerId", "warehouseId", "skuId", "skuBarcode", "warehouseCode", "ownerName", "goodsNo", "unitName")
+    by_id = {row["quantityId"]: row for row in copy["rows"]}
+    seen = set()
+    for raw in rows:
+        item = normalize(raw)
+        qid = item["quantityId"]
+        if qid in seen:
+            raise ValueError("同一批次重复库存记录")
+        seen.add(qid)
+        old = by_id.get(qid)
+        if old is None or any(old.get(k) != item.get(k) for k in id_keys):
+            continue
+        if old["currentQuantity"] is None or item["currentQuantity"] is None:
+            continue
+        if old["useQuantity"] != item["useQuantity"] or Decimal(old["currentQuantity"]) != Decimal(item["currentQuantity"]):
+            continue
+        for k in _DETAIL_QUANTITIES:
+            if item.get(k) is None:
+                old.pop(k, None)
+            else:
+                old[k] = item[k]
+    return validate_catalog(copy)
 
 
 def merge_snapshot(previous, batch):

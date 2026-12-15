@@ -26,6 +26,62 @@ class EvidenceTests(unittest.TestCase):
     def query(self, **params):
         return read(self.path, dict(dict(source='jackyun',view='evidence'),**params))
 
+    def test_separate_sales_line_and_terminal_amounts(self):
+        first=sample(1, totalFee=120, payment=145, receivedTotal=23, realFee=147)
+        regular=first['goodsDetail'][0]
+        regular.update(sellTotal='109.58',customerTotal=0,shareFavourableAfterFee='94.50',
+                       isGift=0,isPlatGift='0',sellPrice='99',divideSellTotal=8)
+        first['goodsDetail'].append(dict(regular,subTradeId=2,sellTotal=0,shareFavourableAfterFee=0,
+                                         customerTotal=0,isGift='1'))
+        self.write([first])
+        page=snap.page(self.path,until='2026-12-14')
+        self.assertEqual(page['sales_coverage'],dict(zero_sales=1,unknown_sales=0,
+            terminal_zero_with_sale=1,zero_gifts=1,unknown_allocated=0))
+        rows=page['rows']
+        main,gift=sorted(rows,key=lambda row:row['gift'])
+        self.assertEqual((main['sale_cents'],main['allocated_cents'],main['amount_cents']),(10958,9450,0))
+        self.assertEqual((gift['sale_cents'],gift['gift']), (0,1))
+        data=self.query()
+        totals=data['summary']
+        self.assertEqual((totals['orders'],totals['lines'],totals['gift_lines'],totals['zero_sales']),(1,2,1,1))
+        self.assertEqual((totals['sale_cents'],totals['allocated_cents'],totals['amount_cents']),(10958,9450,0))
+        group=data['rows'][0]
+        detail=self.query(detail=group['id'])
+        self.assertEqual(detail['summary'],totals)
+        self.assertEqual(detail['rows'],[{k:v for k,v in row.items() if k!='line_id'} for row in rows])
+
+    def test_incomplete_sales_amounts_are_never_filled_from_other_fields(self):
+        a,b,c=sample(1),sample(2),sample(3)
+        a['goodsDetail'][0].update(sellTotal=0,shareFavourableAfterFee=4,isGift=0,isPlatGift=1)
+        b['goodsDetail'][0].update(sellTotal='1.123',shareFavourableAfterFee=0,isGift=None)
+        c['goodsDetail'][0].update(shareFavourableAfterFee='2.50')
+        self.write([a,b,c])
+        combined=self.query()['summary']
+        self.assertEqual((combined['unknown_sales'],combined['sale_cents']), (2,None))
+        self.assertEqual((combined['unknown_allocated'],combined['allocated_cents']), (0,650))
+        self.assertEqual((combined['unknown_amounts'],combined['amount_cents']), (0,5487))
+        self.assertEqual((combined['gift_lines'],combined['unknown_gifts']), (1,2))
+        b['chargeCurrencyCode']='USD'
+        self.write([b])
+        for key in ('sale_cents','allocated_cents','amount_cents'):
+            self.assertIsNone(self.query()['summary'][key])
+
+    def test_legacy_snapshot_requires_fresh_data_for_sales_totals(self):
+        import sqlite3
+        self.write([sample(1)])
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE snapshot SET format='jackyun.sales.window.v1'")
+            db.execute('ALTER TABLE lines RENAME TO current_lines')
+            db.execute('CREATE TABLE lines AS SELECT line_id,order_no,sku,goods_name,ordered_at,status,qty,amount_cents,words FROM current_lines')
+        item=snap.page(self.path)['rows'][0]
+        self.assertEqual(item['amount_cents'],1829)
+        self.assertIsNone(item['sale_cents'])
+        self.assertIsNone(item['allocated_cents'])
+        summary=self.query()['summary']
+        self.assertEqual(summary['unknown_sales'],1)
+        self.assertIsNone(summary['sale_cents'])
+        self.assertIsNone(summary['allocated_cents'])
+
     def test_order_dedup_grouping_and_drilldown(self):
         first=sample(1)
         first['goodsDetail'].append(dict(subTradeId=2,goodsNo='SKU-20',goodsName='多档风扇',
@@ -33,8 +89,10 @@ class EvidenceTests(unittest.TestCase):
         self.write([first,sample(2,tradeStatus=5010),sample(3,tradeStatus=5020),sample(4,tradeStatus=5030),
                     sample(5,tradeStatus='unknown'),sample(6,isDelete=1)])
         all_rows=self.query()
-        self.assertEqual(all_rows['summary'],dict(orders=5,lines=6,qty=13,amount_cents=9346,unknown_amounts=0))
-        self.assertEqual(all_rows['completed'],dict(orders=1,lines=2,qty=5,amount_cents=2030,unknown_amounts=0))
+        self.assertEqual(all_rows['summary'],dict(orders=5,lines=6,qty=13,amount_cents=9346,unknown_amounts=0,
+            sale_cents=None,allocated_cents=None,unknown_sales=6,unknown_allocated=6,gift_lines=0,unknown_gifts=6,zero_sales=0))
+        self.assertEqual(all_rows['completed'],dict(orders=1,lines=2,qty=5,amount_cents=2030,unknown_amounts=0,
+            sale_cents=None,allocated_cents=None,unknown_sales=2,unknown_allocated=2,gift_lines=0,unknown_gifts=2,zero_sales=0))
         self.assertEqual(all_rows['cancelled']['orders'],3)
         self.assertEqual(all_rows['excluded_orders'],1)
         self.assertEqual(self.query(scope='cancelled')['summary']['amount_cents'],5487)

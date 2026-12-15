@@ -19,7 +19,7 @@ const stock = Array.from({length:31}, (_,i)=>({
 }))
 const lines = ['A','B','B'].map((order_no,i)=>({
   order_no, line_id:String(i+1), goods_name:'库存商品'+i, sku:'TEST-'+i,
-  ordered_at:(i?'2026-12-15':'2026-12-14')+' 08:00:00', status:'9090', qty:1, amount_cents:300
+  ordered_at:(i?'2026-12-15':'2026-12-14')+' 08:00:00', status:'9090', qty:1, amount_cents:0, sale_cents:i===2?0:731, allocated_cents:i===2?0:615, gift:i===2?1:0
 }))
 
 function fixture(path, params) {
@@ -31,7 +31,7 @@ function fixture(path, params) {
         '2026-12-'+String(i+1).padStart(2,'0'),[[id,'验收账户','101','验收客户',i<7?10000:12000,false]]
       ]))}
     case '/api/integrations':
-      return {live_sources:[{channel:'stock',ok:true,count:stock.length,as_of:snapshot.end}]}
+      return {live_sources:[{channel:'stock',ok:true,count:stock.length,positive_rows:30,zero_rows:1,negative_rows:0,test_positive_rows:30,as_of:snapshot.end}]}
     case '/api/trade/stock':
       if(params.get('include_jackyun')==='1') return {jackyun:{...snapshot,kind:'inventory',rows:stock}}
       break
@@ -101,12 +101,15 @@ async function open(t,{mobile=false,expire=false}={}){
 test('正式包 · 工作台去重单数与明细一致，修改截止日后重新统计',async t=>{
   const page=await open(t)
   await visible(page,'2 单')
+  await visible(page,'可用为正 30 行 · 其中 30 行仓名含测试 · 12-15 10:30')
   await click(page,/^销售订单/)
   await visible(page,'共 2 单 · 3 行')
   assert.equal(await page.getByLabel('订单截至日期').inputValue(),today)
   await click(page,'前一天')
   await visible(page,'共 1 单 · 1 行')
   await click(page,'A')
+  const amounts=page.getByRole('dialog').getByLabel('商品销售金额明细')
+  for (const value of ['¥7.31','¥6.15','¥0.00']) await visible(amounts,value)
   await click(page,'按货号查库存')
   await visible(page,'库存商品0')
   await click(page,'清空筛选')
@@ -159,4 +162,21 @@ for(const mobile of [false,true])test('正式包 · '+(mobile?'手机':'桌面')
   await page.getByLabel(/对客扣点/).fill('0.5')
   await visible(page.locator('.rb-profit'),'¥6.30')
   await fits()
+})
+
+test('正式包 · 只看正品可用为正的库存，可回查零值与缺失的锁定量',async t=>{
+  const page=await open(t,{mobile:true})
+  await click(page,/^分仓库存/)
+  await click(page,/^可用大于 0 · 30 条/)
+  assert.equal(await page.locator('.lt-inventory tbody tr').count(),30)
+  await click(page,/^可用为 0 · 1 条/)
+  await visible(page,'库存商品0')
+  assert.equal(await page.locator('.lt-inventory tbody tr').count(),1)
+  await click(page,'核库存')
+  const detail=page.getByRole('dialog')
+  assert.match(await detail.innerText(),/锁定数量\s*未提供/)
+  assert.match(await detail.innerText(),/当前库存\s*0/)
+  await click(page,'关闭')
+  await click(page,'清空筛选')
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true)
 })

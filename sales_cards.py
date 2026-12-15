@@ -16,11 +16,12 @@ def _read(path, number, offset):
         source.execute('PRAGMA trusted_schema=OFF')
         source.row_factory = sqlite3.Row
         meta = source.execute('SELECT format,start,end,observed_at,size,excluded FROM snapshot').fetchone()
-        if (not meta or meta['format'] != snapshot.FORMAT or type(meta['excluded']) is not int
+        if (not meta or type(meta['excluded']) is not int
                 or not 0 <= meta['excluded'] <= snapshot.MAX_ORDERS
                 or not 0 <= meta['size'] <= snapshot.MAX_LINES
                 or source.execute('SELECT count(*) FROM lines').fetchone()[0] != meta['size']):
             raise ValueError
+        columns = snapshot.line_columns(meta['format'])
         _, end = snapshot._window(meta['start'], meta['end'], meta['observed_at'])
         note = f"吉客云修改时间（北京）{meta['start']} 至 {meta['end']}，同步于 {meta['observed_at']}。"
         if snapshot._now() - end > snapshot.STALE_AFTER:
@@ -31,7 +32,7 @@ def _read(path, number, offset):
             count = source.execute('SELECT count(DISTINCT order_no) FROM lines').fetchone()[0]
             return count, [], note
         count = source.execute('SELECT count(*) FROM lines WHERE order_no=?', (number,)).fetchone()[0]
-        rows = source.execute('SELECT ' + ','.join(snapshot.COLUMNS) +
+        rows = source.execute('SELECT ' + columns +
                               ' FROM lines WHERE order_no=? ORDER BY ordered_at DESC,line_id LIMIT ? OFFSET ?',
                               (number, PAGE_SIZE, offset))
         return count, [snapshot._checked_row(dict(r)) for r in rows], note
@@ -66,8 +67,9 @@ def extend(db, path, answer, card):
         return message
     columns = [_col('order_no','销售单号'), _col('goods_name','商品'), _col('sku','货号'),
                _col('ordered_at','下单时间（北京）'), _col('status','来源状态码'),
-               _col('qty','数量','number'), _col('amount_cents','终端销售金额','cents')]
-    message = f'ERP 台账未查到该单。吉客云只读销售单 {number} 共 {count} 行商品明细。终端销售金额不能作为收款凭证。' + note
+               _col('qty','数量','number'), _col('sale_cents','商品销售金额','cents'),
+               _col('allocated_cents','分摊后金额','cents'), _col('amount_cents','终端销售金额','cents')]
+    message = f'ERP 台账未查到该单。吉客云只读销售单 {number} 共 {count} 行商品明细。三种金额分别核对，不相加，不作为收款凭证。' + note
     card.update(_card('吉客云销售单明细', '吉客云只读销售单', message, 'find_order',
                       {'order_no':number}, offset, card['filters'],
                       [['商品明细', f'{count:,} 行']], columns, rows, count))

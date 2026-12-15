@@ -9,7 +9,8 @@ import tempfile
 import unicodedata
 
 from jackyun_sync import (MAX_LINES, MAX_ORDERS, METHOD, TIME_FORMAT, date_time,
-                          id_text, source_key, whole, yuan_cents)
+                          id_text, source_key, whole)
+from sales_amounts import line_amounts, validate_amounts, MONEY_FIELDS
 
 
 BJ = dt.timezone(dt.timedelta(hours=8))
@@ -18,9 +19,22 @@ PAGE_SIZE = 50
 # Only the following fields are requested. Headers and raw identifiers never reach the snapshot.
 FIELDS = ('tradeId', 'tradeNo', 'tradeTime', 'gmtModified', 'tradeStatus', 'isDelete',
           'chargeCurrencyCode', 'goodsDetail.subTradeId', 'goodsDetail.goodsNo',
-          'goodsDetail.goodsName', 'goodsDetail.sellCount', 'goodsDetail.customerTotal', 'scrollId')
-COLUMNS = ('line_id', 'order_no', 'sku', 'goods_name', 'ordered_at', 'status', 'qty', 'amount_cents')
-FORMAT = 'jackyun.sales.window.v1'
+          'goodsDetail.goodsName', 'goodsDetail.sellCount',
+          *('goodsDetail.' + key for key in MONEY_FIELDS.values()),
+          'goodsDetail.isGift', 'goodsDetail.isPlatGift', 'scrollId')
+LEGACY_COLUMNS = ('line_id', 'order_no', 'sku', 'goods_name', 'ordered_at', 'status', 'qty', 'amount_cents')
+COLUMNS = LEGACY_COLUMNS + ('sale_cents', 'allocated_cents', 'gift')
+LEGACY_FORMAT = 'jackyun.sales.window.v1'
+FORMAT = 'jackyun.sales.window.v2'
+
+
+def line_columns(version):
+    # Old snapshots cannot establish new line amounts. Do not copy customerTotal.
+    if version == LEGACY_FORMAT:
+        return ','.join(LEGACY_COLUMNS) + ',NULL AS sale_cents,NULL AS allocated_cents,NULL AS gift'
+    if version == FORMAT:
+        return ','.join(COLUMNS)
+    raise ValueError('销售单快照格式无效')
 
 
 def _now():
@@ -56,28 +70,20 @@ def _checked_row(row):
     date_time(row['ordered_at'])
     if type(row['qty']) is not int or not 1 <= row['qty'] <= 999999999:
         raise ValueError('销售件数须为正整数')
-    amount = row['amount_cents']
-    if amount is not None and (type(amount) is not int or not 0 <= amount <= 10**13):
-        raise ValueError('销售单行金额无效')
+    validate_amounts(row)
     return row
 
 
 def _line(order, item, reference):
     if not isinstance(item, dict):
         raise ValueError('商品行格式无效')
-    amount = None
-    if order.get('chargeCurrencyCode') == 'CNY' and item.get('customerTotal') not in (None, ''):
-        try:
-            amount = yuan_cents(item['customerTotal'], 10**13)
-        except ValueError:
-            pass  # Keep the order without presenting a guessed currency or rounded value.
     return _checked_row(dict(
         line_id=source_key(METHOD, reference, _text(item.get('subTradeId'))),
         order_no=_text(order.get('tradeNo')), sku=_text(item['goodsNo']) if item.get('goodsNo') else '',
         goods_name='' if item.get('goodsName') in (None, '') else _text(item['goodsName']),
         ordered_at=order.get('tradeTime'), status=_text(order.get('tradeStatus'), 32),
         qty=whole(item.get('sellCount')),
-        amount_cents=amount))
+        **line_amounts(order.get('chargeCurrencyCode'), item)))
 
 
 def collect(start, end, fetch, *, shop_ids=(), page_size=100):
@@ -187,8 +193,9 @@ def publish(path, report, *, group_read=False):
                        (FORMAT, report['start'], report['end'], report['observed_at'], len(rows), excluded))
             db.execute('''CREATE TABLE lines (
                 line_id TEXT PRIMARY KEY, order_no TEXT, sku TEXT, goods_name TEXT,
-                ordered_at TEXT, status TEXT, qty INTEGER, amount_cents INTEGER, words TEXT)''')
-            db.executemany('INSERT INTO lines VALUES (?,?,?,?,?,?,?,?,?)', _values(rows))
+                ordered_at TEXT, status TEXT, qty INTEGER, amount_cents INTEGER,
+                sale_cents INTEGER, allocated_cents INTEGER, gift INTEGER, words TEXT)''')
+            db.executemany('INSERT INTO lines VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', _values(rows))
             db.execute('CREATE INDEX latest ON lines(ordered_at DESC, order_no, line_id)')
         os.chmod(name, 0o640 if group_read else 0o600)
         os.replace(name, target)
@@ -215,7 +222,7 @@ def checked_until(value):
     return f"{date.isoformat()} 23:59:59"
 
 
-def _selection(db, q, cutoff, size):
+def _selection(db, q, cutoff, size, version):
     needle = _fold(q or "")
     clauses = []
     params = []
@@ -227,19 +234,26 @@ def _selection(db, q, cutoff, size):
         params.append(cutoff)
     clause = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     args = tuple(params)
+    if not cutoff and not needle:
+        return clause, args, size, None, None
+    counts = ['count(*)']
     if cutoff:
-        row = db.execute(
-            f"SELECT count(*), count(distinct order_no) FROM lines{clause}",
-            args,
-        ).fetchone()
-        return clause, args, int(row[0]), int(row[1])
-    if needle:
-        row = db.execute(
-            f"SELECT count(*) FROM lines{clause}",
-            args,
-        ).fetchone()
-        return clause, args, int(row[0]), None
-    return clause, args, size, None
+        counts.append('count(distinct order_no)')
+    # Count after search/date filtering, before pagination. Keep the three meanings independent.
+    coverage = None
+    if version == FORMAT:
+        counts.extend((
+            'count(case when sale_cents=0 then 1 end)',
+            'count(*) - count(sale_cents)',
+            'count(case when amount_cents=0 and sale_cents>0 then 1 end)',
+            'count(case when sale_cents=0 and gift=1 then 1 end)',
+            'count(*) - count(allocated_cents)',
+        ))
+    result = db.execute('SELECT ' + ','.join(counts) + ' FROM lines' + clause, args).fetchone()
+    if version == FORMAT:
+        coverage = dict(zip(('zero_sales', 'unknown_sales', 'terminal_zero_with_sale',
+                             'zero_gifts', 'unknown_allocated'), result[-5:]))
+    return clause, args, result[0], result[1] if cutoff else None, coverage
 
 
 def page(path, q='', offset=0, *, until=None):
@@ -271,16 +285,18 @@ def page(path, q='', offset=0, *, until=None):
             db.execute('PRAGMA trusted_schema=OFF')
             db.row_factory = sqlite3.Row
             meta = db.execute('SELECT format,start,end,observed_at,size,excluded FROM snapshot').fetchone()
-            if not meta or meta['format'] != FORMAT or not 0 <= meta['excluded'] <= MAX_ORDERS:
+            if not meta or not 0 <= meta['excluded'] <= MAX_ORDERS:
                 raise ValueError
             _, end = _window(meta['start'], meta['end'], meta['observed_at'])
             size = db.execute('SELECT count(*) FROM lines').fetchone()[0]
             if size != meta['size'] or size > MAX_LINES:
                 raise ValueError
-            clause, args, total, distinct = _selection(db, q, cutoff, size)
-            records = db.execute('SELECT ' + ','.join(COLUMNS) + ' FROM lines' + clause +
+            clause, args, total, distinct, coverage = _selection(db, q, cutoff, size, meta['format'])
+            records = db.execute('SELECT ' + line_columns(meta['format']) + ' FROM lines' + clause +
                                  ' ORDER BY ordered_at DESC,order_no,line_id LIMIT ? OFFSET ?', (*args, PAGE_SIZE, offset))
             rows = [_checked_row(dict(row)) for row in records]
+            out['sales_coverage'] = coverage
+            out['legacy_amounts'] = meta['format'] == LEGACY_FORMAT
         out.update(state='stale' if _now()-end > STALE_AFTER else 'ready',
                    start=meta['start'], end=meta['end'], observed_at=meta['observed_at'], total=total, rows=rows,
                    excluded_orders=meta['excluded'], next_offset=offset + PAGE_SIZE if offset + PAGE_SIZE < total else None)

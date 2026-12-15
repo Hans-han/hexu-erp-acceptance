@@ -227,6 +227,7 @@ export async function renderTrade(page,ui) {
   }
   const catalog=stockPage && report?.kind==='inventory';
   let warehouse=state.warehouse||'', availability=state.availability||'', catalogPage=0;
+  let excludeTest = !!state.excludeTest;
   if(catalog && !report.rows.some(r=>r.warehouseId===warehouse)) warehouse='';
   let month=state.month||bjt().slice(0,7), selectedDay=state.selectedDay||'';
   function orderFilter() {
@@ -289,6 +290,9 @@ export async function renderTrade(page,ui) {
         root.querySelector('[name=warehouse]').onchange=e=>{
           state.warehouse=warehouse=e.target.value; catalogPage=0; paintList();
         };
+        root.querySelector('[name=excludeTest]')?.addEventListener('change',e=>{
+          state.excludeTest=excludeTest=e.target.checked;catalogPage=0;paintList();
+        });
         root.querySelector('[name=availability]').onchange=e=>{
           state.availability=availability=e.target.value; catalogPage=0; paintList();
         };
@@ -330,13 +334,16 @@ export async function renderTrade(page,ui) {
     };
   }
   const catalogWhKey = r => r.warehouseId;
+  const testName = r => String(r.warehouseName||'').includes('测试');
   const catalogWhLabel = r => r?.warehouseName ? (r.warehouseCode ? r.warehouseName + ' (' + r.warehouseCode + ')' : r.warehouseName) : (r?.warehouseCode || catalogWhKey(r) || '未知仓库');
   const catalogAvailRank = q => (q === null ? 3 : q > 0 ? 0 : q < 0 ? 1 : 2);
   const catalogFiltered = () => {
     const rows = report.rows;
     return rows.filter(r => {
       if (warehouse && catalogWhKey(r) !== warehouse) return false;
+      if (excludeTest && testName(r)) return false;
       const q = r.useQuantity;
+      if (availability === 'current' && !(Number(r.currentQuantity)>0)) return false;
       if (availability === 'pos' && !(q !== null && q > 0)) return false;
       if (availability === 'zero' && !(q !== null && q === 0)) return false;
       if (availability === 'neg' && !(q !== null && q < 0)) return false;
@@ -362,13 +369,15 @@ export async function renderTrade(page,ui) {
     const stale = !Number.isFinite(endMs) || Date.now() - endMs > 4 * 3600000;
     const warehouses = new Set(rows.map(catalogWhKey)).size;
     const pos = rows.filter(r=>r.useQuantity>0).length;
+    const testPos = rows.filter(r=>r.useQuantity>0 && testName(r)).length;
     const neg = rows.filter(r=>r.useQuantity<0).length;
     const zero = rows.filter(r=>r.useQuantity===0).length;
     const actions = badge('只读') + (stale ? badge('超过 4 小时未更新', 'warn') : '') + button('refresh', '刷新');
     return '<section class="panel tr-panel tr-source">'+title('吉客云库存 · '+warehouses+' 个仓库', actions)+
-      '<div class="tr-source-info"><strong>'+h(rows[0].ownerName)+'</strong><span>同步至 '+h(report.end)+'（北京）</span></div>'+
+      '<div class="tr-source-info"><strong>'+h(rows[0].ownerName)+'</strong><span>初始化 '+h(report.start)+' · 同步至 '+h(report.end)+'（北京）</span></div>'+
       (stale?'<p class="tr-error" role="alert">目前显示上次成功同步的库存，发货前请在吉客云核实余量。</p>':'')+
-      '<p class="tr-help">每个仓库的每个规格计一条，数量沿用吉客云原值。负数请核对占用和出入库记录。刷新只重读快照，不修改库存或账本。</p></section>'+
+      (testPos ? '<p class="tr-help">全快照可用大于 0 的记录中，'+testPos+' 条仓名含“测试”。仓库用途请另行核实。</p>' : '')+
+      '<p class="tr-help">每个仓库的每个规格计一条，数量沿用吉客云原值。正品可用无需再减锁定。未提供的数量不按零计。负数请核对占用和出入库记录。刷新只重读快照，不修改库存或账本。</p></section>'+
       stats([['库存记录', rows.length], ['正品可用为正', pos], ['正品可用为零', zero], ['正品可用为负', neg]]);
   }
   function catalogControls() {
@@ -384,11 +393,13 @@ export async function renderTrade(page,ui) {
       ['pos', '正品可用 > 0'],
       ['zero', '正品可用 = 0'],
       ['neg', '正品可用 < 0'],
+      ['current', '当前库存 > 0'],
     ];
     return '<div class="tr-controls">' +
       listSearch('搜索货号、名称、条码、规格或仓库', search) +
       field('仓库',select('warehouse', whItems, warehouse)) +
-      field('正品可用',select('availability', availItems, availability)) +
+      field('库存状态',select('availability', availItems, availability)) +
+      (excludeTest || rows.some(testName) ? '<label><input name="excludeTest" type="checkbox" '+(excludeTest?'checked':'')+'> 排除仓名含“测试”的记录</label>' : '') +
       button('catalog-reset', '清除筛选') +
       '</div>';
   }
@@ -417,6 +428,8 @@ export async function renderTrade(page,ui) {
         stacked(r.warehouseName || '未知仓库', r.warehouseCode || (r.warehouseId != null ? String(r.warehouseId) : '无仓码')),
         h(r.unitName || '—'),
         curCell,
+        h(r.lockedQuantity ?? '未提供'),
+        h(r.reserveQuantity ?? '未提供'),
         useCell
       ];
     });
@@ -425,7 +438,7 @@ export async function renderTrade(page,ui) {
       button('catalog-next', '下一页', false, catalogPage + 1 >= totalPages ? 'disabled' : '') +
       '</div></div>';
     target.innerHTML = pager + '<div class="tr-warehouse">'+
-      table(['商品 / 货号', '规格 / 条码', '仓库 / 仓码', '单位', '当前库存', '正品可用'], body)+'</div>'+(ledgerHtml || '');
+      table(['商品 / 货号', '规格 / 条码', '仓库 / 仓码', '单位', '当前库存', '锁定', '渠道预留', '正品可用'], body)+'</div>'+(ledgerHtml || '');
   }
   function stockSourcePanel() {
     const connected=source?.configured;
@@ -1043,6 +1056,7 @@ export async function renderTrade(page,ui) {
     if (key==='refresh') return ui.refresh();
     if (catalog && key==='catalog-reset') {
       state.search=search=state.warehouse=warehouse=state.availability=availability='';
+      state.excludeTest=excludeTest=false;
       catalogPage=0; main(); root.querySelector('[data-search]').focus(); return;
     }
     if (catalog && (key==='catalog-prev'||key==='catalog-next')) {

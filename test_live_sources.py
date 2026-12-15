@@ -15,6 +15,15 @@ from test_order_reader import sample, reply, END
 import order_snapshot
 
 class FeedTests(unittest.TestCase):
+    def test_dashboard_distinguishes_warehouse_counts_and_rejects_unknown(self):
+        rows = seed(80)["rows"]
+        rows[1]["warehouseName"] = "正式仓"
+        self.assertEqual(live_sources.stock_counts(rows), dict(
+            positive_rows=8, negative_rows=68, zero_rows=4, test_positive_rows=7))
+        for bad in (None, True, 1.234, "0", 2**53):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                live_sources.stock_counts([dict(rows[0],useQuantity=bad)])
+
     def test_health_reads_current_files_and_never_reveals_records(self):
         with ExitStack() as stack:
             path = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -32,6 +41,8 @@ class FeedTests(unittest.TestCase):
             ads.write_text(json.dumps(dict(version=1,days={"2024-01-03":[account]})))
             current=live_sources.status(who,False,now=now)
             self.assertNotIn("PRIVATE",str(current))
+            self.assertEqual(current[0]["positive_rows"],2)
+            self.assertNotIn("positive_rows",live_sources.status(dict(who,name="other"),False,now=now)[0])
             self.assertEqual([r["count"] for r in current],[2,1])
             self.assertEqual([r["state"] for r in current],["已同步","已同步"])
             self.assertEqual([r["state"] for r in live_sources.status(who,False,now=now+timedelta(days=1))],

@@ -26,8 +26,8 @@ export async function mountSalesEvidence(page, ui) {
     '<div class="rc-bar"><h2>'+heading+' <span class="badge">只读</span></h2>'+
     '<button type="button" data-read="refresh">重新读取</button></div>'+
     '<p>'+(supplier?'按货号和商品名称分组，同一订单可包含多种商品，组间订单数不能相加。点击明细查原销售单。':
-        '按订单号去重。终端销售金额取自各商品行，不代表实收、应收或品牌应付。')+'</p>'+
-    '<p>'+(supplier?'终端销售金额不能替代品牌结算价。':'')+
+        '按订单号去重。商品销售金额和分摊后金额分别汇总，不相加，不作为收款凭证。')+'</p>'+
+    '<p>'+(supplier?'商品销售金额和分摊后金额均不能替代品牌结算价。':'')+
     (hasLedger?'请切换到「'+ledger+'」查看已登记记录。':'收付和结算记录请分别查阅「吉客云财务」与「'+ledger+'」。')+'</p>'+
     '<form class="rc-filters" role="search"><label>搜索销售单<input type="search" name="q" maxlength="100" aria-label="搜索销售单" autocomplete="off" placeholder="订单号、商品名或货号"></label>'+
     '<select name="scope" aria-label="销售单状态范围"><option value="all">全部状态（含取消）</option>'+
@@ -48,14 +48,16 @@ export async function mountSalesEvidence(page, ui) {
   const label = code => statuses.get(code) || '状态码 '+code;
   const product = r => (r.goods_name || '无商品名')+' · '+(r.sku || '无货号');
   const name = r => supplier ? product(r) : label(r.status);
-  const cash = r => r.amount_cents == null ? (r.unknown_amounts ? '缺 '+r.unknown_amounts+' 行金额' : '金额未知') : money(r.amount_cents);
+  const cash = (r, key='sale_cents', unknown='unknown_sales') => r[key] == null ?
+    (r[unknown] ? '缺 '+r[unknown]+' 行金额' : '金额未知') : money(r[key]);
+  const amounts = r => [esc(cash(r)),esc(cash(r,'allocated_cents','unknown_allocated')),esc(cash(r,'amount_cents','unknown_amounts'))];
   const headers = supplier ? '商品 / 货号' : '销售单状态';
   function row(r) {
     if (detail) {
       const id = r.order_no.length<=100 ? '<a class="text-link" href="#orders?q='+encodeURIComponent(r.order_no)+'">'+esc(r.order_no)+'</a>' : esc(r.order_no);
-      return [id, esc(product(r)), esc(r.ordered_at), esc(label(r.status)), esc(r.qty), esc(cash(r))];
+      return [id, esc(product(r))+(r.gift===1?' · 赠品':''), esc(r.ordered_at), esc(label(r.status)), esc(r.qty), ...amounts(r)];
     }
-    return ['<b>'+esc(name(r))+'</b>',esc(r.orders),esc(r.lines),esc(r.qty),esc(cash(r)),
+    return ['<b>'+esc(name(r))+'</b>',esc(r.orders),esc(r.lines),esc(r.qty),...amounts(r),
       '<button type="button" data-detail="'+esc(r.id)+'">查明细</button>'];
   }
   function render(data) {
@@ -71,6 +73,7 @@ export async function mountSalesEvidence(page, ui) {
         rows.length!==Math.max(0,Math.min(total-offset,limit)) ||
         next_offset!==(offset+limit<total?offset+limit:null)) throw Error();
     status.innerHTML = '<p>吉客云修改时间（北京） '+esc(data.start)+' 至 '+esc(data.end)+' · 同步于 '+esc(data.observed_at)+'</p>'+
+      (data.legacy_amounts?'<p>旧快照只有终端金额，其他金额待重新同步。</p>':'')+
       (data.state==='stale'?'<p class="rc-gap">同步已超过 24 小时，仅供历史核对。</p>':'')+
       (data.excluded_orders?'<p class="rc-gap">有 '+esc(data.excluded_orders)+' 单因删除或资料不全未列入。</p>':'')+
       (scope.value==='all' && !detail && summary.lines?
@@ -81,9 +84,9 @@ export async function mountSalesEvidence(page, ui) {
         (offset?'<button data-offset="0">首页</button>':'');
       return;
     }
-    const columns = detail ? ['订单号','商品 / 货号','下单时间（北京）','状态','件数','终端销售金额'] : [headers,'订单数','明细行','件数','终端销售金额','明细'];
-    const align = i => columns[i].match(/订单数|明细行|件数|终端销售金额/) ? ' class="num"' : '';
-    const totals = [['匹配订单',summary.orders],['终端销售金额'+(scope.value==='all'&&(!detail||supplier)?'（含取消）':''),cash(summary)],['匹配商品行',summary.lines],['件数',summary.qty]];
+    const columns = detail ? ['订单号','商品 / 货号','下单时间（北京）','状态','件数','商品销售金额','分摊后金额','终端销售金额'] : [headers,'订单数','明细行','件数','商品销售金额','分摊后金额','终端销售金额','明细'];
+    const align = i => columns[i].match(/订单数|明细行|件数|金额/) ? ' class="num"' : '';
+    const totals = [['匹配订单',summary.orders],['商品销售金额'+(scope.value==='all'&&(!detail||supplier)?'（含取消）':''),cash(summary)],['匹配商品行',summary.lines],['件数',summary.qty]];
     results.innerHTML = back+'<div data-summary>'+totals.map(([k,v])=>'<div>'+k+'<strong>'+esc(v)+'</strong></div>').join('')+'</div>'+
       '<div class="rc-bar"><b>共 '+total+(detail?' 行':' 组')+'</b><div class="actions">'+
       (offset?'<button data-offset="0">首页</button><button data-offset="'+Math.max(0,offset-limit)+'">上一页</button>':'')+

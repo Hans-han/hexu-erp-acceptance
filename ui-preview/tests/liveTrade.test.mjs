@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stockView, orderUrl, orderRow } from '../src/liveTrade.js';
+import { stockView, orderUrl, orderRow, amountExplanation } from '../src/liveTrade.js';
 
 test('stockView returns unavailable when jackyun inventory is missing or invalid', () => {
   assert.deepEqual(stockView(null), { state: 'unavailable', rows: [], warehouses: [], total: null });
@@ -153,6 +153,9 @@ test('orderRow whitelists fields, strips privacy data, preserves string ids, and
     status: '已发货',
     qty: 2,
     amount_cents: 0,
+    sale_cents: null,
+    allocated_cents: null,
+    gift: null,
   });
   assert.equal('buyer_name' in sanitized, false);
   assert.equal('mobile' in sanitized, false);
@@ -174,3 +177,56 @@ test('legacy change reports remain partial and full-width barcode queries keep l
   assert.equal(result.total,1)
   assert.equal(result.rows[0].skuBarcode,'000123')
 })
+
+
+test('sale, allocated, terminal and gift status remain independent',()=>{
+  const r=orderRow({sale_cents:1320,allocated_cents:995,amount_cents:0, gift:0})
+  assert.deepEqual([r.sale_cents,r.allocated_cents,r.amount_cents,r.gift],[1320,995,0,0])
+  assert.match(amountExplanation(r),/口径不同/)
+  assert.match(amountExplanation({sale_cents:0,gift:1}),/赠品/)
+  assert.match(amountExplanation({sale_cents:0,gift:true}),/原因未确认/)
+  assert.match(amountExplanation({amount_cents:750}),/暂缺/)
+  const unsupported=orderRow({sale_cents:'0',allocated_cents:-3,gift:'1'})
+  assert.deepEqual([unsupported.sale_cents,unsupported.allocated_cents,unsupported.gift],[null,null,null])
+})
+
+test('stock scope counts reflect the warehouse and term, with available separate from current and locked', () => {
+  const rows=[
+    {warehouseId:'1',goodsName:'霜',useQuantity:6,currentQuantity:'8.00',lockedQuantity:2},
+    {warehouseId:'1',goodsName:'霜',useQuantity:0,currentQuantity:'0.25',lockedQuantity:0},
+    {warehouseId:'1',goodsName:'霜',useQuantity:-4,currentQuantity:0,lockedQuantity:4},
+    {warehouseId:'1',goodsName:'霜',useQuantity:null,currentQuantity:null},
+    {warehouseId:'2',goodsName:'霜',useQuantity:9,currentQuantity:10},
+    {warehouseId:'1',goodsName:'其他',useQuantity:5,currentQuantity:5}
+  ];
+  const view=mode=>stockView({jackyun:{kind:'inventory',rows}},'霜','1',mode);
+  const expected={positive:1,zero:1,negative:1,unknown:1,currentPositive:2,currentMissing:1};
+  for (const [mode,indexes] of Object.entries({all:[0,1,2,3],positive:[0],zero:[1],negative:[2],unknown:[3],current:[0,1],short:[1,2]})) {
+    assert.deepEqual(view(mode).stats,expected);
+    assert.deepEqual(view(mode).rows,indexes.map(i=>rows[i]));
+  }
+  assert.equal(view('positive').rows[0].useQuantity,6);
+  assert.equal(view('negative').rows[0].lockedQuantity,4);
+});
+
+test('test-looking warehouse names stay visible by default, optional exclusion checks the name only',()=>{
+  const rows=[
+    {warehouseId:'1',warehouseName:'甲测试仓',useQuantity:1},
+    {warehouseId:'1',warehouseName:'甲测试仓',useQuantity:0},
+    {warehouseId:'2',warehouseName:'乙仓',goodsName:'测试商品',useQuantity:2},
+    {warehouseId:'3',warehouseName:'丙仓',useQuantity:-2}
+  ];
+  const data={jackyun:{kind:'inventory',rows}};
+  const all=stockView(data);
+  assert.equal(all.testRows,2);
+  assert.equal(all.testPositive,1);
+  assert.equal(all.stats.positive,2);
+  assert.equal(all.rows.length,4);
+  const filtered=stockView(data,'','','positive',true);
+  assert.deepEqual(filtered.rows,[rows[2]]);
+  assert.equal(filtered.stats.positive,1);
+  assert.equal(filtered.stats.negative,1);
+  assert.equal(filtered.testPositive,1);
+  assert.equal(stockView(data,'','2').testRows,0);
+  assert.equal(stockView(data).rows.length,4);
+});

@@ -72,6 +72,99 @@ class FinanceSnapshotTest(unittest.TestCase):
         self.now.return_value+=dt.timedelta(hours=25)
         self.assertEqual(self.read('sales')['state'],'stale')
 
+    def test_cli_payload(self):
+        import subprocess
+
+        def make_proc(returncode=0, stdout=b"", stderr=b""):
+            return subprocess.CompletedProcess(
+                args=["fin-fbs.unitbalance.get"],
+                returncode=returncode,
+                stdout=stdout,
+                stderr=stderr,
+            )
+
+        self.assertTrue(issubclass(finance.UpstreamNullError, OSError))
+
+        # Success with numeric 200 and Decimal float parsing
+        ok_num = finance._cli_payload(
+            make_proc(0, b'{"code": 200, "result": {"balance": 123.45, "count": 2}}')
+        )
+        self.assertEqual(ok_num["result"]["balance"], Decimal("123.45"))
+        self.assertIsInstance(ok_num["result"]["balance"], Decimal)
+
+        # Success with string "200"
+        ok_str = finance._cli_payload(
+            make_proc(0, b'{"code": "200", "result": {"balance": 0.10}}')
+        )
+        self.assertEqual(ok_str["result"]["balance"], Decimal("0.10"))
+        self.assertIsInstance(ok_str["result"]["balance"], Decimal)
+
+        # Invalid JSON / non-dict / NaN / oversize success raise ValueError without leaking raw data
+        with self.assertRaises(ValueError) as ctx:
+            finance._cli_payload(make_proc(0, b"{secret-token-invalid"))
+        self.assertNotIn("secret-token-invalid", str(ctx.exception))
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertIsNone(ctx.exception.__context__)
+
+        with self.assertRaises(ValueError):
+            finance._cli_payload(make_proc(0, b"[1, 2, 3]"))
+
+        with self.assertRaises(ValueError):
+            finance._cli_payload(make_proc(0, b'{"code": 200, "balance": NaN}'))
+
+        with self.assertRaises(ValueError):
+            finance._cli_payload(make_proc(0, b" " * 8_000_001))
+
+        # UpstreamNullError on nonzero stderr, nonzero stdout, and rc=0 with code != 200
+        null_err_json = json.dumps(
+            {
+                "code": 500,
+                "subCode": "0030099009",
+                "msg": "空指针异常！",
+                "result": {"contextId": "ctx-secret-999"},
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        for proc in (
+            make_proc(1, b"", null_err_json),
+            make_proc(1, b"", b"Error: " + null_err_json + b"\nUsage: xxx"),
+            make_proc(1, null_err_json, b""),
+            make_proc(0, null_err_json, b""),
+        ):
+            with self.assertRaises(finance.UpstreamNullError) as ctx:
+                finance._cli_payload(proc)
+            msg = str(ctx.exception)
+            self.assertNotIn("ctx-secret-999", msg)
+            self.assertNotIn("0030099009", msg)
+            self.assertNotIn("空指针", msg)
+
+        for proc in [make_proc(1, b'omit_this',b'omit_this'), make_proc(1, b'', b' ' * 70_000 + null_err_json),
+                     make_proc(1, b'', null_err_json.replace(b'0030099009',b'0030099001')),
+                     make_proc(0, b'{"code":500,"msg":"omit_this"}')]:
+            with self.assertRaises(OSError) as ctx:
+                finance._cli_payload(proc)
+            self.assertIs(type(ctx.exception), OSError)
+            self.assertNotIn('omit_this', str(ctx.exception))
+
+    def test_null_response_retains_previous_balance(self):
+        scope=dict(companyId=self.company,payable='11,22',sales='18')
+        finance.refresh_current(self.file,scope,self.fetch)
+        original=self.read()
+        def fail(method,query):
+            if query.get('countDim')==4:
+                raise finance.UpstreamNullError("omit_this")
+            return self.fetch(method,query)
+        self.now.return_value+=dt.timedelta(hours=3)
+        finance.refresh_current(self.file,scope,fail)
+        latest=self.read()
+        self.assertEqual(latest['sync_error'],'upstream_null')
+        self.assertEqual(latest['rows'],original['rows'])
+        self.assertEqual(latest['observed_at'],original['observed_at'])
+        self.assertNotEqual(latest['attempted_at'],latest['observed_at'])
+        self.assertIsNone(self.read('supplier_balance')['sync_error'])
+        self.assertNotIn("omit_this",self.file.read_text())
+
     def test_config_fails_before_fetch(self):
         for invalid in [{},{'companyId':0},{'companyId':None},{'sources':{}},{'sources':{'foo':{}}},
                         {'sources':{'sales':{'start':'2025-12','end':'2026-01'}}},

@@ -14,7 +14,40 @@ function norm(v) {
   return v == null ? '' : String(v).normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
-export function stockView(data, q = '', warehouseId = '', shortOnly = false) {
+const CUR_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const parseCurQty = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  const n = CUR_RE.test(s) ? Number(s) : NaN;
+  return Number.isFinite(n) ? n : null;
+};
+const normalizeStockMode = (m) => (m === true ? 'short' : !m ? 'all' : m);
+function stockStats(rows) {
+  const s = { positive: 0, zero: 0, negative: 0, unknown: 0, currentPositive: 0, currentMissing: 0 };
+  for (const row of rows || []) {
+    const use = parseUseQty(row?.useQuantity);
+    if (!Number.isFinite(use)) s.unknown++;
+    else if (use > 0) s.positive++;
+    else if (use < 0) s.negative++;
+    else s.zero++;
+    const cur = parseCurQty(row?.currentQuantity);
+    if (cur === null) s.currentMissing++;
+    else if (cur > 0) s.currentPositive++;
+  }
+  return s;
+}
+function stockMatches(row, mode) {
+  const m = normalizeStockMode(mode);
+  if (m === 'all') return true;
+  if (m === 'current') { const c = parseCurQty(row?.currentQuantity); return c !== null && c > 0; }
+  const use = parseUseQty(row?.useQuantity);
+  if (m === 'unknown') return !Number.isFinite(use);
+  if (!Number.isFinite(use)) return false;
+  return m === 'short' ? use <= 0 : m === 'positive' ? use > 0 : m === 'zero' ? use === 0 : m === 'negative' && use < 0;
+}
+
+export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeTest = false) {
   if (data?.report_error) {
     return { state: 'error', rows: [], warehouses: [], total: null };
   }
@@ -22,7 +55,7 @@ export function stockView(data, q = '', warehouseId = '', shortOnly = false) {
   if (jk && !jk.kind && Array.isArray(jk.rows)) {
     // A bounded modification-time report is not a full inventory catalog.
     const rows = jk.rows.map(r => ({...r,warehouseId:r.warehouseCode}));
-    const partial = stockView({jackyun:{kind:'inventory',rows}},q,warehouseId,shortOnly);
+    const partial = stockView({jackyun:{kind:'inventory',rows}},q,warehouseId,mode,excludeTest);
     return {...partial, partial:true};
   }
   if (!jk || jk.kind !== 'inventory' || !Array.isArray(jk.rows)) {
@@ -42,6 +75,8 @@ export function stockView(data, q = '', warehouseId = '', shortOnly = false) {
   const needle = norm(q);
   const whFilter = warehouseId == null ? '' : String(warehouseId);
   const rows = [];
+  const matchScope = [];
+  let testRows = 0, testPositive = 0;
   let missing = 0;
   let short = 0;
 
@@ -60,8 +95,14 @@ export function stockView(data, q = '', warehouseId = '', shortOnly = false) {
       ].some((f) => norm(f).includes(needle));
       if (!hit) continue;
     }
+    if (String(r.warehouseName ?? '').includes('测试')) {
+      testRows++;
+      if (parseUseQty(r.useQuantity) > 0) testPositive++;
+      if (excludeTest) continue;
+    }
+    matchScope.push(r);
+    if (!stockMatches(r, mode)) continue;
     const uq = parseUseQty(r.useQuantity);
-    if (shortOnly && (uq === null || uq > 0)) continue;
     rows.push(r);
     if (uq === null) missing += 1;
     else if (uq <= 0) short += 1;
@@ -71,6 +112,8 @@ export function stockView(data, q = '', warehouseId = '', shortOnly = false) {
     state: 'ready',
     rows,
     warehouses,
+    stats: stockStats(matchScope),
+    testRows, testPositive,
     total: jk.rows.length,
     missing,
     short,
@@ -90,15 +133,47 @@ export function orderUrl(q = '', offset = 0, until = '') {
   return `/api/trade/orders?${params.toString()}`;
 }
 
+const asString = (value) => (typeof value === 'string' ? value : '');
+
+const asPositiveSafeInt = (value) =>
+  Number.isSafeInteger(value) && value > 0 ? value : null;
+
+const asNonNegativeSafeInt = (value) =>
+  Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+const asGiftFlag = (value) => (value === 1 ? 1 : value === 0 ? 0 : null);
+
 export function orderRow(row) {
-  const r = row && typeof row === 'object' ? row : {};
+  const src = row && typeof row === 'object' ? row : {};
+
   return {
-    order_no: typeof r.order_no === 'string' ? r.order_no : '',
-    sku: typeof r.sku === 'string' ? r.sku : '',
-    goods_name: typeof r.goods_name === 'string' ? r.goods_name : '',
-    ordered_at: typeof r.ordered_at === 'string' ? r.ordered_at : '',
-    status: typeof r.status === 'string' ? r.status : '',
-    qty: Number.isSafeInteger(r.qty) && r.qty > 0 ? r.qty : null,
-    amount_cents: Number.isSafeInteger(r.amount_cents) && r.amount_cents >= 0 ? r.amount_cents : null,
+    order_no: asString(src.order_no),
+    sku: asString(src.sku),
+    goods_name: asString(src.goods_name),
+    ordered_at: asString(src.ordered_at),
+    status: asString(src.status),
+    qty: asPositiveSafeInt(src.qty),
+    amount_cents: asNonNegativeSafeInt(src.amount_cents),
+    sale_cents: asNonNegativeSafeInt(src.sale_cents),
+    allocated_cents: asNonNegativeSafeInt(src.allocated_cents),
+    gift: asGiftFlag(src.gift),
   };
+}
+
+export function amountExplanation(row) {
+  const { gift, sale_cents, amount_cents } = orderRow(row);
+
+  if (sale_cents === null) {
+    return '商品销售金额暂缺，金额状态未知。';
+  }
+  if (gift === 1 && sale_cents === 0) {
+    return '该商品为赠品，商品销售金额为 0。';
+  }
+  if (sale_cents === 0) {
+    return '该行商品销售金额为 0，原因未确认。';
+  }
+  if (sale_cents > 0 && amount_cents === 0) {
+    return '终端销售金额与商品销售金额口径不同，请勿叠加统计。';
+  }
+  return null;
 }

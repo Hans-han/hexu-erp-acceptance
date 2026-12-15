@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 import order_snapshot as snapshot
+from sales_amounts import AmountTotals, validate_amounts
 
 PAGE_SIZE = snapshot.PAGE_SIZE
 JS_MAX_SAFE_INTEGER = (1 << 53) - 1
@@ -75,7 +76,8 @@ def _check_text(value, *, allow_empty=False, max_len=120):
 
 
 def _validate_row(row):
-    line_id, order_no, sku, goods_name, ordered_at, status, qty, amount_cents, words = row
+    line_id, order_no, sku, goods_name, ordered_at, status, qty = row[:7]
+    words = row[-1]
     if type(line_id) is not str or not _LINE_ID_RE.fullmatch(line_id):
         raise ValueError('明细标识无效')
     _check_text(order_no)
@@ -90,10 +92,11 @@ def _validate_row(row):
         raise ValueError('状态码无效')
     if type(qty) is not int or not 1 <= qty <= 999999999:
         raise ValueError('销售件数无效')
-    if amount_cents is not None and (type(amount_cents) is not int or not 0 <= amount_cents <= 10**13):
-        raise ValueError('行金额无效')
+    amounts = dict(zip(snapshot.COLUMNS[7:], row[7:-1]))
+    validate_amounts(amounts)
     if type(words) is not str:
         raise ValueError('检索索引无效')
+    return amounts
 
 
 def _scope_matches(scope, status):
@@ -109,35 +112,28 @@ def _scope_matches(scope, status):
 class _Bucket:
     """Accumulator enforcing JS safe integer precision for order-line aggregates."""
 
-    __slots__ = ('orders', 'lines', 'qty', 'amount_cents', 'unknown_amounts')
+    __slots__ = ('orders', 'lines', 'qty', 'amounts')
 
     def __init__(self):
         self.orders = set()
         self.lines = 0
         self.qty = 0
-        self.amount_cents = 0
-        self.unknown_amounts = 0
+        self.amounts = AmountTotals()
 
-    def add(self, order_no, qty, amount_cents):
+    def add(self, order_no, qty, amounts):
         self.orders.add(order_no)
         self.lines += 1
         self.qty += qty
         if self.qty > JS_MAX_SAFE_INTEGER:
             raise ValueError('件数超出 JS 安全精度')
-        if amount_cents is None:
-            self.unknown_amounts += 1
-        else:
-            self.amount_cents += amount_cents
-            if self.amount_cents > JS_MAX_SAFE_INTEGER:
-                raise ValueError('金额超出 JS 安全精度')
+        self.amounts.add(amounts)
 
     def to_dict(self):
         return {
             'orders': len(self.orders),
             'lines': self.lines,
             'qty': self.qty,
-            'amount_cents': None if self.unknown_amounts else self.amount_cents,
-            'unknown_amounts': self.unknown_amounts,
+            **self.amounts.to_dict(),
         }
 
 
@@ -149,8 +145,7 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
         raise ValueError('快照元信息缺失或不唯一')
     meta = metas[0]
     fmt, start, end_str, observed_at, expected_size, excluded = meta
-    if fmt != snapshot.FORMAT:
-        raise ValueError('快照格式不匹配')
+    columns = snapshot.line_columns(fmt)
     if type(excluded) is not int or not 0 <= excluded <= snapshot.MAX_ORDERS:
         raise ValueError('排除订单数无效')
     if type(expected_size) is not int or not 0 <= expected_size <= snapshot.MAX_LINES:
@@ -168,13 +163,14 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
 
     # The latest index keeps drill-down pagination stable without buffering every line.
     ordering = ' ORDER BY ordered_at DESC,order_no,line_id' if detail else ''
-    cursor = db.execute('SELECT ' + ','.join(snapshot.COLUMNS) + ',words FROM lines' + ordering)
+    cursor = db.execute('SELECT ' + columns + ',words FROM lines' + ordering)
     for row in cursor:
         seen_rows += 1
         if seen_rows > expected_size:
             raise ValueError('快照明细行数与元信息不一致')
-        _validate_row(row)
-        line_id, order_no, sku, goods_name, ordered_at, status, qty, amount_cents, words = row
+        amounts = _validate_row(row)
+        _, order_no, sku, goods_name, ordered_at, status, qty = row[:7]
+        words = row[-1]
 
         if cutoff and ordered_at > cutoff:
             continue
@@ -182,9 +178,9 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
             continue
 
         if status == COMPLETED_STATUS:
-            completed.add(order_no, qty, amount_cents)
+            completed.add(order_no, qty, amounts)
         elif status in CANCELLED_STATUSES:
-            cancelled.add(order_no, qty, amount_cents)
+            cancelled.add(order_no, qty, amounts)
 
         if not _scope_matches(scope, status):
             continue
@@ -203,8 +199,8 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
         else:
             if key not in groups:
                 groups[key] = _Bucket()
-            groups[key].add(order_no, qty, amount_cents)
-        summary.add(order_no, qty, amount_cents)
+            groups[key].add(order_no, qty, amounts)
+        summary.add(order_no, qty, amounts)
 
     if seen_rows != expected_size:
         raise ValueError('快照明细行数与元信息不一致')
@@ -224,6 +220,7 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
         'end': end_str,
         'observed_at': observed_at,
         'excluded_orders': excluded,
+        'legacy_amounts': fmt == snapshot.LEGACY_FORMAT,
         'summary': summary.to_dict(),
         'completed': completed.to_dict(),
         'cancelled': cancelled.to_dict(),

@@ -53,6 +53,43 @@ function shortStatus(state) {
   return trimmed;
 }
 
+function stockBreakdown(source, fallback) {
+  if (!source || typeof source !== "object" || Array.isArray(source)) {
+    return fallback;
+  }
+
+  const {
+    positive_rows: pos,
+    negative_rows: neg,
+    zero_rows: zero,
+    test_positive_rows: testPos,
+    count,
+    state,
+  } = source;
+
+  const isNonNegSafeInt = (v) => Number.isSafeInteger(v) && v >= 0;
+  if (
+    !isNonNegSafeInt(pos) ||
+    !isNonNegSafeInt(neg) ||
+    !isNonNegSafeInt(zero) ||
+    !isNonNegSafeInt(testPos) ||
+    !isNonNegSafeInt(count)
+  ) {
+    return fallback;
+  }
+
+  if (testPos > pos || pos > count || neg > count - pos || zero !== count - pos - neg) {
+    return fallback;
+  }
+
+  const base =
+    testPos > 0
+      ? `可用为正 ${pos} 行 · 其中 ${testPos} 行仓名含测试`
+      : `可用为正 ${pos} 行`;
+
+  return state === "更新延迟" ? `更新延迟 · ${base}` : base;
+}
+
 export function LiveIndicators({ day, go }) {
   const validDay = normalizeDay(day);
   const ordersPath = validDay
@@ -141,6 +178,8 @@ export function LiveIndicators({ day, go }) {
     } else {
       stockNote = '按仓库和规格统计';
     }
+    const split = stockBreakdown(stockSource, '');
+    if (split) stockNote = [split, asOfText].filter(Boolean).join(' · ');
   } else {
     const statusText = shortStatus(stockSource?.state);
     stockNote = statusText

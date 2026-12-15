@@ -8,6 +8,25 @@ const columns = {
   income_cents:'收入', outgo_cents:'支出',
 };
 
+const TS_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+const REASONS = Object.assign(Object.create(null), {
+  upstream_null: '吉客云返回空指针异常（0030099009）。',
+  upstream: '未能取得吉客云响应。',
+  validation: '吉客云数据未通过范围、金额或分页核验。',
+});
+
+export function financeSyncNotice(data) {
+  if (!data || typeof data !== 'object') return '';
+  if (!data.sync_error && data.state !== 'error') return '';
+  const code = typeof data.sync_error === 'string' ? data.sync_error : '';
+  const reason = REASONS[code] || '财务数据暂不可用。';
+  const attempt = typeof data.attempted_at === 'string' && TS_RE.test(data.attempted_at) ? data.attempted_at : '';
+  const hasPrior = ['ready','stale'].includes(data.state) && typeof data.observed_at === 'string' && TS_RE.test(data.observed_at);
+  const head = attempt ? `最近尝试时间 ${attempt}（北京）。` : '';
+  const tail = hasPrior ? '下方仅展示上次成功同步的记录。' : '暂无可核对的数据，不能据此认定欠款为零。';
+  return head + reason + tail;
+}
+
 export function financeEvidence(host, page, ui) {
   const {api,esc,money,signal} = ui;
   const choices = page==='supplier' ? ['payable','supplier_balance'] : Object.keys(kinds);
@@ -52,12 +71,7 @@ export function financeEvidence(host, page, ui) {
   }
   function syncNotice(data) {
     if(!data.sync_error) return '';
-    const reason = data.sync_error==='upstream' ? '吉客云接口异常' :
-      data.sync_error==='validation' ? '返回的数据未通过校验' : '财务同步服务暂不可用';
-    const time = typeof data.attempted_at==='string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(data.attempted_at)
-      ? '（北京 '+esc(data.attempted_at)+'）' : '';
-    return '<p class="rc-gap"><strong>'+kinds[data.kind]+'本次同步失败'+time+'</strong>，'+reason+'。'+
-      (data.state==='error'?'暂无可核对的历史记录，请联系管理员检查同步任务。':'下方仅展示上次同步成功的数据。')+'</p>';
+    return '<p class="rc-gap"><strong>'+kinds[data.kind]+'本次同步失败</strong>。'+esc(financeSyncNotice(data))+'</p>';
   }
   function render(data) {
     const {kind,start,end,observed_at,rows,total,offset,limit,next_offset}=data;

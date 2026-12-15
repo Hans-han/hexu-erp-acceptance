@@ -2,7 +2,7 @@ import React, {useEffect, useMemo, useState} from 'react'
 import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
 import {api} from './liveApi.js'
 import {statuses} from '../../static/order-reader.js'
-import {parseUseQty, stockView, orderRow, orderUrl} from './liveTrade.js'
+import {parseUseQty, stockView, orderRow, amountExplanation, orderUrl} from './liveTrade.js'
 import './trade.css'
 import './liveTrade.css'
 
@@ -40,8 +40,44 @@ function SalesWindow({data}) {
     {data.state==='stale'&&<Tag tone="amber">更新延迟，超过 24 小时</Tag>}
     <span>修改时间 {time(data.start)} 至 {time(data.end)}（北京）</span>
     <span>同步于 {time(data.observed_at)}</span>
+    {data.legacy_amounts&&data.summary&&<span>旧快照只有终端金额，商品金额待重新同步。</span>}
     {data.excluded_orders>0&&<span>另有 {number(data.excluded_orders)} 单因删除或资料不全未列入快照</span>}
   </div>
+}
+
+function SalesAmounts({ detail }) {
+  const item = orderRow(detail);
+  const explanation = amountExplanation(item);
+  const rows = [
+    { key: 'sale_cents', label: '商品销售金额', value: item.sale_cents },
+    { key: 'allocated_cents', label: '分摊后金额', value: item.allocated_cents },
+    { key: 'amount_cents', label: '终端销售金额', value: item.amount_cents },
+  ];
+
+  return (
+    <section className="sales-amounts" aria-label="商品销售金额明细">
+      <dl className="stack">
+        {rows.map(({ key, label, value }) => (
+          <div className="between" key={key}>
+            <dt>{label}</dt>
+            <dd className="num">{price(value)}</dd>
+          </div>
+        ))}
+      </dl>
+      {explanation && <p className="sub">{explanation}</p>}
+    </section>
+  );
+}
+
+function SalesCoverage({data}){
+  if(data.legacy_amounts)return <p className="sub">旧快照只含终端销售金额。商品金额和分摊后金额待重新同步。</p>
+  const stats=data.sales_coverage
+  if(!stats||!data.total)return null
+  return <details className="sub lt-tools">
+    <summary>商品销售金额为零 {number(stats.zero_sales)} 行 · 未提供 {number(stats.unknown_sales)} 行 · 查看金额口径</summary>
+    <p>当前筛选内，零金额商品中有 {number(stats.zero_gifts)} 行标明赠品。另有 {number(stats.terminal_zero_with_sale)} 行终端金额为零，但商品销售金额大于零。</p>
+    <p>分摊后金额缺少 {number(stats.unknown_allocated)} 行。三种金额均按吉客云商品行分别读取，不累加。点击订单号可对照终端金额。</p>
+  </details>
 }
 
 function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
@@ -67,7 +103,7 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
   const rows=valid ? data.rows.map(orderRow) : []
   return <section className="panel">
     <div className="panel-head">
-      <div><h2>吉客云销售单</h2><p className="sub">按下单日截止，限已同步的修改记录，含取消单。终端金额仅供核对。</p></div>
+      <div><h2>吉客云销售单</h2><p className="sub">按下单日截止，限已同步的修改记录，含取消单。分摊后金额仅供核对，不能用作收款凭证。</p></div>
       <DayPick label="订单截至日期" day={day} setDay={v=>{setDay(v);setPage({day:v,offset:0})}} min="2000-01-01" max={session.today}/>
     </div>
     <form className="lt-tools row" onSubmit={e=>{e.preventDefault();search(text)}}>
@@ -79,6 +115,7 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
     </form>
     {text.trim()!==q || !valid ? <Loading result={text.trim()===q?result:null} retry={retry} name="销售单"/>:<>
       <SalesWindow data={data}/>
+      <SalesCoverage data={data}/>
       <div className="between lt-tools">
         <span role="status">共 {number(data.order_count)} 单 · {number(data.total)} 行</span>
         {data.total>data.limit||offset>0?<div className="row">
@@ -90,12 +127,12 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
       </div>
       {rows.length===0?<div className="empty">{offset?'数据已更新，请返回首页。':'修改时间范围内没有符合条件的明细，可调整下单截止日或关键词。'}</div>:
         <div className="table-wrap"><table aria-label="吉客云销售单商品明细">
-          <thead><tr><th>订单号 / 下单时间</th><th>商品 / 货号</th><th>状态</th><th className="num">数量</th><th className="num">终端销售金额</th></tr></thead>
+          <thead><tr><th>订单号 / 下单时间</th><th>商品 / 货号</th><th>状态</th><th className="num">数量</th><th className="num">商品销售金额</th><th className="num">分摊后金额</th></tr></thead>
           <tbody>{rows.map((r,i)=><tr key={data.rows[i].line_id||i}>
             <td><Button kind="link" onClick={()=>setDetail(r)}>{r.order_no}</Button><div className="sub">{time(r.ordered_at)}</div></td>
-            <td className="lt-item">{r.goods_name||'商品名未提供'}<div className="sub">{r.sku||'—'}</div></td>
+            <td className="lt-item">{r.goods_name||'商品名未提供'} {r.gift===1&&<Tag>赠品</Tag>}<div className="sub">{r.sku||'—'}</div></td>
             <td>{statuses.get(r.status)||'状态码 '+r.status}</td><td className="num">{number(r.qty)}</td>
-            <td className="num">{price(r.amount_cents)}</td>
+            <td className="num">{price(r.sale_cents)}</td><td className="num">{price(r.allocated_cents)}</td>
           </tr>)}</tbody>
         </table></div>}
       {detail&&<Drawer title="销售明细" subtitle={detail.order_no} onClose={()=>setDetail(null)}
@@ -105,8 +142,8 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
           <h3>{detail.goods_name||detail.sku}</h3>
           <p>货号　{detail.sku||'—'}</p><p>下单时间　{detail.ordered_at}（北京）</p>
           <p>销售状态　{statuses.get(detail.status)||'状态码 '+detail.status}</p>
-          <p>数量　{number(detail.qty)}</p><p>该行终端金额　{price(detail.amount_cents)}</p>
-          <p className="sub">这是一条销售商品明细。终端销售金额未与实际收款或品牌成本关联。</p>
+          <p>数量　{number(detail.qty)}</p><SalesAmounts detail={detail}/>
+          <p className="sub">以上为同一商品行的不同金额，不相加，不作为收款或结算凭证。</p>
         </div>
       </Drawer>}
     </>}
@@ -127,16 +164,41 @@ function stockRowKey(r) {
   ].join('::');
 }
 
+const STOCK_MODES = [
+  ['all', '全部记录', (s) => s.positive + s.zero + s.negative + s.unknown],
+  ['positive', '可用大于 0', (s) => s.positive],
+  ['zero', '可用为 0', (s) => s.zero],
+  ['negative', '可用小于 0', (s) => s.negative],
+  ['unknown', '可用量缺失', (s) => s.unknown],
+  ['current', '当前库存大于 0', (s) => s.currentPositive],
+];
+
+function StockStatusFilter({ mode, onChange, stats }) {
+  return (
+    <div className="lt-tools row" role="group" aria-label="库存状态">
+      {STOCK_MODES.map(([key, label, count]) => {
+        if (key === 'unknown' && !count(stats) && key !== mode) return null;
+        const on = mode === key;
+        return <Button key={key} kind={on?'primary':'plain'} aria-pressed={on}
+          onClick={() => onChange(key)}>{label} · {number(count(stats))} 条</Button>;
+      })}
+    </div>
+  );
+}
+
+const rawQty = value => value == null || value === '' ? '未提供' : String(value);
+
 function StockTable({ data, initial, go }) {
   const [q, setQ] = useState(initial?.q || '');
   const [warehouseId, setWarehouseId] = useState(initial?.warehouseId || '');
-  const [shortOnly, setShortOnly] = useState(Boolean(initial?.shortOnly));
+  const [mode, setMode] = useState('all');
+  const [excludeTest, setExcludeTest] = useState(false);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState(null);
 
   const view = useMemo(
-    () => stockView(data, q, warehouseId, shortOnly),
-    [data, q, warehouseId, shortOnly]
+    () => stockView(data, q, warehouseId, mode, excludeTest),
+    [data, q, warehouseId, mode, excludeTest]
   );
 
   const sortedRows = useMemo(() => {
@@ -161,12 +223,13 @@ function StockTable({ data, initial, go }) {
   const observedAt = data?.jackyun?.observed_at || '';
   const asOf = Date.parse((data?.jackyun?.end || '').replace(' ', 'T') + '+08:00');
   const stale = !Number.isFinite(asOf) || Date.now()-asOf > 4*3600000;
-  const hasFilter = Boolean(q.trim() || warehouseId || shortOnly);
+  const hasFilter = Boolean(q.trim() || warehouseId || excludeTest || mode !== 'all');
 
   const clearFilters = () => {
     setQ('');
     setWarehouseId('');
-    setShortOnly(false);
+    setMode('all');
+    setExcludeTest(false);
     setPage(1);
   };
 
@@ -178,15 +241,20 @@ function StockTable({ data, initial, go }) {
       <div className="panel-head">
         <div>
           <h2>吉客云库存明细</h2>
-          <div className="sub">{view.partial?'仅列出变动记录':'正品可用量'} · {time(data?.jackyun?.end)}（北京） · 同步于 {time(observedAt)}</div>
+          <div className="sub">{view.partial?'仅列出变动记录':'库存快照'} · {time(data?.jackyun?.end)}（北京） · 同步于 {time(observedAt)}</div>
         </div>
         {view.state === 'ready' && (
           <div className="sub">
-            共 {number(view.total)} 条 · 筛选 {number(view.rows.length)} 条 · 无可用(≤0) {number(view.short)} 条 · 未知 {number(view.missing)} 条
+            共 {number(view.total)} 条 · 筛选 {number(view.rows.length)} 条
           </div>
         )}
       </div>
 
+      {view.state === 'ready' && <div className="sub lt-window">
+        <span>{view.partial?'变动起点':'初始化'} {time(data.jackyun.start)}（北京）</span>
+        <span>同一商品在不同仓库、不同规格分别计行。数量沿用吉客云原值，正品可用无需再减锁定。</span>
+        {view.stats.currentMissing>0 && <span>当前库存未提供 {number(view.stats.currentMissing)} 条</span>}
+      </div>}
       {stale&&view.state==='ready'&&<div className="lt-tools"><Tag tone="amber">库存时间待复核，或已超过 4 小时</Tag></div>}
       <div className="lt-tools row">
         <input
@@ -215,23 +283,23 @@ function StockTable({ data, initial, go }) {
             </option>
           ))}
         </select>
-        <label className="hx-bar">
-          <input
-            type="checkbox"
-            checked={shortOnly}
-            disabled={view.state !== 'ready'}
-            onChange={(e) => {
-              setShortOnly(e.target.checked);
-              setPage(1);
-            }}
-          />
-          <span>仅看无可用</span>
-        </label>
+        {view.state === 'ready' && (view.testRows > 0 || excludeTest) &&
+          <label className="hx-bar">
+            <input type="checkbox" checked={excludeTest} onChange={e=>{setExcludeTest(e.target.checked);setPage(1)}}/>
+            排除仓名含“测试”的记录
+          </label>}
         <Button kind="plain" disabled={!hasFilter} onClick={clearFilters}>
           清空筛选
         </Button>
       </div>
 
+      {view.testRows > 0 && <div className="sub lt-window">
+        {excludeTest ? <>已按仓名排除 {number(view.testRows)} 条，其中可用大于 0 的有 {number(view.testPositive)} 条。</>
+          : <>可用大于 0 的记录中，{number(view.testPositive)} 条仓名含“测试”。</>}
+        只按名称筛选，仓库用途请另行核实。
+      </div>}
+      {view.state === 'ready' && <StockStatusFilter mode={mode} stats={view.stats}
+        onChange={(value)=>{setMode(value);setPage(1)}}/>}
       {view.state === 'error' ? (
         <div className="empty">
           库存数据暂不可读，请重新读取。
@@ -248,6 +316,8 @@ function StockTable({ data, initial, go }) {
                 <tr>
                   <th>商品 / 条码</th>
                   <th>仓库</th>
+                  <th className="num">当前库存</th>
+                  <th className="num">锁定</th>
                   <th className="num">正品可用</th>
                   <th>单位</th>
                   <th>操作</th>
@@ -270,6 +340,8 @@ function StockTable({ data, initial, go }) {
                         <div>{r.warehouseName || r.warehouseCode || r.warehouseId || '—'}</div>
                         {r.ownerName && <div className="sub">货主　{r.ownerName}</div>}
                       </td>
+                      <td className="num">{rawQty(r.currentQuantity)}</td>
+                      <td className="num">{rawQty(r.lockedQuantity)}</td>
                       <td className="num">
                         {uq === null ? (
                           <>
@@ -278,7 +350,7 @@ function StockTable({ data, initial, go }) {
                         ) : (
                           <>
                             <span>{number(uq)}</span>{' '}
-                            {uq < 0 ? <Tag>负库存</Tag> : uq === 0 ? <Tag>无可用</Tag> : null}
+                            {uq < 0 ? <Tag>可用为负</Tag> : uq === 0 ? <Tag>可用为零</Tag> : null}
                           </>
                         )}
                       </td>
@@ -361,14 +433,14 @@ function StockTable({ data, initial, go }) {
               ) : (
                 <>
                   {number(selectedQty)}{' '}
-                  {selectedQty < 0 ? <Tag>负库存</Tag> : selectedQty === 0 ? <Tag>无可用</Tag> : <Tag>已知</Tag>}
+                  {selectedQty < 0 ? <Tag>可用为负</Tag> : selectedQty === 0 ? <Tag>可用为零</Tag> : <Tag>已知</Tag>}
                 </>
               )}
             </div>
-            <div>
-              <strong>账面库存　</strong>
-              {selected.currentQuantity == null || selected.currentQuantity === '' ? '—' : String(selected.currentQuantity)}
-            </div>
+            <div><strong>当前库存　</strong>{rawQty(selected.currentQuantity)}</div>
+            <div><strong>锁定数量　</strong>{rawQty(selected.lockedQuantity)}</div>
+            <div><strong>渠道预留　</strong>{rawQty(selected.reserveQuantity)}</div>
+            <div className="sub">未提供表示本条快照没有该字段。可用为负时，请核对吉客云分仓库存和锁定日志。</div>
             <div><strong>单位　</strong>{selected.unitName || '—'}</div>
             <div><strong>库存记录 ID　</strong>{selected.quantityId || '—'}</div>
             <div><strong>同步时间　</strong>{observedAt || '—'}</div>
@@ -394,7 +466,7 @@ function Selection({day,refresh,retry,go}) {
     <div className="panel-head">
       <div>
         <h2>选品参考</h2>
-        <p className="sub">吉客云 · 下单截至 {day} · 仅统计已完成的同步商品明细，按销售件数取前 10 项。</p>
+        <p className="sub">吉客云 · 下单截至 {day} · 仅统计已完成的同步商品明细，按销售件数取前 10 项，包含赠品。</p>
       </div>
       <Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>订单明细查询</Button>
     </div>
@@ -402,11 +474,11 @@ function Selection({day,refresh,retry,go}) {
       <SalesWindow data={data}/>
       {!data.rows.length?<div className="empty">当前同步范围内没有已完成的销售明细。</div>:
       <div className="table-wrap"><table aria-label="选品参考">
-        <thead><tr><th>商品 / 货号</th><th className="num">订单数</th><th className="num">销售件数</th><th className="num">终端金额</th><th>操作</th></tr></thead>
+        <thead><tr><th>商品 / 货号</th><th className="num">订单数</th><th className="num">销售件数</th><th className="num">商品销售金额</th><th className="num">分摊后金额</th><th>操作</th></tr></thead>
         <tbody>{data.rows.slice(0,10).map(p=><tr key={p.id}>
-          <td className="lt-item">{p.goods_name||'商品名未提供'}<div className="sub">{p.sku||'—'}</div></td>
+          <td className="lt-item">{p.goods_name||'商品名未提供'} {p.gift_lines>0&&<Tag>含赠品 {p.gift_lines} 行</Tag>}<div className="sub">{p.sku||'—'}</div></td>
           <td className="num">{number(p.orders)}</td><td className="num">{number(p.qty)}</td>
-          <td className="num">{price(p.amount_cents)}</td>
+          <td className="num">{price(p.sale_cents)}</td><td className="num">{price(p.allocated_cents)}</td>
           <td><Button kind="link" disabled={!p.sku&&!p.goods_name}
             onClick={()=>go({page:'trade',view:'stock',q:p.sku||p.goods_name})}>核库存</Button></td>
         </tr>)}</tbody>

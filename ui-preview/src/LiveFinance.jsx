@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react'
 import {Button, DayPick, Drawer, Tabs, Tag, money} from './ui.jsx'
 import {api} from './liveApi.js'
 import {evidencePage, evidenceURL, ledgerRows, sumCents, selectFunds, validatedDetail} from './liveFinance.js'
+import {financeSyncNotice} from '../../static/finance-evidence.js'
 import './finance.css'
 import './liveFinance.css'
 
@@ -90,13 +91,13 @@ function EvidenceRows({data,scope,offset,jump,query}) {
   const balanceKind=payable?'supplier_balance':'customer_balance'
   const balanceFailed=!balance&&Array.isArray(data.failed_kinds)&&data.failed_kinds.includes(balanceKind)
   if(state==='unconfigured')return <p className="fx-caption">尚未接入{name}同步记录。<a href="/#center">查看连接状态</a></p>
-  if(state==='error')return <p role="alert" className="fx-caption lf-warn">{name}同步异常，当前没有可核对的数据。<a href="/#center">查看连接状态</a></p>
+  if(state==='error')return <p role="alert" className="fx-caption lf-warn">{name}同步异常。{financeSyncNotice(data)}<a href="/#center">查看连接状态</a></p>
   // Server search covers company, unit and bill number. Keep only exact unit names in scoped mode.
   const rows=scope?data.rows.filter(r=>r.unit===scope):data.rows
   return <>
     {balanceFailed&&<p className="fx-caption lf-warn" role="status">{evidenceLabels[balanceKind]}最近一次同步失败。请单独核对余额，原单数量无法证明欠款金额。</p>}
-    {(sync_error||state==='stale')&&<p className="fx-caption lf-warn" role="alert">{sync_error?'最近一次同步失败':'同步延迟'}，下列记录只供历史核对。</p>}
-    <p className="fx-caption">{balance?'余额月份':payable?'单据日期':'创建时间'} {start}{end!==start?' 至 '+end:''}{bill_source?' · 来源代码 '+bill_source:''} · 同步于 {observed_at}（北京）</p>
+    {(sync_error||state==='stale')&&<p className="fx-caption lf-warn" role="alert">{sync_error?financeSyncNotice(data):'同步延迟，下列记录只供历史核对。'}</p>}
+    <p className="fx-caption">{balance?'余额月份':payable?'单据日期':'创建时间'} {start}{end!==start?' 至 '+end:''}{bill_source?' · 来源代码 '+bill_source:''} · {sync_error?'上次成功同步于':'同步于'} {observed_at}（北京）</p>
     {!rows.length?<p className="fx-caption">{scope&&total?'本页没有同名往来单位。':query||scope?'没有匹配记录。':'本期查询返回 0 条记录。'}不能据此认定欠款为零。</p>:<>
       <div className="table-wrap"><table aria-label={name}>
         <thead><tr><th>往来单位 / 公司</th><th>{balance?'月份':'单号 / 日期'}</th>
