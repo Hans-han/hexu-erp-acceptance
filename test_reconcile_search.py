@@ -113,6 +113,19 @@ class TestReconcileSearch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reconciliation.directory(db, demo=True, uid=1)
 
+    def test_financial_view_does_not_extend_sales_permissions(self):
+        root='/api/trade/orders?source=jackyun&view='
+        with patch.dict(os.environ, ERP_JKY_FINANCE_FILE="", ERP_AGENT_READER=""):
+            self.a('/api/staff',dict(username='scoped-ops',role='finance'))
+            self.b('/api/login',self.login)
+            self.assertEqual(self.b(root+'finance&kind=customer_balance')['state'],'unconfigured')
+            self.b(root+'evidence',expected=403)
+            self.b('/api/trade/orders?source=jackyun',expected=403)
+            self.a('/api/staff',dict(username='scoped-ops',role='operations'))
+            self.b('/api/login', self.login)
+            self.b(root+'finance&kind=payable',expected=403)
+            self.b(root+'evidence',expected=403)
+
     def test_internal_viewer_feed_readonly_separate_from_ledger(self):
         bid = dict(agent_id=22, advertiser_id=int(BIG_ID), advertiser_name='直销店',
                    company_id=45, company_name='直销客户', stat_cost=320, cash_cost=300,
@@ -141,6 +154,15 @@ class TestReconcileSearch(unittest.TestCase):
                 self.b('/api/ads/profits?client=sample',expected=403)
                 self.b('/api/ads/profits?client=sample&material_version=1',expected=403)
                 self.b('/api/trade/orders?source=jackyun&snapshot=csv',expected=400)
+                source='/api/trade/orders?source=jackyun&view='
+                with patch.dict(os.environ,ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE=''):
+                    self.assertEqual(self.b(source+'evidence')['state'],'unavailable')
+                    self.assertEqual(self.b(source+'finance&kind=sales')['state'],'unconfigured')
+                    self.b(source+'evidence&snapshot=csv',expected=400)
+                    self.b(source+'finance&kind=unknown',expected=400)
+                with patch.dict(os.environ,ERP_AGENT_READER='other'):
+                    self.b(source+'evidence',expected=403)
+                    self.b(source+'finance&kind=sales',expected=403)
                 body = dict(client='直销客户', account_id=BIG_ID, algorithm='auto_2026')
                 out = self.b('/api/ads/profit-preview', body)
                 self.assertEqual(out['period']['spend'], 2170)

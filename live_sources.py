@@ -47,6 +47,18 @@ def status(who, demo, *, now=None):
 
     if os.getenv("ERP_JKY_ORDERS_FILE","") and (who["role"]=="admin" or agent_read.allowed(who,demo)):
         check("jackyun","吉客云销售单","条商品明细",orders)
+    if os.getenv("ERP_JKY_FINANCE_FILE","") and (who["role"] in ("admin","finance") or agent_read.allowed(who,demo)):
+        def finance():
+            import jky_financial
+            report=jky_financial.read(os.environ["ERP_JKY_FINANCE_FILE"],{"kind":"customer_balance"})
+            if not report["available_kinds"]:
+                raise ValueError
+            if report["state"]=="unconfigured":
+                report=jky_financial.read(os.environ["ERP_JKY_FINANCE_FILE"],{"kind":report["available_kinds"][0]})
+            if report["state"] not in ("ready","stale"):
+                raise ValueError
+            return report["observed_at"],len(report["available_kinds"]),report["state"]=="stale"
+        check("supplier","吉客云财务"," 类已同步资料",finance)
     if agent_read.allowed(who, demo):
         check("qianchuan_spend","千川代理商日报","个账户",daily)
     return sources

@@ -81,7 +81,7 @@ export async function renderJobs(page,ui) {
     ${data.pending_revisions?`<p role="status">正在核对 ${e(data.pending_revisions)} 份受补录影响的日报。</p>`:""}
     ${data.revision_errors.length?table(["待重试报表","修订异常"],data.revision_errors.map(r=>`<tr><td>#${e(r.report_id)}</td><td>${e(r.error)}</td></tr>`),""):""}
     ${table(["报表","业务日期","行数","生成时间","状态","操作"],reportRows,"尚无已生成的报表。选择类型和日期即可生成。")}</section>
-  <section class="panel"><div class="panel-head"><h2>定时任务</h2><span class="badge ${data.worker_online?"good":"warn"}">${data.worker_online?"调度运行中":"等待调度进程"}</span></div><div class="stack">${scheduleRows}</div>
+  <section class="panel"><div class="panel-head"><h2>ERP 报表与导入任务</h2><span class="badge ${data.worker_online?"good":"warn"}">${data.worker_online?"报表调度运行中":"报表调度未启动"}</span></div><div class="stack">${scheduleRows}</div>
     <p class="muted">余额取出报日可用的最新快照。最近心跳 ${e(stamp(data.heartbeat)||"尚无记录")}。</p>
     <p>飞书日报推送 ${ui.role==="admin"?'<a href="#connections">核对送达与补发</a>':""} <span class="badge">${e(data.notifications.state)}</span></p>
     ${data.notifications.recent.length?table(["报表日期","版本","发送状态","尝试次数","更新时间"],data.notifications.recent.slice(0,5).map(r=>`<tr><td>${e(r.day)}</td><td>#${e(r.report_id)} · V${e(r.revision)}</td><td>${e(r.status)}</td><td>${e(r.attempts)}</td><td>${e(stamp(r.updated))}</td></tr>`),""):""}</section>

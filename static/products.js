@@ -221,7 +221,7 @@ async function productSources(ui,frame,loadManual) {
     style.id='warehouse-products-css';style.rel='stylesheet';style.href='/static/product-catalog.css';
     document.head.append(style);
   }
-  const state=ui.tabState.warehouseProducts??={};
+  const state=ui.tabState.warehouseProducts??={query:ui.params?.get('q')?.slice(0,150)||''};
   const tabs=document.createElement('div'),catalog=document.createElement('section');
   tabs.className='prod-tabs';
   tabs.innerHTML='<button type="button">吉客云商品 · 只读</button><button type="button">ERP 档案与海报</button>';

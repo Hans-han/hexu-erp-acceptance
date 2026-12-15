@@ -1,6 +1,6 @@
 // This view reads a local sales snapshot only. The existing trade module owns the ERP ledger.
 // oms.trade.fullinfoget tradeStatus. Preserve unrecognized codes as supplied.
-const statuses = new Map(Object.entries({
+export const statuses = new Map(Object.entries({
   1010:'待审核',1020:'审核中',1030:'预售',1050:'待复核',2000:'备货等待',
   2010:'备货等待等补货',2020:'服务等待',2030:'备货等待等生产',2040:'采购等待',3010:'虚拟发货',
   4040:'代销发货待递交',4041:'代销发货已递交',4110:'待发货待递交',4111:'待发货递交中',
@@ -14,6 +14,10 @@ export async function mountOrderReader(ui) {
   if (demo || !(agentFeed || role === 'admin') || signal?.aborted || !root.isConnected) return;
   const state = ui.tabState || {};
   const scoped = ['group','group_code','order_no','status'].some(k => params?.get(k));
+  if (!scoped && params?.has('q') && state.salesQuery === undefined) {
+    state.salesQuery = params.get('q');
+    state.salesOffset = 0;
+  }
   const host = document.createElement('div');
   host.className = 'module-root';
   host.dataset.orderReader = '';

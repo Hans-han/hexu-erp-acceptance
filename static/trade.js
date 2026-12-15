@@ -296,9 +296,11 @@ export async function renderTrade(page,ui) {
         (stock.length||report?.rows.length ? '<section class="panel tr-panel">'+title('库存明细',stock.length?button('moves','库存流水'):'')+
           '<div class="tr-controls">'+listSearch('搜索 SKU、商品、仓库、货主或条码',search)+'</div><div data-list></div></section>' : '');
     } else {
-      const sum=(a,key)=>a.reduce((s,r)=>s+r[key],0);
-      root.innerHTML=stats([['客户未收',money(sum(ar,'balance'))],['品牌未付',money(sum(ap,'balance'))],
-        ['已核销收款',money(sum(ar,'paid'))],['已核销付款',money(sum(ap,'paid'))]])+
+      root.dataset.ledger = ar.length || ap.length ? 'ready' : 'empty';
+      const sum=(a,key)=>a.length ? money(a.reduce((s,r)=>s+r[key],0)) : '—';
+      root.innerHTML=stats([['客户未收',sum(ar,'balance')],['品牌未付',sum(ap,'balance')],
+        ['已核销收款',sum(ar,'paid')],['已核销付款',sum(ap,'paid')]])+
+        (ar.length||ap.length?'':'<p class="rc-source-note">尚未登记往来账。确认客户供货价、品牌结算价和收付款凭证后，才能核算未收未付。</p>')+
         '<section class="panel tr-panel">'+title('往来对账',button('vouchers','收付款流水'))+'<div class="tr-controls"><div class="tr-actions">'+
         button('ar','客户应收',side==='ar')+button('ap','品牌应付',side==='ap')+'</div>'+listSearch('搜索往来单位',search)+'</div><div data-list></div></section>';
     }

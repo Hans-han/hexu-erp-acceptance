@@ -397,7 +397,8 @@ async function display(){
       root.innerHTML='<section class="stack"><p class="rc-origin">按千川全域消耗试算。默认合计增速与增量两项，扣点选填。结果只供试算，不入账。</p><div data-live-profit></div></section>';
       mod.mountProfit(root.querySelector('[data-live-profit]'),{...ui,agentFeed:true},accounts,ui.params.get('date')||recent);
     }else if(ui.agentFeed&&['credit','ad-check'].includes(page)&&ui.role==='viewer'){
-      root.innerHTML='<section class="panel"><h2>'+esc(pageNames[page])+'</h2><p>当前账号仅可查看千川消耗，授信和文件核对由财务人员处理。</p><a class="btn" href="#reconcile">千川日耗核对</a></section>';
+      // Viewers can review the source report, never the restricted financial ledger.
+      root.replaceChildren();
     }else if(page==='agency'){
       const {renderAgency}=await import('./agency.js');
       if(version===revision)await renderAgency(ui);
@@ -490,12 +491,21 @@ async function display(){
       const {renderProducts}=await import('./products.js');await renderProducts(page,ui);
     }
     if(version!==revision)return;
-    if(version===revision&&ui.agentFeed&&['settlements','fulfillment','cashdesk','supplier'].includes(page)){
-      const note=document.createElement('p');
-      note.className='rc-source-note';
-      note.textContent=pageNames[page]+'只显示已入库的真实记录。请以业务台账和对应来源的同步记录为准。';
-      root.prepend(note);
+    const canReadSales = !ui.demo && (ui.agentFeed || ui.role==='admin');
+    if(!ui.demo && ['settlements','supplier'].includes(page) && (canReadSales || ui.role==='finance')){
+      const {mountSalesEvidence}=await import('./sales-evidence.js');
+      if(version===revision)await mountSalesEvidence(page,ui);
+    }else if(canReadSales && ['groups','fulfillment'].includes(page)){
+      const {mountPlanning}=await import('./planning-evidence.js');
+      if(version===revision)await mountPlanning(page,ui);
+    }else if(ui.agentFeed && ['cashdesk','credit','ad-check'].includes(page)){
+      const {mountAdEvidence}=await import('./ad-evidence.js');
+      if(version===revision)await mountAdEvidence(page,ui);
+    }else if(canReadSales && ['dashboard','jobs'].includes(page)){
+      const {mountDistribution}=await import('./distribution-overview.js');
+      if(version===revision)await mountDistribution(page,ui);
     }
+    if(version!==revision)return;
     const position=displayedTab.scroll;
     if(position && !root.querySelector('.error-panel')){
       root.querySelectorAll('.table-wrap').forEach((el,i)=>{

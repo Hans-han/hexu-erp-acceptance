@@ -812,12 +812,23 @@ def route(environ):
                 value["clients"]=portal.clients(db)
             elif method=="GET" and path=="/api/trade/orders" and "source" in query:
                 environ["erp.info"] = {"source":"jackyun"}
-                if not agent and (who["role"]!="admin" or demo_mode()):
-                    raise ResponseError(403, "当前账号不可读取吉客云销售单")
-                if query["source"] != "jackyun" or set(query)-{"source","q","offset"}:
-                    raise ValueError("吉客云销售单只支持关键词和分页")
-                import order_snapshot
-                value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""), offset=query.get("offset",0))
+                finance_view = query.get("view") == "finance"
+                permitted = who["role"] == "admin" or agent or (finance_view and who["role"] == "finance")
+                if demo_mode() or not permitted:
+                    raise ResponseError(403, "当前账号不可读取此吉客云数据")
+                if query["source"] != "jackyun":
+                    raise ValueError("不支持的数据源")
+                if finance_view:
+                    import jky_financial
+                    value = jky_financial.read(os.getenv("ERP_JKY_FINANCE_FILE"), query)
+                elif query.get("view") == "evidence":
+                    import sales_evidence
+                    value = sales_evidence.read(os.getenv("ERP_JKY_ORDERS_FILE"), query)
+                else:
+                    if set(query)-{"source","q","offset"}:
+                        raise ValueError("吉客云销售单只支持关键词和分页")
+                    import order_snapshot
+                    value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""), offset=query.get("offset",0))
             elif method=="GET" and path=="/api/trade/stock" and query.get("include_jackyun")=="1" and not query.get("sku"):
                 value = trade.api(db, method, "/stock", {}, query)
                 value["stock_source"] = center.stock_status(db)

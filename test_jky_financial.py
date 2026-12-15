@@ -1,0 +1,165 @@
+"""Offline contract tests. No tenant, credential file, network or ledger access."""
+from copy import deepcopy
+import datetime as dt
+from decimal import Decimal
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock,patch
+
+import jky_financial as finance
+
+
+def payload(data,**info):
+    return dict(code=200,result=dict(data=data,**info))
+
+
+class FinanceSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.file=Path(temp.name)/'finance.json'
+        clock=patch.object(finance,'_now',return_value=dt.datetime(2026,1,5,1))
+        self.now=clock.start()
+        self.addCleanup(clock.stop)
+        self.company='9123456789012345678'
+        self.sources={key:dict(start='2026-01',end='2026-01') for key in finance.DIMENSIONS}
+        for key,source in [('payable','11,22'),('sales','18')]:
+            self.sources[key]=dict(start='2026-01-02 00:00:00',end='2026-01-03 23:59:59',billSource=source)
+        self.config=dict(companyId=self.company,sources=self.sources)
+        shared=dict(companyId=self.company,companyName='甲公司',unitName='乙单位',
+                    createUserName='omit_this',settAccName='omit_this',textLine='omit_this')
+        self.balance=dict(shared,fc_code='CNY',endPeriodBalance=Decimal('-1.23'),availableBalance=0,unitId='987')
+        bill=dict(shared,billDate='2026-01-02 05:00:00',createDate='2026-01-03 09:00:00',wfSign='1')
+        self.payable=dict(bill,id='7',billNum='YF01',billSource='22',status=3,
+                          recInTrValue=10,payOutTrValue='0.20',paymentDetailList=[dict(fcName='人民币',remark='omit_this')])
+        self.sales=dict(bill,billId='8',billNum='XS01',billSource='18',billType=44,
+                        billDate='2025-12-25 19:00:00',fcCode='CNY',trValue='12.34',auditDate='2026-01-03 10:00:00')
+        self.requests=[]
+
+    def fetch(self,method,query):
+        self.requests.append((method,query))
+        row={'fin-fbs.unitbalance.get':self.balance,'fin-fbs.billinfo.allpayablelist':self.payable,
+             'fin-fbs.billtranssale.listreceivablespay':self.sales}[method]
+        return payload([row])
+
+    def read(self,kind='customer_balance',**params):
+        return finance.read(self.file,dict(kind=kind,**params))
+
+    def test_separate_scopes_values_and_privacy(self):
+        counts=finance.refresh(self.file,self.config,self.fetch)
+        self.assertEqual(counts,dict.fromkeys(self.sources,1))
+        a,b,c,d=[j for m,j in self.requests]
+        self.assertEqual((a['countDim'],b['countDim'],a['companyIds']),(4,5,self.company))
+        self.assertEqual((c['unitType'],c['billSource'],c['fcCode'],c['startBillDate']),
+                         ('2','11,22','CNY',self.sources['payable']['start']))
+        self.assertEqual((d['startCreateDate'],d['companyId']),(self.sources['sales']['start'],self.company))
+        for kind in self.sources:
+            view=self.read(kind,source='jackyun',view='finance')
+            self.assertEqual((view['state'],view['total']),('ready',1))
+            self.assertEqual(set(view['available_kinds']),set(self.sources))
+            self.assertEqual(set(view['rows'][0]),finance.FIELDS)
+        a,b,c,d=[self.read(k)['rows'][0] for k in self.sources]
+        self.assertEqual((a['amount_cents'],b['available_cents'],a['date']),(-123,0,'2026-01'))
+        self.assertEqual((c['income_cents'],c['outgo_cents'],c['amount_cents']),(1000,20,None))
+        self.assertEqual((c['status'],c['writeoff']),('已审核','部分核销'))
+        self.assertEqual((d['amount_cents'],d['status'],d['date']),(1234,None,self.sales['billDate']))
+        self.assertEqual(self.read('sales',q='ｘｓ０１')['total'],1)
+        self.assertEqual(self.read('payable',q='XS01')['total'],0)
+        self.assertNotIn('omit_this',self.file.read_text())
+        self.assertNotIn(self.company,self.file.read_text())
+        self.now.return_value+=dt.timedelta(hours=25)
+        self.assertEqual(self.read('sales')['state'],'stale')
+
+    def test_config_fails_before_fetch(self):
+        for invalid in [{},{'companyId':0},{'companyId':None},{'sources':{}},{'sources':{'foo':{}}},
+                        {'sources':{'sales':{'start':'2025-12','end':'2026-01'}}},
+                        {'sources':{'sales':dict(self.sources['sales'],billSource='')}},
+                        {'sources':{'sales':dict(self.sources['sales'],billSource='18',url='omit_this')}},
+                        {'sources':{'payable':dict(self.sources['payable'],end='2026-02-02 00:00:00')}},
+                        {'sources':{'customer_balance':dict(self.sources['customer_balance'],countDim=6)}}]:
+            config=dict(self.config,**invalid) if invalid else {}
+            fetch=Mock()
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                finance.collect(config,fetch)
+            fetch.assert_not_called()
+
+    def test_output_isolated_from_other_feeds(self):
+        self.file.write_bytes(b'{"kind":"inventory"}')
+        fetch=Mock()
+        with self.assertRaises(ValueError):
+            finance.refresh(self.file,self.config,fetch)
+        fetch.assert_not_called()
+        self.assertEqual(self.file.read_bytes(),b'{"kind":"inventory"}')
+        another=self.file.with_suffix('.other')
+        finance.refresh(another,self.config,self.fetch)
+        finance.refresh(another,self.config,self.fetch)
+        self.assertEqual(finance.read(another,dict(kind='payable'))['total'],1)
+
+    def test_reject_wrong_identity_currency_precision_scope_without_replacing(self):
+        finance.refresh(self.file,self.config,self.fetch)
+        previous=self.file.read_bytes()
+        for kind,row,changes in [
+            ('customer_balance',self.balance,dict(companyId='3')),
+            ('supplier_balance',self.balance,dict(countDim=4)),
+            ('supplier_balance',self.balance,dict(availableBalance='2.555')),
+            ('customer_balance',self.balance,dict(unitType=4)),
+            ('payable',self.payable,dict(unitType=1)),
+            ('payable',self.payable,dict(paymentDetailList=[{'fcName':'美元'}])),
+            ('payable',self.payable,dict(billType=140)),
+            ('payable',self.payable,dict(billSource='2')),
+            ('payable',self.payable,dict(billDate='2026-01-01 23:59:59')),
+            ('sales',self.sales,dict(createDate='2026-01-04 00:00:00')),
+            ('sales',self.sales,dict(fcCode='USD')),
+            ('sales',self.sales,dict(trValue=True)),
+        ]:
+            with self.subTest(kind=kind,fields=changes),self.assertRaises(ValueError):
+                config=dict(self.config,sources={kind:self.sources[kind]})
+                finance.refresh(self.file,config,lambda *_:payload([dict(row,**changes)]))
+            self.assertEqual(self.file.read_bytes(),previous)
+        with self.assertRaisesRegex(ValueError,'订阅') as err:
+            finance.refresh(self.file,self.config,lambda *_:dict(code=403,msg='omit_this'))
+        self.assertNotIn('omit_this',str(err.exception))
+        self.assertEqual(self.file.read_bytes(),previous)
+
+    def test_sources_paging_dedup_and_limits(self):
+        config=dict(self.config,sources={'supplier_balance':self.sources['supplier_balance']})
+        data=[dict(self.balance,unitId=str(i+1),unitName=f'单位{i:03d}') for i in range(51)]
+        def page(method,query):
+            off=query['pageIndex']*query['pageSize']
+            return payload(dict(rows=data[off:off+50],pageInfo=dict(pageIndex=query['pageIndex'],offset=off,total=51)))
+        finance.refresh(self.file,config,page)
+        first=self.read('supplier_balance')
+        self.assertEqual((first['total'],len(first['rows']),first['next_offset']),(51,50,50))
+        self.assertEqual(self.read('supplier_balance',offset='50')['rows'][0]['unit'],'单位050')
+        self.assertEqual(self.read()['available_kinds'],['supplier_balance'])
+        self.assertEqual(self.read()['state'],'unconfigured')
+        for bad in [payload([self.balance,self.balance]),payload([self.balance],total=2),
+                    payload(self.balance),payload(None),payload(dict(rows=data[:50],total=5000))]:
+            with self.assertRaises(ValueError):
+                finance.refresh(self.file,config,lambda *_:bad)
+        with patch.object(finance,'MAX_CALLS',1),self.assertRaises(ValueError):
+            finance.refresh(self.file,config,page)
+        self.assertEqual(self.read('supplier_balance')['total'],51)
+
+    def test_unavailable_empty_corrupt_and_malicious_views(self):
+        self.assertEqual(self.read()['state'],'unconfigured')
+        self.assertIsNone(self.read()['total'])
+        finance.refresh(self.file,self.config,lambda *_:payload([]))
+        self.assertEqual((self.read()['state'],self.read()['total']),('ready',0))
+        for extra in [dict(offset=True),dict(offset='-1'),dict(offset='1.5'),dict(q='\n'),dict(q='x'*101),
+                      dict(kind='ad'),dict(kind=[]),dict(path='x'),dict(source='erp'),dict(view='other')]:
+            with self.assertRaises(ValueError):
+                self.read(**extra)
+        doc=json.loads(self.file.read_text())
+        mutated=deepcopy(doc)
+        mutated['sources']['sales']['rows']=[{'name':'omit_this'}]
+        for raw in [b'{',json.dumps(mutated).encode(),b'x'*(finance.MAX_BYTES+1)]:
+            self.file.write_bytes(raw)
+            out=self.read()
+            self.assertEqual((out['state'],out['available_kinds'],out['rows'],out['total']),('error',[],[],None))
+
+
+if __name__=='__main__':
+    unittest.main()

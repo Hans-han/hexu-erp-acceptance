@@ -39,6 +39,16 @@ class FeedTests(unittest.TestCase):
             ads.write_bytes(b"bad")
             self.assertFalse(live_sources.status(who,False,now=now)[1]["ok"])
 
+    def test_finance_health_is_limited_to_authorized_roles(self):
+        env=dict(ERP_AGENT_FILE='', ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')
+        with patch.dict(os.environ,env),patch('jky_financial.read') as read:
+            read.side_effect=[dict(state='unconfigured',available_kinds=['payable']),
+                              dict(state='ready',available_kinds=['payable'],observed_at='2026-01-01 10:00:00')]
+            self.assertEqual(live_sources.status(dict(role='viewer'),False),[])
+            read.assert_not_called()
+            health=live_sources.status(dict(role='finance'),False)
+            self.assertEqual([(r['channel'],r['count'],r['state']) for r in health],[('supplier',1,'已同步')])
+
     def test_reader_verifies_snapshot_after_publish_and_reports_excluded(self):
         end = datetime.strptime(END,order_snapshot.TIME_FORMAT)
         with tempfile.TemporaryDirectory() as tmp,patch.object(order_snapshot,"_now",return_value=end):

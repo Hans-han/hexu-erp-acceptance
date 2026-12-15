@@ -226,7 +226,16 @@ def spec():
     paths["/api/jobs/import-changes"]["get"]["parameters"][0]["required"]=True
     order_list = paths["/api/trade/orders"]["get"]
     order_list["parameters"].append({"name":"source","in":"query","schema":{"type":"string","enum":["jackyun"]},
-        "description":"在获授权的内部会话只读查看吉客云销售单。只支持 q 和 offset，每页 50 条，独立于 ERP 账本。"})
+        "description":"授权内部会话只读查看吉客云，默认按销售单行查询，q 关键词搜索，offset 分页。独立于 ERP 账本。"})
+    for name, choices, help_text in (
+        ("view",["evidence","finance"],"销售单核对或独立财务快照。须传 source=jackyun，每页最多 50 行。"),
+        ("scope",["all","completed","cancelled","other"],"销售单核对状态范围。"),
+        ("group",["status","product"],"销售单核对分组。不同商品的订单数不可相加。"),
+        ("kind",["customer_balance","supplier_balance","payable","sales"],"财务快照查询必填。财务单与销售价分开核对。")):
+        order_list["parameters"].append(dict(name=name, schema={"type":"string","enum":choices},
+                                             description=help_text, **{"in":"query"}))
+    order_list["parameters"].append({"name":"detail","in":"query","schema":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "description":"销售单核对返回的组 ID，按原筛选条件查看对应商品行。"})
     order_list["parameters"].append({"name":"snapshot","in":"query","schema":{"type":"string","enum":["csv","ar","ap"]},
         "description":"快照不可与分页混用，ar 指定 client，ap 指定 brand。"})
     order_list["description"] = "按下单日、行号倒序。next_offset 为空表示已到末页；导出当前筛选结果使用 snapshot=csv。"

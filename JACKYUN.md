@@ -67,3 +67,14 @@ python jackyun_sync.py --mapping /etc/erp/jackyun-map.json --db /data/erp.sqlite
 正式站订单明细的「吉客云销售单」使用独立快照。只有已获授权的内部读者和管理员可看，另有 ERP 订单台账供核对。查询按北京时间的最后修改时间取最近 24 小时，终点预留 2 分钟，窗口滚动覆盖。终端销售金额按来源人民币金额精确换算到分。它不能证明实收、供货价、成本或客户倾欠。无法确认币种或精度时保留未知。删除和资料不完整的订单会计数并排除，缺货号但有商品名可以展示。
 
 通过服务管理器把已有凭据加载为 app.json，限定截止时间后执行 sales_reader.py。每轮最多 20 次请求，每页最多 200 单。上游未给总数时按 scrollId 读取至短页或空页，遇重复订单、缺失游标或分页超限保留上次快照。禁止在日志、源码、静态目录或模型请求中放入原始响应。仅对外发布订单号、商品、时间、状态、数量、终端销售金额及明细去重摘要。ERP_JKY_ORDERS_FILE 指向受限目录下的 orders.sqlite3。GET /api/trade/orders?source=jackyun 支持 q 与 offset 分页，网页查询和刷新不会调用吉客云。运行配置模板在 ops/hexu-sales.service 和 ops/hexu-sales.timer。
+
+## 独立销售核对与财务快照
+
+订单接口在内部已授权会话下以 GET 查询。参数 `source=jackyun&view=evidence` 按同一销售单快照聚合。按状态或「货号和商品名」核对时，订单数按每组单号去重，一单多品不能将各组单量相加。终端销售金额与应收应付、实收和已核销金额各自独立。无货号不尝试跨表自动归团。同货号跨规格的库存必须再次核对。
+
+财务视图使用 `source=jackyun&view=finance&kind=customer_balance`，其余类型为 `supplier_balance`、`payable`、`sales`。均支持 q 和 offset。网页只查快照，不能直接指定吉客云方法、公司或凭据。只有正式站管理员、财务和已指定的内部报表查看者可读财务快照。财务岗位不能通过此入口读取销售单视图。
+
+1. 在本账套核对 fin-fbs.unitbalance.get、fin-fbs.billinfo.allpayablelist 和 fin-fbs.billtranssale.listreceivablespay 的实际订阅。只启用确实可用的来源，财务单还要核对本公司的单据来源编号。未取得的字段保留为空。
+2. 为独立只读任务提供受限配置，顶层包含 companyId 和 sources。sources 以需要同步的 kind 为键。客户与供应商余额用 start、end 指定起止月 YYYY-MM，按公司与往来单位统计。两种财务单据还要指定 billSource，以北京时间 YYYY-MM-DD HH:MM:SS 传入起止时间。应付按单据日期，销售财务单按创建时间。仅保留人民币核账字段。
+3. 任务以系统凭据 app.json 运行 jky_financial.py，指定 --cli、--config、--output、--until。输出使用独立文件，ERP_JKY_FINANCE_FILE 指向此文件。每轮最多二十页，每页五十行。核对上游分页、汇率口径、公司归属、单号和金额后再启用定时采集。单对象没有完整页数证明会被拒绝。异常不得覆盖先前的有效快照。
+4. ERP 台账、财务快照和销售核对三个视图相互独立。财务采集不会向吉客云或 ERP 账本写单，不改变已登记的合同、结算或排期。

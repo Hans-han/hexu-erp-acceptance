@@ -74,10 +74,19 @@ export async function renderSupplier(page,ui) {
   }
   function draw() {
     const sum=k=>data.summary.reduce((a,b)=>a+b[k],0);
-    const stats=[['原单应付发生额',cash(sum('source'))],['ERP 应付发生额',cash(sum('accrued'))],['发生差额',cash(sum('difference'))],['待关联原单行',val(data.unmatched_count)]];
+    const bills=data.summary.some(b=>b.bills>0);
+    const hasLedger=bills||data.summary.some(b=>b.accrued||b.paid||b.balance_date)||data.rows.length>0;
+    root.dataset.ledger=hasLedger?'ready':'empty';
+    const stats=[['原单应付发生额',cash(bills?sum('source'):null)],['ERP 应付发生额',cash(hasLedger?sum('accrued'):null)],['发生差额',cash(bills?sum('difference'):null)],['待关联原单行',val(data.unmatched_count)]];
     const tabs=[['bills','原始账单'],['orders','逐单核对'],['unmatched','待关联行'],['summary','品牌余额']];
     const states=tab==='bills'?['有效','作废']:tab==='orders'?['一致','有差额','缺原单','待确认应付']:[];
     root.innerHTML='<div class="module-root"><div class="stats-grid">'+stats.map(([s,n])=>'<div class="stat"><span class="muted">'+esc(s)+'</span><strong>'+n+'</strong></div>').join('')+'</div><section class="panel"><div class="panel-head"><h3>品牌原账对账</h3><div class="actions">'+(canEdit?btn('import','导入原账','primary'):'')+btn('export','导出对账表')+'</div></div><div class="toolbar"><label>品牌 <select data-brand><option value="">全部品牌</option>'+data.brands.map(b=>'<option '+(b===brand?'selected ':'')+'value="'+esc(b)+'">'+esc(b)+'</option>').join('')+'</select></label><label>截至 <input type="date" data-date value="'+esc(date||data.as_of)+'"></label></div><div class="tabs" role="group" aria-label="对账视图">'+tabs.map(([k,n])=>'<button class="btn '+(k===tab?'primary':'')+'" data-tab="'+k+'" aria-pressed="'+(k===tab)+'">'+esc(n)+'</button>').join('')+'</div><div class="toolbar"><input type="search" aria-label="搜索当前列表" placeholder="搜索单号、品牌或 SKU" data-search value="'+esc(search)+'">'+(states.length?'<select data-state aria-label="状态"><option value="">全部状态</option>'+states.map(s=>'<option '+(s===state?'selected':'')+'>'+s+'</option>').join('')+'</select>':'')+'</div><div data-results></div></section></div>';
+    if(!bills){
+      const note=document.createElement('p');
+      note.className='rc-source-note';
+      note.textContent='当前品牌和日期范围内暂无有效应付原单。需按品牌、原单号、订单行及结算金额核对。';
+      root.prepend(note);
+    }
     root.querySelector('[data-brand]').onchange=safe(async e=>{brand=e.target.value;offset=0;await reload();});
     root.querySelector('[data-date]').onchange=safe(async e=>{date=e.target.value;offset=0;await reload();});
     root.querySelector('[data-search]').oninput=e=>{search=e.target.value;offset=0;pending?.abort();clearTimeout(timer);timer=setTimeout(safe(reload),250);};

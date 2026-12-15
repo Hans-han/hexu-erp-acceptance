@@ -386,6 +386,10 @@ export async function renderAds(page, ui) {
         openForm(btn.dataset.adAction,context,records[Number(btn.dataset.row)],ui,load);
       };
     });
+    if(page==='advances' && ui.agentFeed && !ui.demo) {
+      const {mountAdEvidence}=await import('./ad-evidence.js');
+      if(version===serial&&root.contains(view))await mountAdEvidence(page,{...ui,root:view},day);
+    }
   }
   if (!(page in titles)) throw new Error('广告页面不存在');
   await load();

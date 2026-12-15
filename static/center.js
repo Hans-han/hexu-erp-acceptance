@@ -351,7 +351,9 @@ export async function renderCenter(ui){
           '<small>'+e(r.day||'—')+'</small></td><td>'+e(r.actor)+'</td><td><strong data-state="'+e(r.state)+'">'+e(states[r.state]||r.state)+
           '</strong></td><td class="cc-result">'+e(r.message||'—')+'</td><td>'+e(stamp(r.finished_at))+'</td><td>'+
           (retry?'<button type="button" data-retry="'+e(r.id)+'">重试</button>':'—')+'</td></tr>';
-      }).join('')+'</tbody></table></div>':'<p class="cc-empty">最近 50 条任务中暂无此通道记录。</p>';
+      }).join('')+'</tbody></table></div>':s?
+      '<p class="cc-empty">该通道由独立任务采集。最新结果见上方数据源，<a href="#jobs">查看全部采集任务</a>。</p>':
+      '<p class="cc-empty">最近 50 条任务中暂无此通道记录。</p>';
     applyGates();
   }
   function authPanel(secretInput){

@@ -3553,7 +3553,68 @@
                 "jackyun"
               ]
             },
-            "description": "在获授权的内部会话只读查看吉客云销售单。只支持 q 和 offset，每页 50 条，独立于 ERP 账本。"
+            "description": "授权内部会话只读查看吉客云，默认按销售单行查询，q 关键词搜索，offset 分页。独立于 ERP 账本。"
+          },
+          {
+            "name": "view",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "evidence",
+                "finance"
+              ]
+            },
+            "description": "销售单核对或独立财务快照。须传 source=jackyun，每页最多 50 行。",
+            "in": "query"
+          },
+          {
+            "name": "scope",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "completed",
+                "cancelled",
+                "other"
+              ]
+            },
+            "description": "销售单核对状态范围。",
+            "in": "query"
+          },
+          {
+            "name": "group",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status",
+                "product"
+              ]
+            },
+            "description": "销售单核对分组。不同商品的订单数不可相加。",
+            "in": "query"
+          },
+          {
+            "name": "kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "customer_balance",
+                "supplier_balance",
+                "payable",
+                "sales"
+              ]
+            },
+            "description": "财务快照查询必填。财务单与销售价分开核对。",
+            "in": "query"
+          },
+          {
+            "name": "detail",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "description": "销售单核对返回的组 ID，按原筛选条件查看对应商品行。"
           },
           {
             "name": "snapshot",
