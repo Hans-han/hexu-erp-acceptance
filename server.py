@@ -594,6 +594,9 @@ def route(environ):
                     value=dict(demo=False, source="qianchuan_agent", accounts=agent_feed.directory(feed))
                 elif query == {"directory":"profit"}:
                     value=dict(demo=False, source="qianchuan_agent", accounts=agent_read.profit_directory(feed))
+                elif query.get("view")=="month" and set(query) <= {"view","day"}:
+                    import agent_month
+                    value=agent_month.read(feed,query.get("day"))
                 elif set(query) <= {"day"}:
                     value=agent_feed.daily(feed,query.get("day"))
                 else:
@@ -603,6 +606,8 @@ def route(environ):
             elif (agent or manages_contracts(who)) and path=="/api/ads/profit-preview" and method=="POST":
                 value=agent_read.profit(agent_read.load(), data, contract_db=db)
             elif path=="/api/reconcile" and method=="GET":
+                if "view" in query:
+                    raise ResponseError(403,"仅授权代理商报表读者可查月内消耗")
                 demo = demo_mode()
                 if not demo and not access.permits(who["role"],path,{}):
                     raise ResponseError(403,"当前岗位无权查看千川原始对账明细")

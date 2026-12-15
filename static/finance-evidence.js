@@ -50,9 +50,22 @@ export function financeEvidence(host, page, ui) {
     if(k.endsWith('_cents')) return Number.isSafeInteger(v) ? esc(money(v)) : '—';
     return v==null||v==='' ? '—' : esc(v);
   }
+  function syncNotice(data) {
+    if(!data.sync_error) return '';
+    const reason = data.sync_error==='upstream' ? '吉客云接口异常' :
+      data.sync_error==='validation' ? '返回的数据未通过校验' : '财务同步服务暂不可用';
+    const time = typeof data.attempted_at==='string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(data.attempted_at)
+      ? '（北京 '+esc(data.attempted_at)+'）' : '';
+    return '<p class="rc-gap"><strong>'+kinds[data.kind]+'本次同步失败'+time+'</strong>，'+reason+'。'+
+      (data.state==='error'?'暂无可核对的历史记录，请联系管理员检查同步任务。':'下方仅展示上次同步成功的数据。')+'</p>';
+  }
   function render(data) {
     const {kind,start,end,observed_at,rows,total,offset,limit,next_offset}=data;
     if(kind!==state.kind) throw Error();
+    if(data.state==='error' && data.sync_error) {
+      status.innerHTML=syncNotice(data)+'<a class="text-link" href="#center">查看平台连接中心 →</a>';
+      return;
+    }
     if(data.state==='unconfigured') {
       status.innerHTML='<div class="rc-origin"><strong>'+kinds[kind]+'尚无同步数据</strong>'+
        '<p>请管理员在吉客云核实本账套的「'+kinds[kind]+'」查询权限，授权后启用对应财务同步。'+
@@ -65,13 +78,18 @@ export function financeEvidence(host, page, ui) {
        next_offset!==(offset+limit<total?offset+limit:null)) throw Error();
     const balance=kind.endsWith('_balance');
     const period=balance?'余额月份':kind==='payable'?'单据日期':'创建时间';
+    const limited=data.bill_source!=null && data.bill_source!=='';
+    if(limited && (typeof data.bill_source!=='string' || !/^\d+(,\d+)*$/.test(data.bill_source))) throw Error();
+    const source=limited?'仅含来源代码 '+esc(data.bill_source)+' · ':'';
     const note=balance?'余额按月份逐条列出，不能跨月相加。':
       kind==='payable'?'收入和支出按吉客云原单分别列示，不能据此认定已付款。':'原单金额沿用吉客云口径，未推算收付方向。';
-    status.innerHTML=(data.state==='stale'?'<p class="rc-gap">数据更新延迟，仅供历史核对。</p>':'')+
-      '<div class="rc-origin">'+(start&&end?period+' '+esc(start)+' 至 '+esc(end)+' · ':'')+
-      '同步于 '+esc(observed_at)+'（北京）<p>'+note+'仅显示可确认的人民币金额，缺失项用「—」标明。不写入 ERP 台账。</p></div>';
+    status.innerHTML=syncNotice(data)+(data.state==='stale'?'<p class="rc-gap">数据更新延迟，仅供历史核对。</p>':'')+
+      '<div class="rc-origin">'+(start&&end?period+' '+esc(start)+' 至 '+esc(end)+' · ':'')+source+
+      (data.sync_error?'上次同步成功于 ':'同步于 ')+esc(observed_at)+'（北京）<p>'+note+'仅显示可确认的人民币金额，缺失项用「—」标明。不写入 ERP 台账。</p></div>';
     if(!rows.length) {
-      results.innerHTML='<p class="empty">'+(offset?'同步内容已变化，请返回首页。':state.q?'没有符合条件的财务记录。':'此同步范围内没有'+kinds[kind]+'记录。')+'</p>'+
+      const empty=(state.q?'没有符合条件的财务记录。':'本期查到 0 笔'+kinds[kind]+'。')+
+        '结果仅限上述期间'+(limited?'、来源代码 '+esc(data.bill_source):'')+(state.q?'和当前关键词':'')+'，不能据此认定欠款为零。';
+      results.innerHTML='<p class="empty">'+(offset?'同步内容已变化，请返回首页。':empty)+'</p>'+
        (offset?'<button data-finance-offset="0">首页</button>':'');
       return;
     }

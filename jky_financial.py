@@ -19,6 +19,7 @@ import tempfile
 import unicodedata
 
 FORMAT = 'jackyun.finance.v1'
+LIVE = 'jackyun.finance.month.v1'
 DIMENSIONS = {'customer_balance': 4, 'supplier_balance': 5}
 METHODS = {**dict.fromkeys(DIMENSIONS, 'fin-fbs.unitbalance.get'),
            'payable': 'fin-fbs.billinfo.allpayablelist',
@@ -93,6 +94,9 @@ def _requests(config, now):
         else:
             source = _text(options['billSource'])
             _require(re.fullmatch(r'[0-9]{1,8}(?:,[0-9]{1,8}){0,15}',source))
+            # The sales endpoint accepts a single byte, the supplier endpoint a CSV.
+            if kind == 'sales':
+                _require(',' not in source and 0 <= int(source) <= 127)
             request = dict(companyId=company, billSource=source)
             if kind == 'payable':
                 request.update(startBillDate=start, endBillDate=end, unitType='2', fcCode='CNY')
@@ -163,11 +167,12 @@ def _extract(raw, kind, company, request, start, end):
     return key, _checked(kind,item,start,end)
 
 
-def _batch(payload,index,offset):
+def _response_rows(payload):
+    """Keep tenant-specific response containers separate from the paging contract."""
     _require(type(payload) is dict and str(payload.get('code'))=='200' and type(payload.get('result')) is dict)
     result=payload['result']
     data=result.get('data')
-    containers=[result]
+    containers=[payload,result]
     single=False
     if type(data) is list:
         rows=data
@@ -180,22 +185,38 @@ def _batch(payload,index,offset):
         else:
             _require(len(names)==1)
             rows=data[names[0]]
-    _require(type(rows) is list and len(rows)<=PAGE)
-    totals=set()
-    for parent in containers:
-        info=parent.get('pageInfo',{})
-        _require(type(info) is dict and info.get('pageIndex',index)==index and info.get('offset',offset)==offset)
-        for source in (info,parent):
-            for name in ('total','totalResults'):
-                if name in source:
-                    count=source[name]
-                    _require(type(count) is int and 0<=count<=PAGE*MAX_CALLS)
-                    totals.add(count)
-    _require(len(totals)<=1)
+    _require(type(rows) is list and len(rows)<=PAGE and all(type(r) is dict for r in rows))
+    # Some payable responses put pageInfo on each document instead of the envelope.
+    metadata=list(containers)
+    for parent in containers+rows:
+        if 'pageInfo' in parent:
+            _require(type(parent['pageInfo']) is dict)
+            metadata.append(parent['pageInfo'])
+    return rows,metadata,single
+
+
+def _page_field(metadata,*keys):
+    values=[obj[k] for obj in metadata for k in keys if k in obj]
+    if not values:
+        return None
+    _require(all(type(v) is int and v>=0 and v==values[0] for v in values))
+    return values[0]
+
+
+def _batch(payload,index,requested_size):
+    rows,metadata,single=_response_rows(payload)
+    total=_page_field(metadata,'total','totalResults')
+    size=_page_field(metadata,'pageSize')
+    if size is None:
+        size=requested_size
+    _require(1<=size<=requested_size and (not index or size==requested_size))
+    _require(len(rows)<=size and _page_field(metadata,'pageIndex') in (None,index))
+    _require(_page_field(metadata,'offset') in (None,index*size))
+    _require(total is None or 0<=total<=PAGE*MAX_CALLS)
     if single:
         # A document object without a list cannot prove the end of pagination.
-        _require(totals=={1} and index==0)
-    return rows, next(iter(totals),None)
+        _require(total==1 and index==0)
+    return rows,total,size
 
 
 def collect(config,fetch):
@@ -205,15 +226,18 @@ def collect(config,fetch):
     calls=0
     for kind,(request,start,end) in plans.items():
         rows,keys,bills=[],set(),set()
-        index=0
+        index,size=0,PAGE
         while True:
             _require(calls<MAX_CALLS)
             calls+=1
-            data=fetch(METHODS[kind],dict(request,pageIndex=index,pageSize=PAGE))
-            batch,total=_batch(data,index,len(rows))
+            data=fetch(METHODS[kind],dict(request,pageIndex=index,pageSize=size))
+            batch,total,size=_batch(data,index,size)
             if not index:
                 expected=total
-            _require(total==expected and (total is None or len(batch)==min(PAGE,total-len(rows))))
+            # A short page followed by more rows may hide a gap. No unseen rows
+            # may be inferred from the requested page size or from an empty total.
+            _require(not batch or len(rows)==index*size)
+            _require(total==expected and (total is None or len(batch)==min(size,total-len(rows))))
             for raw in batch:
                 key,item=_extract(raw,kind,company,request,start,end)
                 _require(key not in keys and item['bill_no'] not in bills)
@@ -221,7 +245,8 @@ def collect(config,fetch):
                 if item['bill_no']:
                     bills.add(item['bill_no'])
                 rows.append(item)
-            if len(rows)==total or (total is None and len(batch)<PAGE):
+            # Without an authoritative count only an empty follow-up proves EOF.
+            if len(rows)==total or (total is None and not batch):
                 break
             index+=1
         rows.sort(key=lambda r:(r['company'],r['unit'],r['bill_no'] or ''))
@@ -230,7 +255,7 @@ def collect(config,fetch):
     return dict(format=FORMAT,observed_at=_now().strftime(TIME),sources=sources)
 
 
-def refresh(path,config,fetch):
+def _write(path,build):
     target=Path(path)
     _require(not target.is_symlink() and target.parent.is_dir())
     def identity():
@@ -239,10 +264,7 @@ def refresh(path,config,fetch):
         st=target.stat()
         return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns
     previous=identity()
-    if previous:
-        # Never overwrite an inventory, sales, credential or unrelated file.
-        _require(read(target,{'kind':'customer_balance'})['available_kinds'])
-    report=collect(config,fetch)
+    report=build(target if previous else None)
     raw=json.dumps(report,ensure_ascii=False,separators=(',',':')).encode('utf-8')
     _require(len(raw)<=MAX_BYTES)
     fd,name=tempfile.mkstemp(dir=target.parent,prefix='.finance-')
@@ -256,7 +278,99 @@ def refresh(path,config,fetch):
         os.replace(name,target)
     finally:
         Path(name).unlink(missing_ok=True)
+    return report
+
+
+def refresh(path,config,fetch):
+    def build(old):
+        if old:
+            _require(_load(old)['format']==FORMAT)
+        return collect(config,fetch)
+    report=_write(path,build)
     return {kind:len(s['rows']) for kind,s in report['sources'].items()}
+
+
+def _current(config, now):
+    _require(type(config) is dict and set(config)=={'companyId','payable','sales'})
+    month=now.strftime('%Y-%m')
+    sources={k:dict(start=month,end=month) for k in DIMENSIONS}
+    for k in ('payable','sales'):
+        sources[k]=dict(start=month+'-01 00:00:00', end=now.strftime(TIME), billSource=config[k])
+    scope=dict(companyId=config['companyId'],sources=sources)
+    _requests(scope,now)
+    return scope
+
+
+def refresh_current(path,config,fetch):
+    '''A bad upstream response must not clear another view or silently turn into a zero.'''
+    def build(old):
+        now=_now()
+        scope=_current(config,now)
+        sources,failures={},{}
+        if old:
+            prior=_load(old)
+            _require(prior.get('scope')==config)
+            sources=prior['sources']
+        calls=0
+        def bounded(method,params):
+            nonlocal calls
+            _require(calls<MAX_CALLS)
+            calls+=1
+            return fetch(method,params)
+        for key,opts in scope['sources'].items():
+            try:
+                single=collect(dict(scope,sources={key:opts}),bounded)
+                sources[key]=dict(single['sources'][key],observed_at=single['observed_at'])
+            except (OSError,subprocess.SubprocessError):
+                failures[key]='upstream'
+            except (ValueError,TypeError,KeyError,RecursionError,OverflowError):
+                failures[key]='validation'
+        doc=dict(format=LIVE,scope=config,sources=sources,failures=failures,attempted_at=_now().strftime(TIME))
+        _validate(doc)
+        return doc
+    doc=_write(path,build)
+    return {k:doc['failures'][k] if k in doc['failures'] else len(doc['sources'][k]['rows']) for k in METHODS}
+
+
+def _validate(doc):
+    _require(type(doc) is dict)
+    live=doc.get('format')==LIVE
+    now=_now()
+    if live:
+        _require(set(doc)=={'format','scope','attempted_at','failures','sources'})
+        stamp=_time(doc['attempted_at'])
+        _current(doc['scope'],stamp)
+        failed=doc['failures']
+        _require(type(failed) is dict and all(v in ('upstream','validation') for v in failed.values()))
+    else:
+        _require(set(doc)=={'format','observed_at','sources'} and doc['format']==FORMAT)
+        stamp=_time(doc['observed_at'])
+    sources=doc['sources']
+    _require(stamp<=now and type(sources) is dict and set(sources)<=KINDS)
+    _require((set(sources)|set(failed))==KINDS if live else bool(sources))
+    remaining=PAGE*MAX_CALLS
+    for key,source in sources.items():
+        fields={'start','end','rows'}
+        if live:
+            fields.add('observed_at')
+        _require(type(source) is dict and set(source)==fields)
+        observed=_time(source['observed_at']) if live else stamp
+        _require(observed<=stamp)
+        _window(key,source['start'],source['end'],observed)
+        rows=source['rows']
+        _require(type(rows) is list and len(rows)<=remaining)
+        remaining-=len(rows)
+        for item in rows:
+            _checked(key,item,source['start'],source['end'])
+    return doc
+
+
+def _load(file):
+    _require(file.is_file() and not file.is_symlink())
+    with file.open('rb') as stream:
+        raw=stream.read(MAX_BYTES+1)
+    _require(len(raw)<=MAX_BYTES)
+    return _validate(json.loads(raw))
 
 
 def _fold(s):
@@ -283,34 +397,26 @@ def read(path,query):
         _require(not file.is_symlink())
         if not file.exists():
             return out
-        _require(file.is_file())
-        with file.open('rb') as stream:
-            raw=stream.read(MAX_BYTES+1)
-        _require(len(raw)<=MAX_BYTES)
-        doc=json.loads(raw)
-        _require(type(doc) is dict and set(doc)=={'format','observed_at','sources'} and doc['format']==FORMAT)
-        now,stamp=_now(),_time(doc['observed_at'])
-        _require(stamp<=now and type(doc['sources']) is dict and doc['sources'] and set(doc['sources'])<=KINDS)
-        remaining=PAGE*MAX_CALLS
-        matches=[]
-        term=_fold(q)
-        for key,source in doc['sources'].items():
-            _require(type(source) is dict and set(source)=={'start','end','rows'})
-            _window(key,source['start'],source['end'],stamp)
-            rows=source['rows']
-            _require(type(rows) is list and len(rows)<=remaining)
-            remaining-=len(rows)
-            for item in rows:
-                _checked(key,item,source['start'],source['end'])
-                if key==kind and (not term or any(term in _fold(item[k]) for k in ('company','unit','bill_no') if item[k])):
-                    matches.append(item)
+        doc=_load(file)
+        if doc['format']==LIVE:
+            error=doc['failures'].get(kind)
+            out.update(attempted_at=doc['attempted_at'],failed_kinds=sorted(doc['failures']),
+                       sync_error=error,bill_source=doc['scope'].get(kind))
+            if error:
+                out['state']='error'
         out['available_kinds']=[k for k in METHODS if k in doc['sources']]
         if kind not in doc['sources']:
             return out
         source=doc['sources'][kind]
+        term=_fold(q)
+        matches=[row for row in source['rows'] if not term or
+                 any(term in _fold(row[k]) for k in ('company','unit','bill_no') if row[k])]
+        now=_now()
+        observed=source.get('observed_at') or doc['observed_at']
+        stamp=_time(observed)
         total=len(matches)
         out.update(state='stale' if now-stamp>dt.timedelta(hours=24) else 'ready',start=source['start'],end=source['end'],
-                   observed_at=doc['observed_at'],total=total,rows=matches[offset:offset+PAGE],
+                   observed_at=observed,total=total,rows=matches[offset:offset+PAGE],
                    next_offset=offset+PAGE if offset+PAGE<total else None)
     except (OSError,ValueError,TypeError,RecursionError,OverflowError):
         out['state']='error'
@@ -321,7 +427,10 @@ def run(args):
     expiry=_time(args.until)
     _require(_now()<=expiry)
     config=json.loads(Path(args.config).read_text(encoding='utf-8'))
-    _requests(config,_now())
+    if args.current_month:
+        _current(config,_now())
+    else:
+        _requests(config,_now())
     app=json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'app.json').read_text(encoding='utf-8'))
     env=dict(HOME='/nonexistent',LANG='C.UTF-8',PATH='/usr/bin:/bin',
              JKY_APP_KEY=app['app_key'],JKY_APP_SECRET=app['app_secret'])
@@ -331,13 +440,17 @@ def run(args):
         _require(method in METHODS.values() and _now()<=expiry)
         result=subprocess.run([args.cli,'api','call','--method',method,'--json',json.dumps(params)],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=45)
-        _require(not result.returncode and len(result.stdout)<=8_000_000)
+        if result.returncode:
+            raise OSError('吉客云查询未成功')
+        _require(len(result.stdout)<=8_000_000)
         return json.loads(result.stdout,parse_float=Decimal)
-    print('finance counts',refresh(args.output,config,fetch))
+    update=refresh_current if args.current_month else refresh
+    print('finance counts',update(args.output,config,fetch))
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
+    parser.add_argument('--current-month',action='store_true')
     for option in ('cli','config','output','until'):
         parser.add_argument('--'+option,required=True)
     try:

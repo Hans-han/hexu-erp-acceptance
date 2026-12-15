@@ -49,6 +49,35 @@ class FeedTests(unittest.TestCase):
             health=live_sources.status(dict(role='finance'),False)
             self.assertEqual([(r['channel'],r['count'],r['state']) for r in health],[('supplier',1,'已同步')])
 
+    def test_partial_finance_counts_readable_kinds_and_dates_current_success(self):
+        env=dict(ERP_AGENT_FILE='',ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')
+        meta=dict(available_kinds=['customer_balance','payable'],failed_kinds=['customer_balance','supplier_balance'],
+                  attempted_at='2026-01-01 10:10:00')
+        with patch.dict(os.environ,env),patch('jky_financial.read') as read:
+            read.side_effect=[dict(meta,state='stale',observed_at='2025-12-30 10:00:00'),
+                              dict(meta,state='ready',observed_at='2026-01-01 10:00:00',total=0)]
+            item,=live_sources.status(dict(role='admin'),False)
+            self.assertFalse(item['ok'])
+            self.assertEqual(item['count'],2)
+            self.assertEqual(item['state'],'部分成功 · 客户余额、供应商余额失败')
+            self.assertEqual(item['as_of'],'2026-01-01 10:00:00')
+            self.assertEqual(item['attempted_at'],meta['attempted_at'])
+            read.assert_called_with('/unused',{'kind':'payable'})
+
+    def test_finance_failure_does_not_turn_previous_success_green(self):
+        env=dict(ERP_AGENT_FILE='',ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')
+        with patch.dict(os.environ,env),patch('jky_financial.read') as read:
+            first=dict(available_kinds=[],failed_kinds=['customer_balance'],state='unconfigured')
+            read.return_value=first
+            item,=live_sources.status(dict(role='finance'),False)
+            self.assertEqual((item['state'],item['count'],item['ok']),('读取失败',None,False))
+            read.return_value=dict(first,available_kinds=['customer_balance'],state='ready',observed_at='2026-01-01 10:00:00')
+            item,=live_sources.status(dict(role='finance'),False)
+            self.assertEqual((item['state'],item['count'],item['ok']),('同步失败 · 保留上次快照',1,False))
+            read.return_value=dict(read.return_value,failed_kinds=[],total=0)
+            item,=live_sources.status(dict(role='finance'),False)
+            self.assertEqual((item['state'],item['count'],item['ok']),('已同步',1,True))
+
     def test_reader_verifies_snapshot_after_publish_and_reports_excluded(self):
         end = datetime.strptime(END,order_snapshot.TIME_FORMAT)
         with tempfile.TemporaryDirectory() as tmp,patch.object(order_snapshot,"_now",return_value=end):

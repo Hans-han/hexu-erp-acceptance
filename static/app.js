@@ -501,7 +501,7 @@ async function display(){
     }else if(ui.agentFeed && ['cashdesk','credit','ad-check'].includes(page)){
       const {mountAdEvidence}=await import('./ad-evidence.js');
       if(version===revision)await mountAdEvidence(page,ui);
-    }else if(canReadSales && ['dashboard','jobs'].includes(page)){
+    }else if((canReadSales && ['dashboard','jobs'].includes(page)) || (page==='jobs' && !ui.demo && ui.role==='finance')){
       const {mountDistribution}=await import('./distribution-overview.js');
       if(version===revision)await mountDistribution(page,ui);
     }

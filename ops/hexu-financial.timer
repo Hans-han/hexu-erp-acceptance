@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Jackyun finance each morning (Beijing)
+
+[Timer]
+OnCalendar=*-*-* 08:35:00 Asia/Shanghai
+Persistent=false
+Unit=hexu-financial.service
+
+[Install]
+WantedBy=timers.target

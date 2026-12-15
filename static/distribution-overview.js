@@ -1,4 +1,4 @@
-const LINKS = { supplier: ['#settlements', '查看财务'], stock: ['#inventory', '查看库存'], jackyun: ['#orders', '订单详情'], qianchuan_spend: ['#ads', '查看消耗'] };
+const LINKS = { supplier: ['#settlements?source=finance', '查看财务'], stock: ['#inventory', '查看库存'], jackyun: ['#orders', '订单详情'], qianchuan_spend: ['#ads', '查看消耗'] };
 const EV_STATE = { ready: '正常', stale: '更新延迟', error: '读取失败', unavailable: '暂不可用' };
 const CSS = `.dist-mod,.dist-mod *{box-sizing:border-box}
 .dist-mod{background:#f0f6f3;border:1px solid #d8e5de;border-radius:10px;padding:10px 14px;margin-bottom:12px;color:#113d35;font-size:13px}
@@ -30,7 +30,7 @@ function ensureStyle() {
   const s = document.createElement('style'); s.id = 'dist-mod-css'; s.textContent = CSS; document.head.appendChild(s);
 }
 export async function mountDistribution(page, ui) {
-  if (!ui?.root || ui.demo || (!ui.agentFeed && ui.role !== 'admin') || (page !== 'dashboard' && page !== 'jobs')) return;
+  if (!ui?.root || ui.demo || (!ui.agentFeed && ui.role !== 'admin' && !(page==='jobs' && ui.role==='finance')) || (page !== 'dashboard' && page !== 'jobs')) return;
   const { root, api, esc, money, signal } = ui;
   if (signal?.aborted) return;
   ensureStyle();

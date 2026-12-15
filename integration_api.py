@@ -317,6 +317,9 @@ def spec():
     paths["/api/reconcile"]["get"]["parameters"].append(
         {"name":"directory","in":"query","required":False,"schema":{"type":"string","enum":["1","profit"]},
          "description":"授权代理商可单独传 profit 查看分期归属目录。单独传 1 读取授权范围内的千川账户目录。返回 demo 与 accounts，含 advertiser_id、customer 和 latest_day（未报为 null），不含金额。"})
+    paths["/api/reconcile"]["get"]["parameters"].append(
+        {"name":"view","in":"query","required":False,"schema":{"type":"string","enum":["month"]},
+         "description":"指定代理商读者可传 month，按日报原归属汇总月初至 day 的消耗，默认截至最近有数据日。entries 为逐日金额，缺报不补零，只读不入账。"})
     paths["/api/reconcile"]["get"]["description"]="closed 为真时只供核对，已关闭期间禁止更正或过账。指定代理商读者另返回 source=qianchuan_agent。cost_cents 为当日全域，bid_cents 为当日竞价，均以分计，不能相加，且不可过账。"
     paths["/api/ads/rebates"]["get"]["description"]="review 返回政策范围内一笔待复核千川记录，存在时暂不计提，复核后重新查询。"
     paths["/api/ads/confirmations"]["post"]["description"]+=" 更正实结须提供 expected_version 和 reason。政策适用期间和账户范围内有未核千川差异时禁止实结入账。"

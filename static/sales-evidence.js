@@ -171,6 +171,11 @@ export async function mountSalesEvidence(page, ui) {
     root.hidden=false;
   },{once:true});
   const scoped = params?.get('brand') || params?.get('as_of');
+  if(params?.get('source')==='finance') {
+    const initial=await finance.preferred();
+    if(!signal?.aborted && host.isConnected) return choose('finance',initial);
+    return;
+  }
   if(state.source) return choose(state.source);
   if(scoped || hasLedger && !state.q) return choose('erp');
   if(!state.q || !canReadSales){

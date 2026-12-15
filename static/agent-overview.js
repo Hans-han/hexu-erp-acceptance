@@ -6,6 +6,11 @@ const clip = (s, n = 26) => {
 };
 
 export async function renderAgent(ui, page = 'dashboard') {
+  if (page==='statements') {
+    const {renderMonth}=await import('./agent-month.js');
+    if (!ui.signal?.aborted) await renderMonth(ui);
+    return;
+  }
   const { root, api, esc, money, signal, params, tabState } = ui;
   const st = tabState || {};
   const title = {dashboard:'千川经营总览', agency:'客户消耗明细', ads:'广告账户消耗', statements:'客户月内消耗核对', mobile:'千川日耗速览',board:'千川消耗看板'}[page];

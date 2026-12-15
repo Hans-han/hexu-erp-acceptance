@@ -20,6 +20,7 @@ def status(who, demo, *, now=None):
         except (KeyError, OSError, ValueError, TypeError, RecursionError, OverflowError):
             item.update(ok=False, state="读取失败", as_of=None, count=None)
         sources.append(item)
+        return item
 
     def stock():
         report = jackyun_report.load_report(os.environ["ERP_JKY_INVENTORY_FILE"])
@@ -48,17 +49,40 @@ def status(who, demo, *, now=None):
     if os.getenv("ERP_JKY_ORDERS_FILE","") and (who["role"]=="admin" or agent_read.allowed(who,demo)):
         check("jackyun","吉客云销售单","条商品明细",orders)
     if os.getenv("ERP_JKY_FINANCE_FILE","") and (who["role"] in ("admin","finance") or agent_read.allowed(who,demo)):
+        labels={"customer_balance":"客户余额","supplier_balance":"供应商余额","payable":"应付单","sales":"销售财务单"}
+        details={}
         def finance():
             import jky_financial
-            report=jky_financial.read(os.environ["ERP_JKY_FINANCE_FILE"],{"kind":"customer_balance"})
-            if not report["available_kinds"]:
+            path=os.environ["ERP_JKY_FINANCE_FILE"]
+            report=jky_financial.read(path,{"kind":"customer_balance"})
+            available=report["available_kinds"]
+            failed=set(report.get("failed_kinds",[]))
+            if not (set(available)|failed)<=labels.keys():
                 raise ValueError
-            if report["state"]=="unconfigured":
-                report=jky_financial.read(os.environ["ERP_JKY_FINANCE_FILE"],{"kind":report["available_kinds"][0]})
+            if report.get("attempted_at"):
+                details["attempted_at"]=datetime.strptime(report["attempted_at"],"%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+            if not available:
+                raise ValueError
+            # Failed refreshes may retain an older, readable snapshot. Its date
+            # must not replace a current success or be reported as a new sync.
+            succeeded=[kind for kind in available if kind not in failed]
+            chosen=(succeeded or available)[0]
+            if chosen!="customer_balance":
+                original=report
+                report=jky_financial.read(path,{"kind":chosen})
+                if (report.get("attempted_at")!=original.get("attempted_at") or
+                    report["available_kinds"]!=available or set(report.get("failed_kinds",[]))!=failed):
+                    raise ValueError
             if report["state"] not in ("ready","stale"):
                 raise ValueError
-            return report["observed_at"],len(report["available_kinds"]),report["state"]=="stale"
-        check("supplier","吉客云财务"," 类已同步资料",finance)
+            stale=report["state"]=="stale"
+            if failed:
+                names="、".join(label for kind,label in labels.items() if kind in failed)
+                state=("部分成功 · "+names+"失败" if succeeded else "同步失败 · 保留上次快照")
+                details.update(ok=False,state=state+(" · 更新延迟" if stale else ""),unit=" 类可查资料")
+            return report["observed_at"],len(available),stale
+        item=check("supplier","吉客云财务"," 类已同步资料",finance)
+        item.update(details)
     if agent_read.allowed(who, demo):
         check("qianchuan_spend","千川代理商日报","个账户",daily)
     return sources

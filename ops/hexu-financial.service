@@ -1,0 +1,21 @@
+[Unit]
+Description=Check the current month of read-only Jackyun finance records
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=hexu-stock
+Group=hexu-stock
+WorkingDirectory=__RELEASE__
+LoadCredential=app.json:__CREDENTIAL__
+ExecStart=/usr/bin/python3 -B -m jky_financial --current-month --cli __CLI__ --config __CONFIG__ --output /var/lib/hexu-inventory/finance.json --until "__UNTIL__"
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/hexu-inventory
+TimeoutStartSec=300
+MemoryMax=256M

@@ -51,14 +51,14 @@ async function run(width){
         const available_kinds=window.finance||[];
         if(!available_kinds.includes(kind))return {state:'unconfigured',kind,rows:[],total:null,available_kinds};
         if(q==='slow')await new Promise(resolve=>window.finishSlow=resolve);
-        const total=q==='无匹配'?0:q?1:51;
+        const total=window.noBills||q==='无匹配'?0:q?1:51;
         const rows=Array.from({length:Math.min(total-offset,50)},(_,i)=>({
           company:'某公司 <img src=x>',unit:'单位'+(i+offset),date:kind.endsWith('balance')?'2026-12':'2026-12-14 15:00:00',
           bill_no:'D-'+(i+offset),status:'已审核',writeoff:null,amount_cents:12345,available_cents:null,
           income_cents:0,outgo_cents:-2800,
         }));
         return {kind,state:window.mode,start:'2026-12',end:'2026-12',observed_at:'2026-12-15 01:00:00',
-          total,rows,offset,limit:50,next_offset:offset+50<total?offset+50:null,available_kinds};
+          total,rows,offset,limit:50,next_offset:offset+50<total?offset+50:null,available_kinds,...window.financeExtra};
       }
       const offset=Number(p.get('offset')), q=p.get('q');
       if(q==='slow')await new Promise(resolve=>window.finishSlow=resolve);
@@ -182,6 +182,31 @@ async function run(width){
     assert.match(await financial.innerText(),pattern);
   }
   assert.equal(await financeTable.count(),0);
+  for(const [code,pattern] of [['upstream',/接口异常/],['validation',/未通过校验/],['unavailable',/暂不可用/]]){
+    await page.evaluate(code=>window.financeExtra={sync_error:code,attempted_at:'2026-12-15 03:00:00'},code);
+    await financial.locator('[data-finance-refresh]').click();
+    assert.match(await financial.innerText(),pattern);
+    assert.match(await financial.innerText(),/03:00:00/);
+    assert.doesNotMatch(await financial.innerText(),/¥|尚无同步数据/);
+    assert.equal(await financeTable.count(),0);
+  }
+  for(const mode of ['ready','stale']){
+    await page.evaluate(mode=>{window.mode=mode;window.financeExtra.bill_source='02,15';},mode);
+    await financial.locator('[data-finance-refresh]').click();
+    const text=await financial.innerText();
+    assert.match(text,/上次同步成功于 2026-12-15 01:00:00/);
+    assert.match(text,/本次同步失败.*03:00:00/);
+    assert.match(text,/仅含来源代码 02,15/);
+    assert.equal(await financeTable.count(),50);
+  }
+  await page.evaluate(()=>{window.noBills=true;window.mode='ready';window.financeExtra={bill_source:'02,15'};});
+  await financial.locator('[data-finance-refresh]').click();
+  assert.match(await financial.innerText(),/0 笔应付单.*来源代码 02,15.*欠款为零/);
+  assert.doesNotMatch(await financial.innerText(),/¥|本次同步失败/);
+  await page.evaluate(()=>window.financeExtra={bill_source:'<img src=x>'});
+  await financial.locator('[data-finance-refresh]').click();
+  assert.match(await financial.innerText(),/未能读取/);
+  assert.equal(await financial.locator('img').count(),0);
   await host.locator('[data-source=jackyun]').click();
   assert.ok(await financial.isHidden());
   await page.evaluate(()=>window.openPage('settlements',{role:'finance',demo:true}));

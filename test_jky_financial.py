@@ -42,7 +42,7 @@ class FinanceSnapshotTest(unittest.TestCase):
         self.requests.append((method,query))
         row={'fin-fbs.unitbalance.get':self.balance,'fin-fbs.billinfo.allpayablelist':self.payable,
              'fin-fbs.billtranssale.listreceivablespay':self.sales}[method]
-        return payload([row])
+        return payload([row],totalResults=1)
 
     def read(self,kind='customer_balance',**params):
         return finance.read(self.file,dict(kind=kind,**params))
@@ -142,6 +142,120 @@ class FinanceSnapshotTest(unittest.TestCase):
         with patch.object(finance,'MAX_CALLS',1),self.assertRaises(ValueError):
             finance.refresh(self.file,config,page)
         self.assertEqual(self.read('supplier_balance')['total'],51)
+
+    def test_smaller_page_without_total_must_reach_empty_page(self):
+        config=dict(self.config,sources={'supplier_balance':self.sources['supplier_balance']})
+        data=[dict(self.balance,unitId=str(i+1)) for i in range(45)]
+        requests=[]
+        def fetch(method,query):
+            index=query['pageIndex']
+            requests.append((index,query['pageSize']))
+            start=index*20
+            return payload(dict(rows=data[start:start+20],pageInfo=dict(pageSize=20,pageIndex=index,offset=start)))
+        finance.refresh(self.file,config,fetch)
+        self.assertEqual(requests,[(0,50),(1,20),(2,20),(3,20)])
+        self.assertEqual(self.read('supplier_balance')['total'],45)
+        # A single short page without any paging fields also needs an empty page.
+        fetch=Mock(side_effect=[payload([self.balance]),payload([])])
+        finance.refresh(self.file,config,fetch)
+        self.assertEqual(fetch.call_count,2)
+        self.assertEqual(self.read('supplier_balance')['total'],1)
+
+    def test_per_document_paging_metadata_supplies_full_count(self):
+        config=dict(self.config,sources={'payable':self.sources['payable']})
+        requests=[]
+        def fetch(method,query):
+            index=query['pageIndex']
+            requests.append(index)
+            start=index*20
+            info=dict(pageSize=20,total=81,pageIndex=index,offset=start)
+            return payload([dict(self.payable,id=str(i+1),billNum=f'YF{i+1}',pageInfo=info)
+                            for i in range(start,min(start+20,81))])
+        finance.refresh(self.file,config,fetch)
+        self.assertEqual(requests,[0,1,2,3,4])
+        self.assertEqual(self.read('payable')['total'],81)
+        self.assertEqual(len(self.read('payable',offset=50)['rows']),31)
+
+    def test_conflicting_paging_metadata_or_unproven_end_preserves_prior(self):
+        config=dict(self.config,sources={'customer_balance':self.sources['customer_balance']})
+        finance.refresh(self.file,config,self.fetch)
+        before=self.file.read_bytes()
+        another=dict(self.balance,unitId='888')
+        first=payload([self.balance],pageInfo=dict(pageSize=1,total=2))
+        cases=[
+            [payload([self.balance],pageInfo=dict(pageSize=0))],
+            [payload([self.balance],pageIndex=False)],
+            [payload([self.balance],offset=1)],
+            [payload([self.balance],pageInfo=dict(pageSize=1),pageSize=50)],
+            [payload([dict(self.balance,pageInfo={'total':81})],total=1)],
+            [payload([dict(self.balance,pageInfo={'total':1}),dict(another,pageInfo={'total':2})])],
+            [first,payload([],pageInfo=dict(pageSize=1,total=2))],
+            [first,payload([another],pageInfo=dict(pageSize=1,total=3))],
+            [first,payload([another],pageInfo=dict(pageSize=1,total=2,offset=2))],
+            [first,payload([another],pageInfo=dict(pageSize=2,total=2))],
+            [payload([self.balance]),payload([another])],
+            [payload([self.balance]),dict(code=403)],
+        ]
+        for i,replies in enumerate(cases):
+            with self.subTest(case=i),self.assertRaises(ValueError):
+                finance.refresh(self.file,config,Mock(side_effect=replies))
+            self.assertEqual(self.file.read_bytes(),before)
+        with patch.object(finance,'MAX_CALLS',1), self.assertRaises(ValueError):
+            finance.refresh(self.file,config,lambda *_:payload([self.balance]))
+        self.assertEqual(self.file.read_bytes(),before)
+
+    def test_month_live_partial_recovery_and_scope(self):
+        settings=dict(companyId=self.company,payable='2,11,22',sales='18')
+        def fetch(method,query):
+            if method.endswith('unitbalance.get'):
+                raise OSError('upstream private')
+            if method.endswith('listreceivablespay'):
+                return payload([],pageInfo={'total':0,'offset':0,'pageIndex':0,'pageSize':50})
+            return self.fetch(method,query)
+        first=finance.refresh_current(self.file,settings,fetch)
+        self.assertEqual((first['payable'],first['sales']),(1,0))
+        self.assertEqual(self.read('payable')['bill_source'],'2,11,22')
+        self.assertEqual(self.read('sales')['total'],0)
+        self.assertEqual(self.read()['sync_error'],'upstream')
+        self.assertIsNone(self.read()['total'])
+        self.assertEqual(set(self.read()['failed_kinds']),set(finance.DIMENSIONS))
+        self.assertNotIn('private',self.file.read_text())
+        self.assertNotIn(self.company,json.dumps(self.read('payable')))
+        with patch.object(finance,'_now',return_value=dt.datetime(2026,2,1,12)):
+            def recover(method,query):
+                if method.endswith('unitbalance.get'):
+                    return self.fetch(method,query)
+                return payload([{'invalid':1}])
+            finance.refresh_current(self.file,settings,recover)
+            previous=self.read('payable')
+            self.assertEqual(previous['state'],'stale')
+            self.assertEqual(previous['sync_error'],'validation')
+            self.assertEqual(previous['observed_at'],'2026-01-05 01:00:00')
+            self.assertEqual(previous['attempted_at'],'2026-02-01 12:00:00')
+            self.assertEqual(previous['rows'][0]['bill_no'],'YF01')
+            self.assertEqual(self.read()['end'],'2026-02')
+            self.assertEqual(self.read()['state'],'ready')
+            self.assertIsNone(self.read()['sync_error'])
+            self.assertEqual(len(self.read()['available_kinds']),4)
+            with self.assertRaises(ValueError):
+                finance.refresh_current(self.file,dict(settings,companyId='3'),fetch)
+
+    def test_month_live_block_corrupt_cache_or_changed_sources(self):
+        scope=dict(companyId=self.company,payable='2,11,22',sales='18')
+        with self.assertRaises(ValueError):
+            finance.refresh_current(self.file,dict(scope,sales='18,2'),self.fetch)
+        finance.refresh_current(self.file,scope,Mock(side_effect=OSError('private')))
+        self.assertEqual(len(self.read()['failed_kinds']),4)
+        self.assertEqual(self.read()['state'],'error')
+        with self.assertRaises(ValueError):
+            finance.refresh_current(self.file,dict(scope,payable='18'),self.fetch)
+        finance.refresh_current(self.file,scope,self.fetch)
+        self.assertEqual(self.read('sales')['total'],1)
+        doc=json.loads(self.file.read_text())
+        doc['sources']['payable']['rows'][0]['tel']='private'
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual(self.read('sales')['state'],'error')
+        self.assertNotIn('private',json.dumps(self.read('payable')))
 
     def test_unavailable_empty_corrupt_and_malicious_views(self):
         self.assertEqual(self.read()['state'],'unconfigured')
