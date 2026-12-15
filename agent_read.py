@@ -52,7 +52,7 @@ def load():
     return feed
 
 
-def profit(feed, data):
+def profit(feed, data, *, contract_db=None):
     if not isinstance(feed, dict) or not isinstance(feed.get("days"), dict):
         raise ValueError("千川代理商报表格式无效")
     if not isinstance(data, dict):
@@ -123,7 +123,7 @@ def profit(feed, data):
         client_entries = [(d, r) for d, r in entries if r.get("customer") == client]
         if not client_entries or any(r["customer"] != client for _, r in period_entries):
             raise ValueError("账户不属于所选客户或存在归属变更，请按账户和日期分别核对")
-        companies = {r.get("company_id") for _, r in client_entries}
+        companies = {r.get("company_id") for _, r in (period_entries or client_entries)}
         if None in companies or "" in companies:
             raise ValueError("缺少公司归属")
         client_companies.update(companies)
@@ -153,7 +153,10 @@ def profit(feed, data):
         db.executemany("INSERT INTO ad_accounts VALUES (?, ?, ?, ?)", accounts)
         db.executemany("INSERT INTO ad_spend VALUES (?, ?, ?)", spends)
         if is_auto:
-            res = auto_profit.preview(db, call_data, demo=False, role="viewer", observation_only=True)
+            res = auto_profit.preview(
+                db, call_data, demo=False, role="viewer", observation_only=True,
+                contract_db=contract_db, company_id=next(iter(client_companies)),
+            )
         else:
             res = ad_profit.preview(db, call_data)
     finally:

@@ -121,3 +121,30 @@
   .tr-warehouse td:nth-child(5)::before{content:'当前库存'}
   .tr-warehouse td:nth-child(6)::before{content:'正品可用'}
 }
+
+/* Inventory lookups are deliberately separate from the editable item fields. */
+.tr-jky{margin:16px 0 10px;padding:14px;border:1px solid var(--line);border-radius:9px;background:#f5f9f7;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.tr-jky-head,.tr-jky-bar,.tr-jky-pager,.tr-jky-gap{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.tr-jky-head strong{font-size:15px}
+.tr-jky .tr-help{margin:5px 0 10px}
+.tr-jky-bar .tr-jky-q{flex:1 1 240px}
+.tr-jky-bar .tr-jky-wh{flex:0 1 195px}
+.tr-jky-pager{margin-top:8px;justify-content:space-between}
+.tr-jky-list{margin-top:10px;max-height:min(31vh,280px);overflow:auto;background:#fff;border-radius:6px}
+.tr-jky-row,.tr-jky-selected{display:grid;align-items:center;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(110px,.65fr);gap:8px 14px;padding:10px;border-top:1px solid var(--line)}
+.tr-jky-selected{margin-top:12px;background:#e0f0e9;border:0;border-radius:7px}
+.tr-jky-list .tr-jky-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+.tr-jky .tr-jky-row>.btn,.tr-jky .tr-jky-row>.badge{justify-self:start}
+.tr-jky .tr-stack-text{min-width:0;white-space:normal}
+.tr-jky .tr-jky-gap label{width:100%;gap:3px}
+.tr-jky .tr-jky-gap output:empty{display:none}
+@media(max-width:600px){
+  .tr-jky{padding:10px}
+  .tr-jky .tr-jky-row,.tr-jky-selected{grid-template-columns:minmax(0,1fr) auto;padding:9px 4px}
+  .tr-jky-row>.tr-stack-text,.tr-jky-selected>.tr-stack-text{grid-column:1/-1}
+  .tr-jky-bar .tr-jky-wh{flex-grow:1}
+  .tr-jky .tr-jky-gap{width:100px}
+  .tr-jky-pager button.btn{padding:5px 7px}
+}
+
+.tr-jky-gap output{display:block;min-height:24px;margin-top:4px}

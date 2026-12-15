@@ -195,6 +195,7 @@ function stockStats(rows) {
 export async function renderTrade(page,ui) {
   const {root,api,money,toast}=ui;
   const canOperate=['admin','editor','operations'].includes(ui.role);
+  const canEditGroups=canOperate || (page==='groups' && ui.canEditGroups===true);
   const canFinance=['admin','editor','finance'].includes(ui.role);
   const readonly=page==='settlements'?!canFinance:!canOperate;
   styles();
@@ -269,9 +270,9 @@ export async function renderTrade(page,ui) {
         ['有效订单',groups.reduce((n,g)=>n+g.orders,0)],
         ['已知净销售额',money(groups.reduce((s,g)=>s+g.sales,0))]]) : '';
       const actions=button('refresh','刷新')+(groups.length?button('client-performance','按客户汇总'):'')+
-        (readonly?'':button('add-group','新建团次',true));
+        button('check-group-stock','开团前查库存')+(canEditGroups?button('add-group','新建团次',true):'');
       root.innerHTML=summary+'<section class="panel tr-panel">'+title('开团排期',actions)+
-        groupCalendar(groups,month,selectedDay,canOperate)+'</section>'+
+        groupCalendar(groups,month,selectedDay,canEditGroups)+'</section>'+
         (groups.length ? '<section class="panel tr-panel">'+title(selectedDay?selectedDay+' 当日团次':'全部团次')+
           '<div class="tr-controls">'+listSearch('搜索团名、客户、品牌或团号',search)+'</div><div data-list></div></section>' : '');
     } else if (tradePage) {
@@ -493,6 +494,170 @@ export async function renderTrade(page,ui) {
     field('库存归属',select('kind',[['代发','品牌代发'],['自有','自有库存']],'代发'));
   const itemFrom=v=>({sku:v.sku,name:v.item_name,retail_cents:cents(v.retail),supply_cents:cents(v.supply),
     cost_cents:cents(v.cost),warehouse:v.warehouse,kind:v.kind});
+  const stockPanel='<section class="tr-jky" aria-label="吉客云库存">正在读取吉客云库存…</section>';
+  const jkyTest = r => /测试|test/i.test((r.warehouseName || '') + ' ' + (r.warehouseCode || ''));
+  const jkyEndBadge = end => {
+    const t = Date.parse(String(end).replace(' ', 'T') + '+08:00');
+    return !Number.isFinite(t) || Date.now()-t>4*3600000 ? badge('超过 4 小时未同步，请复核', 'warn') : '';
+  };
+  const jkyFlags = (r, owner) => {
+    const f = [];
+    if (jkyTest(r)) f.push(badge('测试仓', 'warn'));
+    if (owner && owner!==r.ownerName) f.push(badge('货主不同，请复核', 'warn'));
+    if (r.useQuantity < 0) f.push(badge('可用为负', 'warn'));
+    else if (r.useQuantity === 0) f.push(badge('缺货', 'warn'));
+    if (!r.unitName) f.push(badge('单位缺失', 'warn'));
+    return f.join(' ');
+  };
+  const jkyMatch = (rows, sku, wh) => {
+    const s = String(sku ?? '').trim(), w = String(wh ?? '').trim();
+    if (!s || !w) return {label:'缺少 SKU 或仓库'};
+    const hits = rows.filter(r=>(r.warehouseName===w || r.warehouseCode===w) && (r.skuBarcode===s || r.skuId===s));
+    if (!hits.length) return {label:'该 SKU 与仓库无匹配'};
+    if (hits.length > 1) return {label:'匹配不唯一，请核对规格 ID 和仓码'};
+    return {row:hits[0]};
+  };
+  // A plan is a local comparison against one row, never an inventory reservation.
+  const jkyGap = (r, raw) => {
+    if (raw === '') return '';
+    const p = Number(raw);
+    if (!Number.isSafeInteger(p) || p < 1) return badge('请输入正整数', 'warn');
+    if (!r.unitName || r.useQuantity < 0) return badge('先复核库存和单位', 'warn');
+    const d = p - r.useQuantity;
+    return d > 0 ? badge('缺 '+d+' '+r.unitName,'warn') : badge('预计余 '+(-d)+' '+r.unitName);
+  };
+  const jkyPlan = (r, idx) => !r.unitName || r.useQuantity<0 ? codeOf('请先复核') :
+    '<label>计划量（'+h(r.unitName)+'）<input class="tr-jky-plan" aria-label="计划量（'+h(r.unitName)+'）" type="text" inputmode="numeric" maxlength="15" placeholder="可不填" data-jky-i="'+idx+'"></label>'+
+    '<output data-jky-g="'+idx+'" aria-live="polite"></output>';
+  function jkyPlanEvents(el, getRow) {
+    el.oninput = e => {
+      if (!e.target.matches('.tr-jky-plan')) return;
+      const i = Number(e.target.dataset.jkyI), raw=e.target.value.trim();
+      el.querySelector('[data-jky-g="'+i+'"]').innerHTML = raw&&!/^[0-9]+$/.test(raw) ? badge('请输入正整数','warn') : jkyGap(getRow(i),raw);
+    };
+    el.onkeydown = e => { if(e.key==='Enter' && e.target.matches('.tr-jky-plan')) e.preventDefault(); };
+  }
+  async function jkyLoad(el) {
+    try {
+      const j = (await get('/stock?include_jackyun=1', {signal: ui.signal})).jackyun;
+      if (!el.isConnected || ui.signal?.aborted) return;
+      if (j?.kind==='inventory' && j.rows?.length) return j;
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+    }
+    el.textContent = '暂时无法核对吉客云库存。请查看库存管理，添加商品时仍可手填。';
+  }
+  const jkyStamp = j => '<div class="tr-jky-head"><strong>吉客云库存</strong> '+codeOf('同步至 '+j.end+'（北京）')+' '+jkyEndBadge(j.end)+'</div>';
+  const jkyAmounts = r => '<span>正品可用 <strong>'+h(r.useQuantity)+'</strong> '+h(r.unitName)+'</span> '+codeOf('当前库存 '+(r.currentQuantity??'未提供'));
+  async function mountGroupStock(container, g) {
+    const j = await jkyLoad(container);
+    if (!j) return;
+    const matches = g.items.map(it=>jkyMatch(j.rows,it.sku,it.warehouse));
+    const body = g.items.map((it, idx)=>{
+      const {row:r,label} = matches[idx];
+      return '<div class="tr-jky-row">'+stacked(it.name,it.sku+' · '+it.warehouse+' · '+it.owner)+
+        (!r?badge(label,'warn'):'<div>'+jkyAmounts(r)+'<br>'+codeOf('货主 '+r.ownerName)+' '+jkyFlags(r,it.owner)+'</div>'+
+        '<div class="tr-jky-gap">'+jkyPlan(r,idx)+'</div>')+'</div>';
+    });
+    container.innerHTML = jkyStamp(j)+'<p class="tr-help">按条码或规格 ID 和履约仓逐项核对。试算只比较单个商品，不预占库存，不代表品牌承诺可供量。</p>'+body.join('');
+    jkyPlanEvents(container,i=>matches[i].row);
+  }
+  async function mountStockPicker(dlg, container, brand) {
+    const form=dlg.querySelector('form');
+    const j=await jkyLoad(container);
+    if(!j) return;
+    container.innerHTML=jkyStamp(j)+
+      '<p class="tr-help">'+(form?'选用只填入 SKU、商品名称和履约仓。价格及库存归属需自行确认，不会写入库存数量。':'选中商品和仓库，输入计划量查看预计缺口。')+'</p>'+
+      '<div class="tr-jky-bar"><input class="tr-jky-q" type="search" aria-label="搜索吉客云商品" placeholder="搜索品名、规格、货号、条码或仓库">'+
+      '<select class="tr-jky-wh" aria-label="选择履约仓"></select></div>'+
+      '<div class="tr-jky-list"></div><div class="tr-jky-pager"></div><div class="tr-jky-ref"></div>';
+    const refEl = container.querySelector('.tr-jky-ref');
+    const qEl = container.querySelector('.tr-jky-q'), whEl = container.querySelector('.tr-jky-wh');
+    const listEl = container.querySelector('.tr-jky-list'), pagerEl = container.querySelector('.tr-jky-pager');
+    const rows = j.rows, whMap = new Map();
+    for (const r of rows) {
+      if (!whMap.has(r.warehouseId)) whMap.set(r.warehouseId, (r.warehouseName||'未命名仓')+' · '+(r.warehouseCode||r.warehouseId));
+    }
+    whEl.innerHTML = '<option value="">全部仓库</option>' + [...whMap].map(([k,l])=>'<option value="'+h(k)+'">'+h(l)+'</option>').join('');
+    const reference = (r,owner) => '<div class="tr-jky-selected">'+
+      stacked(r.goodsName || r.skuName,[r.skuName,r.skuBarcode||r.skuId,r.warehouseName||r.warehouseCode,r.ownerName].filter(Boolean).join(' · '))+
+      '<div>'+jkyAmounts(r)+' '+jkyFlags(r,owner)+'</div><div class="tr-jky-gap">'+jkyPlan(r,0)+'</div></div>';
+    const syncRef = () => {
+      const sku=form.elements.sku.value, wh=form.elements.warehouse.value;
+      if(!sku.trim()){refEl.replaceChildren();return;}
+      const {row:r,label}=jkyMatch(rows,sku,wh);
+      const owner=form.elements.kind.value==='自有'?'本公司':(form.elements.brand?.value||brand);
+      refEl.innerHTML=r?reference(r,owner):badge(label,'warn');
+      if (r) jkyPlanEvents(refEl,()=>r);
+    };
+    let pg = 1;
+    const draw = () => {
+      const terms = qEl.value.trim().toLowerCase().split(/\s+/).filter(Boolean), wh = whEl.value, hit = [];
+      rows.forEach((r, idx) => {
+        if (wh && r.warehouseId !== wh) return;
+        if (terms.length) {
+          const hay = [r.goodsName, r.skuName, r.goodsNo, r.skuBarcode, r.skuId, r.warehouseName, r.warehouseCode].map(v => String(v ?? '').toLowerCase()).join(' ');
+          if (!terms.every(t => hay.includes(t))) return;
+        }
+        hit.push({r, idx});
+      });
+      const rank=r=>r.useQuantity>0 ? (jkyTest(r)?1:0) : r.useQuantity===0 ? 2 : 3;
+      const exact=r=>terms.length===1 && [r.skuBarcode,r.skuId,r.goodsNo].some(v=>String(v||'').toLowerCase()===terms[0]);
+      hit.sort((a,b)=>Number(exact(b.r))-Number(exact(a.r))||rank(a.r)-rank(b.r));
+      const pages = Math.max(1, Math.ceil(hit.length / 8));
+      pg = Math.min(Math.max(1, pg), pages);
+      listEl.innerHTML = hit.slice((pg-1)*8,pg*8).map(({r,idx})=>
+        '<div class="tr-jky-row">'+stacked(r.goodsName||'未命名商品',[r.skuName,r.skuBarcode||r.skuId,r.goodsNo].filter(Boolean).join(' · '))+
+        '<div>'+stacked(r.warehouseName||r.warehouseCode||'未标明仓库',r.warehouseCode)+jkyAmounts(r)+' '+jkyFlags(r)+'</div>'+
+        '<button type="button" class="btn secondary" data-jky-pick="'+idx+'">'+(form?'选用':'试算')+'</button></div>'
+      ).join('') || '<p class="tr-help">没有符合条件的库存，试试其他关键词或仓库。</p>';
+      listEl.scrollTop=0;
+      pagerEl.innerHTML = '<button type="button" class="btn secondary" data-jky-pg="-1"' + (pg <= 1 ? ' disabled' : '') + '>上一页</button>' +
+        codeOf(' 第 ' + pg + ' / ' + pages + ' 页（共 ' + hit.length + ' 条） ') +
+        '<button type="button" class="btn secondary" data-jky-pg="1"' + (pg >= pages ? ' disabled' : '') + '>下一页</button>';
+    };
+    container.onkeydown=e=>{ if (e.key==='Enter' && e.target.matches('input,select')) e.preventDefault(); };
+    qEl.oninput = whEl.onchange = () => {
+      if(!form) refEl.replaceChildren();
+      pg=1;
+      draw();
+    };
+    container.onclick = e => {
+      const pBtn = e.target.closest('[data-jky-pg]');
+      if (pBtn) { pg += Number(pBtn.dataset.jkyPg); draw(); return; }
+      const pick = e.target.closest('[data-jky-pick]');
+      if (!pick) return;
+      const r=rows[Number(pick.dataset.jkyPick)];
+      if (!form) {
+        refEl.innerHTML=reference(r);
+        jkyPlanEvents(refEl,()=>r);
+      } else {
+        // Check that the identifier pair will still resolve after saving the group.
+        const plans=[r.skuBarcode,r.skuId].flatMap(sku=>[r.warehouseName,r.warehouseCode].map(wh=>({sku,wh})));
+        const match=plans.find(({sku,wh})=>sku && wh && jkyMatch(rows,sku,wh).row===r);
+        if(!match) {
+          refEl.innerHTML=badge('无法唯一匹配条码和仓库，未替换商品','warn');
+          return;
+        }
+        form.elements.item_name.value=[r.goodsName,r.skuName].filter(Boolean).join(' ');
+        form.elements.sku.value=match.sku;
+        form.elements.warehouse.value=match.wh;
+        syncRef();
+      }
+      refEl.scrollIntoView({block:'nearest'});
+      refEl.querySelector('.tr-jky-plan')?.focus({preventScroll:true});
+    };
+    if(form) {
+      dlg.addEventListener('input', e => { if (['sku','warehouse','brand','kind'].includes(e.target.name)) syncRef(); });
+      syncRef();
+    }
+    draw();
+  }
+  function checkStock() {
+    const note=(selectedDay?'所选排期 '+selectedDay+'。':'')+'按最近一次同步的库存试算，不代表排期当天的余量，不会预占库存。';
+    const dlg=modal('开团前查库存','<p class="tr-help">'+h(note)+'</p>'+stockPanel);
+    mountStockPicker(dlg,dlg.querySelector('.tr-jky'));
+  }
   function newGroup() {
     const day=selectedDay||bjt();
     const nodes=rankLabels.slice(1).map(s=>[s,s]);
@@ -503,10 +668,17 @@ export async function renderTrade(page,ui) {
     modal('新建团次','<div class="form-grid">'+controls+'</div>'+field('开团机制','<textarea name="mechanism" placeholder="规格、买赠、包邮、优惠及费用承担"></textarea>')+
       '<p class="tr-help">可以先保存排期，之后从团次详情添加商品。未关联商品前不会产生库存记录。</p>'+
       '<label class="tr-add-item"><input type="checkbox" name="with_item">同时添加首个商品</label>'+
-      '<fieldset hidden disabled><div class="form-grid">'+itemFields()+'</div></fieldset>',{
+      '<fieldset hidden disabled>'+stockPanel+'<div class="form-grid">'+itemFields()+'</div></fieldset>',{
         onOpen:dlg=>{
           const extra=dlg.querySelector('fieldset');
-          dlg.querySelector('[name=with_item]').onchange=e=>{extra.disabled=extra.hidden=!e.target.checked;};
+          let mounted=false;
+          dlg.querySelector('[name=with_item]').onchange=e=>{
+            extra.disabled=extra.hidden=!e.target.checked;
+            if(e.target.checked && !mounted) {
+              mounted=true;
+              mountStockPicker(dlg,extra.querySelector('.tr-jky'));
+            }
+          };
         },onSubmit:async v=>{
         await post('/groups',{code:v.code,name:v.name,client:v.client,brand:v.brand,starts_at:v.starts_at,ends_at:v.ends_at,
           ar_node:v.ar_node,ap_node:v.ap_node,mechanism:v.mechanism,items:v.with_item?[itemFrom(v)]:[]});
@@ -519,24 +691,27 @@ export async function renderTrade(page,ui) {
   function groupDetails(g) {
     const detail=modal(g.name,'<div class="tr-detail"><p>'+h(g.code)+' · '+h(g.client)+' · '+h(g.brand)+'</p><p>'+h(localStamp(g.starts_at))+' 至 '+h(localStamp(g.ends_at))+' 北京时间</p>'+statusBadge(g.status)+'</div>'+
       '<p><b>活动说明</b>　'+h(g.mechanism||'待补')+'</p><p class="tr-help">客户在'+h(rankLabels[g.ar_node])+'节点计入应收，品牌在'+h(rankLabels[g.ap_node])+'节点计入应付。</p>'+
-      title('商品表现',button('group-orders','本团订单')+(readonly?'':button('window','调整团期')+button('item','添加商品')))+
+      title('商品表现',button('group-orders','本团订单')+(canEditGroups?button('window','调整团期')+button('item','添加商品'):''))+
       table(['商品 / SKU','订单','售出 / 已退 / 赠品净件数','已知净销售额','团标价 / 供货 / 品牌','商品机制'],
         g.items.map((i,idx)=>[stacked(i.name,i.sku),h(i.orders),h([i.qty,i.refunded_qty,i.gift_qty??0].join(' / ')),
           cash(money,i.sales)+(i.missing_retail?' '+badge('实付待补','warn'):''),
           [i.retail_cents,i.supply_cents,i.cost_cents].map(v=>cash(money,v)).join(' / '),
-          h(i.mechanism_rule?.public_summary||'待配置')+' '+tiny('rules',i.mechanism_rule?'版本 '+i.mechanism_rule.version:'查看机制',idx)])),{large:true});
+          h(i.mechanism_rule?.public_summary||'待配置')+' '+tiny('rules',i.mechanism_rule?'版本 '+i.mechanism_rule.version:'查看机制',idx)]))+
+      (g.items.length?stockPanel:''),{large:true});
+    if(g.items.length) mountGroupStock(detail.querySelector('.tr-jky'),g);
     detail.querySelector('[data-action=group-orders]').onclick=()=>{detail.close();location.hash='orders?group='+encodeURIComponent(g.code);};
     for(const btn of detail.querySelectorAll('[data-action=rules]')) btn.onclick=async ()=>{
       try {await ruleHistory(g,g.items[Number(btn.dataset.index)]);detail.close();}catch(e){toast(e.message);}
     };
-    if (readonly) return;
+    if (!canEditGroups) return;
     detail.querySelector('[data-action=window]').onclick=()=>{detail.close();
       modal('调整团期 · '+g.code,'<div class="form-grid">'+field('开团时间（北京时间）',timeInput('starts_at',g.starts_at))+
         field('截团时间（北京时间）',timeInput('ends_at',g.ends_at))+'</div>',{onSubmit:async v=>{
           await post('/window',{group_code:g.code,...v});await saved('团期已更新');
         }});
     };
-    detail.querySelector('[data-action=item]').onclick=()=>{detail.close();modal('添加团商品','<div class="form-grid">'+itemFields()+'</div>',{onSubmit:async v=>{
+    detail.querySelector('[data-action=item]').onclick=()=>{detail.close();modal('添加团商品',stockPanel+'<div class="form-grid">'+itemFields()+'</div>',{
+      onOpen:dlg=>mountStockPicker(dlg,dlg.querySelector('.tr-jky'),g.brand),onSubmit:async v=>{
       await post('/items',{group_code:g.code,...itemFrom(v)}); await saved('商品已加入本团');
     }});};
   }
@@ -773,7 +948,8 @@ export async function renderTrade(page,ui) {
       return;
     }
     if (key==='client-performance') return clientPerformance();
-    if (key==='add-group') return newGroup();
+    if (key==='check-group-stock' && grouping) return checkStock();
+    if (key==='add-group' && grouping && canEditGroups) return newGroup();
     if (key==='group') return groupDetails(row);
     if (key==='add-order') {
       groups=await getRows('/groups');

@@ -205,6 +205,57 @@ def plan(data, who, demo, env):
     return tool, tool_args
 
 
+def stock_answer(snapshot, args):
+    if not isinstance(snapshot, dict) or snapshot.get("kind") != "inventory":
+        return "库存快照无效，无法查询。"
+    if not isinstance(args, dict) or set(args) != {"sku"} or not isinstance(args["sku"], str):
+        return "参数无效：仅允许提供非空字符串 sku。"
+    raw_q = args["sku"]
+    if len(raw_q) > 128 or any(ord(c) < 32 or ord(c) == 127 for c in raw_q):
+        return "参数无效：sku 长度不能超过128且禁止包含控制字符。"
+    q = raw_q.strip()
+    if not q:
+        return "参数无效：sku 不能为空。"
+    end = str(snapshot.get("end") or "")
+    try:
+        end_dt = dt.datetime.strptime(end, "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        stale = (dt.datetime.now(dt.timezone(dt.timedelta(hours=8))) - end_dt).total_seconds() > 14400
+    except ValueError:
+        stale = True
+    rows = snapshot.get("rows") or []
+    hits = [r for r in rows if any(r.get(k) is not None and str(r.get(k)).strip() == q for k in ("skuBarcode", "skuId", "goodsNo"))]
+    if not hits and any("\u4e00" <= c <= "\u9fff" for c in q):
+        hits = [r for r in rows if q in str(r.get("goodsName") or "")]
+    if not hits:
+        tip = "（提示：快照已超过4小时，数据可能滞后）" if stale else ""
+        return f"吉客云库存同步至（北京）{end}{tip}\n未找到与“{q}”匹配的库存记录。"
+    def fmt_qty(v):
+        if v is None or v == "" or isinstance(v, bool):
+            return "未知", False
+        try:
+            n = float(v)
+            return str(v), n < 0
+        except (TypeError, ValueError):
+            return str(v), False
+    lines = [f"吉客云库存同步至（北京）{end}" + ("（提示：已超过4小时，数据可能滞后）" if stale else "")]
+    for r in hits[:5]:
+        name = str(r.get("goodsName") or "未知商品").strip()
+        short_name = name[:18] + "…" if len(name) > 18 else name
+        barcode = str(r.get("skuBarcode") or "无")
+        wh = str(r.get("warehouseName") or r.get("warehouseCode") or "未知仓库")
+        unit = str(r.get("unitName") or "")
+        cur_s, cur_neg = fmt_qty(r.get("currentQuantity"))
+        use_s, use_neg = fmt_qty(r.get("useQuantity"))
+        flags = (["测试仓"] if "测试" in wh else []) + (["负数库存异常"] if (cur_neg or use_neg) else [])
+        flag_txt = f" [{'、'.join(flags)}]" if flags else ""
+        cur_txt = cur_s if cur_s == "未知" else f"{cur_s}{unit}"
+        use_txt = use_s if use_s == "未知" else f"{use_s}{unit}"
+        lines.append(f"- {short_name} | 条码 {barcode} | 仓库 {wh} | 当前库存 {cur_txt} | 正品可用 {use_txt}{flag_txt}")
+    if len(hits) > 5:
+        lines.append(f"共匹配{len(hits)}条，仅显示前5条，请前往库存页查看完整结果。")
+    return "\n".join(lines)
+
+
 def render(db, tool, args, detail):
     if not tool:
         return args

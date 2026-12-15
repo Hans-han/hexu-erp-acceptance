@@ -153,7 +153,7 @@ def spec():
     paths={"/api/v1/import":{"post":machine}}
     for path,methods in {
         "staff/ad-scope":"get post","my-ads":"get","credit":"get post",
-        "agency-statements":"get post","rebate-source":"get post",
+        "agency-statements":"get post","rebate-source":"get post","rebate-contracts":"get post",
         "agency-overview":"get","reconcile":"get post","reconcile/post-review":"post",
         "ad-check":"get post","ad-readiness":"get",
         "ads/profit-preview":"post","ads/profits":"get post",
@@ -213,7 +213,7 @@ def spec():
                          {"properties":{"kind":{"enum":["refund"]}},"required":["amount"]}]
     for name,params in {"trace":["user","start","end","q","result","before","export"],"portal":["start","end","offset","download"],"finance-control":["id"],
         "credit":["date"], "agency-statements":["client","month","revision","download"],
-        "rebate-source":["client","version"],
+        "rebate-source":["client","version"],"rebate-contracts":["client","product","directory"],
         "parties":["kind","q","id","offset","limit"],"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
         "trade/groups":[],"trade/stock":["sku"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
@@ -269,6 +269,17 @@ def spec():
     paths["/api/my-ads"]["get"]["description"]="仅已限定范围的内部员工。只返回授权的账户与日、月已报消耗及缺报天数。"
     paths["/api/credit"]["post"]["description"]="额度单位分，0 暂停新增垫款。启用双人审批时先送审。"
     paths["/api/agency-statements"]["get"]["description"]="无参数返回客户和默认账月。传客户和账月预览。指定 revision 可读存档，附 download=customer 或 internal 下载。"
+    contracts=paths["/api/rebate-contracts"]
+    contracts["get"]["description"]="正式站管理员或财务按客户和产品查历史合同，directory=1 时仅返回账户目录。"
+    contracts["post"]["description"]="新增或作废试算合同，保留变更记录。费率使用整数基点，不修改财务账本。"
+    create={"action":{"enum":["create"]},"client":{"type":"string"},"product":{"enum":["巨量千川"]},
+            "account_id":{"type":"string","description":"空串代表该客户全部账户"},
+            "start_date":{"type":"string","format":"date"},"end_date":{"type":"string","format":"date"},
+            "customer_bps":{"type":"integer","minimum":0,"maximum":10000},"reference":{"type":"string"}}
+    void={"action":{"enum":["void"]},"id":{"type":"integer","minimum":1},"reason":{"type":"string"}}
+    contracts["post"]["requestBody"]={"required":True,"content":{"application/json":{"schema":{"oneOf":[
+        {"type":"object","additionalProperties":False,"required":list(fields),"properties":fields}
+        for fields in (create,void)]}}}}
     paths["/api/rebate-source"]["get"]["parameters"][0]["required"]=True
     paths["/api/rebate-source"]["post"]["description"]="仅正式环境管理员可按客户提交官方既有任务，后台只读下载。"
     for name in ("agency-overview","reconcile","my-ads"):

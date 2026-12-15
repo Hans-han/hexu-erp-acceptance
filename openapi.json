@@ -1130,6 +1130,176 @@
         "description": "仅正式环境管理员可按客户提交官方既有任务，后台只读下载。"
       }
     },
+    "/api/rebate-contracts": {
+      "get": {
+        "summary": "rebate-contracts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "client",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "正式站管理员或财务按客户和产品查历史合同，directory=1 时仅返回账户目录。"
+      },
+      "post": {
+        "summary": "rebate-contracts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "description": "新增或作废试算合同，保留变更记录。费率使用整数基点，不修改财务账本。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "action",
+                      "client",
+                      "product",
+                      "account_id",
+                      "start_date",
+                      "end_date",
+                      "customer_bps",
+                      "reference"
+                    ],
+                    "properties": {
+                      "action": {
+                        "enum": [
+                          "create"
+                        ]
+                      },
+                      "client": {
+                        "type": "string"
+                      },
+                      "product": {
+                        "enum": [
+                          "巨量千川"
+                        ]
+                      },
+                      "account_id": {
+                        "type": "string",
+                        "description": "空串代表该客户全部账户"
+                      },
+                      "start_date": {
+                        "type": "string",
+                        "format": "date"
+                      },
+                      "end_date": {
+                        "type": "string",
+                        "format": "date"
+                      },
+                      "customer_bps": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 10000
+                      },
+                      "reference": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "action",
+                      "id",
+                      "reason"
+                    ],
+                    "properties": {
+                      "action": {
+                        "enum": [
+                          "void"
+                        ]
+                      },
+                      "id": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agency-overview": {
       "get": {
         "summary": "代理经营汇总，正式环境限管理员和财务",

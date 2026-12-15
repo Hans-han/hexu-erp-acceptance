@@ -1,3 +1,4 @@
+import {mountContracts} from './rebate-contracts.js';
 export function mountAuto(host, ui, accounts, day) {
   const { esc, money, api, signal, demo, params } = ui;
   const bps = v => (v == null ? '未提供' : `${Number((v / 100).toFixed(4))}%`);
@@ -36,6 +37,7 @@ export function mountAuto(host, ui, accounts, day) {
         <button type="button" class="ap-btn-ghost" data-reset>恢复默认</button>
       </div>
     </details>
+    <div data-contracts></div>
     <div data-body aria-live="polite"></div>
   </div>`;
 
@@ -107,13 +109,15 @@ export function mountAuto(host, ui, accounts, day) {
     const growthFormula = pending ? '参照期日均为零，无法计算增速。按两种口径试算。' :
       !row.complete ? '需补齐两期消耗后计算日均增速' :
       `激励期消耗 ${money(p.spend)} × 奖励率。日均增速 ${pct(row.growth_pct)} ÷ 15% × 1%，奖励率约 ${pct(row.growth_rate_pct)}（最低 0%，最高 1%）。`;
-    const materialFormula = materialMissing
-      ? '优质素材消耗 × 2.5% ＋ 首发素材消耗 × 2.5%。需补两类消耗占比或导入标签明细。'
+    const materialFormula = row.material_summary
+      ? `优质消耗 ${money(row.material_summary.quality_cents)} × 2.5% ＋ 首发消耗 ${money(row.material_summary.first_cents)} × 2.5%。依据已核验的素材明细。`
+      : materialMissing
+      ? '优质素材消耗 × 2.5% ＋ 首发素材消耗 × 2.5%。'+(ui.agentFeed ? (row.material_source || '请提供正式返点明细。') : '需补两类消耗占比或导入标签明细。')
       : i.quality_bps==null||i.first_bps==null ? '优质与首发素材消耗分别按 2.5% 计奖。'
       : `激励期消耗 ×（优质占比 ${bps(i.quality_bps)} ＋ 首发占比 ${bps(i.first_bps)}）× 2.5%`;
     const customerFormula = i.customer_amount!=null ? '按客户合同约定的固定金额返还' :
-      i.customer_bps!=null ? '激励期消耗 × 合同返点比例 '+bps(i.customer_bps) :
-      '按激励期消耗 × 合同返点比例，或按约定固定金额返还给客户。利润中要减去这笔钱。';
+      i.customer_bps!=null ? '激励期消耗 × 合同返点比例 '+bps(i.customer_bps)+(ui.agentFeed?' · '+row.customer_source:'') :
+      (ui.agentFeed ? (row.customer_source || '缺少客户合同')+'。请由管理员或财务维护合同，或手动填写金额试算。' : '按激励期消耗 × 合同返点比例，或按约定固定金额返还给客户。利润中要减去这笔钱。');
     const items = [
       ['增速返点', growthFormula, row.growth, pending?'见两种口径':'消耗缺报'],
       [pending?'增量返点（折前）':'增量返点', `（激励期日均消耗 − 参照期日均消耗）× ${p.days} 天 × 1.5%，负增量按 0 计。`, row.increment, '消耗缺报'],
@@ -159,7 +163,20 @@ export function mountAuto(host, ui, accounts, day) {
       </details>`;
   }
 
+  const contracts = q('[data-contracts]');
+  function contractPanel(scope) {
+    if (!ui.manageContracts || scope.product!=='巨量千川') return;
+    mountContracts(contracts, ui, accounts, scope, async () => {
+      await load();
+      if(contracts.isConnected && selClient.value===scope.client){
+        const box = contracts.querySelector('details');
+        if(box) box.open=true;
+      }
+    });
+  }
+
   async function load() {
+    contracts.replaceChildren();
     const id = ++rev;
     reloadBtn.disabled = false;
     delete ui.tabState.autoResult;
@@ -186,7 +203,9 @@ export function mountAuto(host, ui, accounts, day) {
       if (row.inputs) dateEls.forEach(el => { el.value = row.inputs[el.name] || ''; });
       ui.tabState.autoResult = row.inputs;
       render(row);
+      contractPanel({...body, ...row.inputs});
     } catch (err) {
+      if (id === rev && !signal.aborted) contractPanel(body);
       if (id === rev && !signal.aborted) bodyEl.innerHTML = `<p class="ap-notice">${esc(err.message || '核算请求失败')}</p>`;
     } finally {
       if (id === rev) reloadBtn.disabled = false;

@@ -42,6 +42,7 @@ import feishu_sso
 import ads
 import jobs
 import agent_read
+import rebate_contracts
 import agent_feed
 import products
 import supplier
@@ -172,6 +173,7 @@ def initialize():
         party_registry.init(db)
         finance_control.init(db)
         rebate_source.init(db)
+        rebate_contracts.init(db)
         statements.init(db)
         with db:
             if not current:
@@ -216,8 +218,24 @@ def fingerprint(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+GROUP_WRITES = frozenset(("/api/trade/groups", "/api/trade/window", "/api/trade/items"))
+
+
+def group_editor(row):
+    # This exception is bound to the designated internal reader, not to the viewer role.
+    editor = os.environ.get("ERP_GROUP_EDITOR", "").strip()
+    return bool(editor and row and row["role"] == "viewer" and row["name"] == editor
+                and agent_read.allowed(row, demo_mode()))
+
+
+def manages_contracts(row):
+    return bool(row and row["role"] in ("admin", "finance") and not row["ad_scoped"]
+                and not demo_mode() and os.environ.get("ERP_AGENT_FILE", "").strip())
+
+
 def session_info(row):
-    return {"agent_feed": agent_read.allowed(row, demo_mode()), "ad_scoped": bool(row and row["ad_scoped"]), "authenticated": bool(row), "demo": demo_mode(),
+    return {"can_edit_groups": group_editor(row), "can_manage_contracts": manages_contracts(row),
+            "agent_feed": agent_read.allowed(row, demo_mode()), "ad_scoped": bool(row and row["ad_scoped"]), "authenticated": bool(row), "demo": demo_mode(),
             "username": row["name"] if row else None, "role": row["role"] if row else None,
             "csrf": row["csrf"] if row else None, "today": dt.datetime.now(CN).date().isoformat()}
 
@@ -480,7 +498,7 @@ def route(environ):
                 supplied = environ.get("HTTP_X_CSRF_TOKEN", "")
                 if not hmac.compare_digest(supplied.encode(), who["csrf"].encode()):
                     raise ResponseError(403, "会话校验失败，请刷新页面")
-                if not access.permits(who["role"],path,data):
+                if not (access.permits(who["role"],path,data) or (path in GROUP_WRITES and group_editor(who))):
                     raise ResponseError(403,"当前岗位无此操作权限")
                 if path != "/api/ad-check":
                     data["_actor"]=who["name"]
@@ -519,7 +537,15 @@ def route(environ):
                     if not current or current["id"]!=who["id"] or current["role"]!=who["role"] or current["ad_scoped"]:
                         raise ResponseError(403,"会话或权限已变化，请重新登录")
                     detail={}
-                    if agent and tool in ("get_ad_report","get_overview"):
+                    report = os.environ.get("ERP_JKY_INVENTORY_FILE")
+                    if tool=="get_stock" and report and not demo_mode():
+                        from jackyun_report import load_report
+                        snapshot = load_report(report)
+                        if snapshot.get("kind") == "inventory":
+                            answer=assistant.stock_answer(snapshot,args)
+                        else:
+                            answer=assistant.render(db,tool,args,detail)
+                    elif agent and tool in ("get_ad_report","get_overview"):
                         answer=agent_read.assistant_answer(agent_read.load(),args)
                     else:
                         answer=assistant.render(db,tool,args,detail)
@@ -533,6 +559,17 @@ def route(environ):
                     raise ResponseError(403,"仅管理员和财务可查经营数据")
                 import agency_overview
                 value=agency_overview.overview(db,query.get("day"))
+            elif path=="/api/rebate-contracts":
+                if not manages_contracts(who):
+                    raise ResponseError(403, "仅正式站管理员和财务可维护客户返点合同")
+                feed = agent_read.load() if method=="POST" and data.get("action")=="create" else None
+                if method=="GET" and query=={"directory":"1"}:
+                    feed = agent_read.load()
+                    value = dict(source="qianchuan_agent", accounts=[
+                        {k: r[k] for k in ("advertiser_id","customer","latest_day")}
+                        for r in agent_feed.directory(feed)])
+                else:
+                    value = rebate_contracts.api(db, method, data if method=="POST" else query, who, feed)
             elif agent and path=="/api/reconcile" and method=="GET":
                 feed=agent_read.load()
                 if query == {"directory":"1"}:
@@ -543,8 +580,8 @@ def route(environ):
                     raise ResponseError(400,"日耗查询仅支持业务日期或跨日目录")
             elif agent and path in ("/api/reconcile","/api/reconcile/post-review","/api/ads/profits") and method=="POST":
                 raise ResponseError(403,"代理商报表仅供查看，不能直接改账或结算")
-            elif agent and path=="/api/ads/profit-preview" and method=="POST":
-                value=agent_read.profit(agent_read.load(),data)
+            elif (agent or manages_contracts(who)) and path=="/api/ads/profit-preview" and method=="POST":
+                value=agent_read.profit(agent_read.load(), data, contract_db=db)
             elif path=="/api/reconcile" and method=="GET":
                 demo = demo_mode()
                 if not demo and not access.permits(who["role"],path,{}):
