@@ -13,7 +13,7 @@ from jackyun_sync import read_page
 METHOD, TIME_FORMAT = 'erp.stockquantity.get', '%Y-%m-%d %H:%M:%S'
 BJ_TZ = dt.timezone(dt.timedelta(hours=8))
 PAGE_SIZE, DEFAULT_MAX_PAGES, HARD_MAX_PAGES = 50, 1, 20
-MAX_ROWS, MAX_FILE_BYTES = HARD_MAX_PAGES * PAGE_SIZE, 1024 * 1024
+MAX_ROWS, MAX_FILE_BYTES = HARD_MAX_PAGES * PAGE_SIZE, 12 * 1024 * 1024
 TEXT_KEYS = ('warehouseCode', 'warehouseName', 'skuBarcode', 'goodsNo', 'goodsName', 'skuName')
 NON_EMPTY_KEYS = {'warehouseCode', 'skuBarcode'}
 
@@ -93,6 +93,11 @@ def collect(start, end, fetch, max_pages=DEFAULT_MAX_PAGES):
 def _validate_report(report):
     if not isinstance(report, dict) or not {'start', 'end', 'observed_at', 'rows'} <= report.keys():
         raise ValueError('报告结构无效')
+    if report.get('kind') == 'inventory':
+        from inventory_catalog import validate_catalog
+        return validate_catalog(report)
+    if 'kind' in report:
+        raise ValueError('不支持的报告类型')
     end = _validate_window(report['start'], report['end'])
     observed_at, raw_rows = report['observed_at'], report['rows']
     if not isinstance(observed_at, str) or not observed_at.strip() or not isinstance(raw_rows, list) or len(raw_rows) > MAX_ROWS:
@@ -123,7 +128,7 @@ def load_report(path):
     return _validate_report(data)
 
 
-def publish(path, report):
+def publish(path, report, *, group_read=False):
     clean = _validate_report(report)
     payload = json.dumps(clean, ensure_ascii=False, indent=2).encode('utf-8')
     target = Path(path)
@@ -135,7 +140,7 @@ def publish(path, report):
     fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix='.jackyun_report_', suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as f:
-            os.fchmod(f.fileno(), 0o600)
+            os.fchmod(f.fileno(), 0o640 if group_read else 0o600)
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())

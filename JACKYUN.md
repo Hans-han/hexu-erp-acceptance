@@ -12,6 +12,20 @@
 
 测试只读取第一组仓库和条码，要求恰好一条匹配记录，可用量为零也有效。空列表、重复行、仓库条码不符或数量无效时停止，不改库存。预检与同步逐项查询，每组消耗一次请求，请事先核对额度。
 
+## 仓库库存快照
+
+[库存分页查询](https://open.jackyun.com/developer/jkyuncli/methods/erp.stockquantity.get.json)与代发合同额度分开管理。仅为已核实的单一账套使用独立的私有目录。正式站通过 ERP_JKY_INVENTORY_FILE 读取快照。只读用户可以查仓库、商品与正品可用状态。当前库存和正品可用量直接展示原值，不相加，不扣减，不写入本地库存台账。
+
+初始化限一次。保留首次请求开始的北京时间及完整分页，用 inventory_catalog.merge_snapshot(None, batch) 建立初始快照。batch 包含相同的 start 和 end、采集完成的 observed_at 以及全部 rows，时间格式为 YYYY-MM-DD HH:MM:SS。核实货主、主键、仓库和末页后，用 jackyun_report.publish 发布至专用目录。首次增量从初始化开始时间衔接，禁止周期性全量请求。
+
+定时任务以独立低权限身份运行，凭据由系统服务的 LoadCredential 提供为 app.json，字段为 app_key 和 app_secret。只在启动吉客云官方 CLI 子进程时注入 JKY_APP_KEY 和 JKY_APP_SECRET。目录属组为只读 Web 服务组，权限 2750，快照为 0640。使用绝对路径及明确的试用截止时间。
+
+```sh
+python3 -B inventory_catalog.py --catalog "$CATALOG" --cli "$CLI" --until "$UNTIL_BJ"
+```
+
+每次按修改时间查询，重叠两分钟，终点预留一分钟。每次最多 20 页，每页 100 行，完整短页后才推进时间。空窗口保留原有货品。分页超限、主键重复、归属冲突或接口失败时保留上次快照，检查服务日志和额度。建议两小时一次，超四小时页面提示过期。不要用下列单窗口报告覆盖该文件。
+
 ## 未建团时核对库存变动
 
 运营可在「开团管理」按日历先登记档期，稍后再加商品。库存变动可以独立查看，无需为查库存创建团次。
@@ -44,6 +58,6 @@ python jackyun_sync.py --mapping /etc/erp/jackyun-map.json --db /data/erp.sqlite
 
 同步按来源修改时间翻页。先在内存校验整个窗口，再用一笔 SQLite 事务写全部订单行；任何一行失败均不会部分入账。最多处理 2 万单、10 万行，超限可拆小窗口。上游总数变化、重复分页、明细消失或未知店铺、状态、仓库时中止。已配置店铺中的来源行缺团号或活动映射时，系统保存待认领行，其他正常行继续入账。运营在「认领与配额」按店铺允许的团号、销售日期、SKU 和仓库确认归属。预检模式仍整批回滚。重试可使用相同或重叠窗口；租户标识、来源订单 ID 和明细 ID 共同生成唯一标识。平台若事后调低状态、改价或删除已结订单，程序暂停该窗口，需核对已入账原单后通过售后等业务流程处理。调度器应只在成功返回并提交后推进其保存的时间水位。
 
-**验证边界。** 交付已通过模拟官方响应的分页、金额精度、全量回滚、状态流转和重复同步测试。销售单、品牌结算与代发可供量分别由 jackyun_sync.py、supplier_sync.py 和 stock_sync.py 读取。售后、银行收付款可从业务界面或模板登记。官方控制台抽查仅覆盖销售单和库存各一条，云端直连、多页完整性和账实一致性仍需验证。单次命令和服务器定时配置见 [正式采集](SYNC.md)。
+**验证边界。** 交付已通过模拟官方响应的分页、金额精度、全量回滚、状态流转和重复同步测试。销售单、品牌结算与代发可供量分别由 jackyun_sync.py、supplier_sync.py 和 stock_sync.py 读取。售后、银行收付款可从业务界面或模板登记。销售单仍需逐账套实测，库存查询结果也不能证明账实一致。单次命令和服务器定时配置见 [正式采集](SYNC.md)。
 
 [吉客云官方命令行使用说明](https://open.jackyun.com/developer/jkyuncli/index.html) · [销售单查询接口](https://open.jackyun.com/developer/apidocinfo.html?from=self&id=oms.trade.fullinfoget&name=true)

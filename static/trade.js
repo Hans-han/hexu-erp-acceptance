@@ -224,6 +224,9 @@ export async function renderTrade(page,ui) {
     report=model.jackyun;
     reportError=model.report_error;
   }
+  const catalog=stockPage && report?.kind==='inventory';
+  let warehouse=state.warehouse||'', availability=state.availability||'', catalogPage=0;
+  if(catalog && !report.rows.some(r=>r.warehouseId===warehouse)) warehouse='';
   let month=state.month||bjt().slice(0,7), selectedDay=state.selectedDay||'';
   function orderFilter() {
     const query=new URLSearchParams();
@@ -279,7 +282,16 @@ export async function renderTrade(page,ui) {
         '<div class="tr-controls">'+listSearch('搜索订单号、SKU、团号或客户',search)+'</div><div data-list></div><div class="actions">'+
         (offset ? button('prev','上一页') : '')+'第 '+(1+Math.floor(offset/50))+' 页'+(nextOffset!=null ? button('next','下一页') : '')+'</div></section>';
     } else if (stockPage) {
-      root.innerHTML=stockSourcePanel()+stockStats(stock)+
+      if(catalog) {
+        root.innerHTML=catalogHeader()+'<section class="panel tr-panel tr-catalog">'+
+          title('库存明细',stock.length?button('moves','ERP 库存流水'):'')+catalogControls()+'<div data-list></div></section>';
+        root.querySelector('[name=warehouse]').onchange=e=>{
+          state.warehouse=warehouse=e.target.value; catalogPage=0; paintList();
+        };
+        root.querySelector('[name=availability]').onchange=e=>{
+          state.availability=availability=e.target.value; catalogPage=0; paintList();
+        };
+      } else root.innerHTML=stockSourcePanel()+stockStats(stock)+
         (stock.length||report?.rows.length ? '<section class="panel tr-panel">'+title('库存明细',stock.length?button('moves','库存流水'):'')+
           '<div class="tr-controls">'+listSearch('搜索 SKU、商品、仓库、货主或条码',search)+'</div><div data-list></div></section>' : '');
     } else {
@@ -293,7 +305,7 @@ export async function renderTrade(page,ui) {
     let searchTimer;
     const inputEl=root.querySelector('[data-search]');
     if(inputEl) inputEl.oninput=e=>{
-      state.search=search=e.target.value;
+      state.search=search=e.target.value; catalogPage=0;
       clearTimeout(searchTimer);
       if(tradePage) pending?.abort();
       searchTimer=setTimeout(async()=>{
@@ -313,6 +325,104 @@ export async function renderTrade(page,ui) {
       try { await action(b.dataset.action,visible[Number(b.dataset.index)],b.dataset.day); }
       catch(err) { toast(err.message || String(err)); }
     };
+  }
+  const catalogWhKey = r => r.warehouseId;
+  const catalogWhLabel = r => r?.warehouseName ? (r.warehouseCode ? r.warehouseName + ' (' + r.warehouseCode + ')' : r.warehouseName) : (r?.warehouseCode || catalogWhKey(r) || '未知仓库');
+  const catalogAvailRank = q => (q === null ? 3 : q > 0 ? 0 : q < 0 ? 1 : 2);
+  const catalogFiltered = () => {
+    const rows = report.rows;
+    return rows.filter(r => {
+      if (warehouse && catalogWhKey(r) !== warehouse) return false;
+      const q = r.useQuantity;
+      if (availability === 'pos' && !(q !== null && q > 0)) return false;
+      if (availability === 'zero' && !(q !== null && q === 0)) return false;
+      if (availability === 'neg' && !(q !== null && q < 0)) return false;
+      return !search.trim() || searchable(
+        r.goodsName, r.goodsNo, r.skuName, r.skuBarcode, r.skuId,
+        r.warehouseName, r.warehouseCode, r.warehouseId, r.ownerName, r.unitName
+      );
+    }).sort((a, b) => {
+      const qa = a.useQuantity;
+      const qb = b.useQuantity;
+      const ra = catalogAvailRank(qa);
+      const rb = catalogAvailRank(qb);
+      if (ra !== rb) return ra - rb;
+      if (qa !== null && qb !== null && qa !== qb) return qb - qa;
+      return String(a.goodsNo || a.goodsName || '').localeCompare(String(b.goodsNo || b.goodsName || ''), 'zh-Hans-CN')
+        || String(a.skuName || a.skuBarcode || '').localeCompare(String(b.skuName || b.skuBarcode || ''), 'zh-Hans-CN')
+        || catalogWhLabel(a).localeCompare(catalogWhLabel(b), 'zh-Hans-CN');
+    });
+  };
+  function catalogHeader() {
+    const rows = report.rows;
+    const endMs = Date.parse(report.end.replace(' ', 'T') + '+08:00');
+    const stale = !Number.isFinite(endMs) || Date.now() - endMs > 4 * 3600000;
+    const warehouses = new Set(rows.map(catalogWhKey)).size;
+    const pos = rows.filter(r=>r.useQuantity>0).length;
+    const neg = rows.filter(r=>r.useQuantity<0).length;
+    const zero = rows.filter(r=>r.useQuantity===0).length;
+    const actions = badge('只读') + (stale ? badge('超过 4 小时未更新', 'warn') : '') + button('refresh', '刷新');
+    return '<section class="panel tr-panel tr-source">'+title('吉客云库存 · '+warehouses+' 个仓库', actions)+
+      '<div class="tr-source-info"><strong>'+h(rows[0].ownerName)+'</strong><span>同步至 '+h(report.end)+'（北京）</span></div>'+
+      (stale?'<p class="tr-error" role="alert">目前显示上次成功同步的库存，发货前请在吉客云核实余量。</p>':'')+
+      '<p class="tr-help">每个仓库的每个规格计一条，数量沿用吉客云原值。负数请核对占用和出入库记录。刷新只重读快照，不修改库存或账本。</p></section>'+
+      stats([['库存记录', rows.length], ['正品可用为正', pos], ['正品可用为零', zero], ['正品可用为负', neg]]);
+  }
+  function catalogControls() {
+    const rows = report.rows;
+    const whMap = new Map();
+    for (const r of rows) {
+      const k = catalogWhKey(r);
+      if (k && !whMap.has(k)) whMap.set(k, catalogWhLabel(r));
+    }
+    const whItems = [['', '全部仓库'], ...[...whMap.entries()].sort((a, b) => a[1].localeCompare(b[1], 'zh-Hans-CN'))];
+    const availItems = [
+      ['', '全部可用状态'],
+      ['pos', '正品可用 > 0'],
+      ['zero', '正品可用 = 0'],
+      ['neg', '正品可用 < 0'],
+    ];
+    return '<div class="tr-controls">' +
+      listSearch('搜索货号、名称、条码、规格或仓库', search) +
+      field('仓库',select('warehouse', whItems, warehouse)) +
+      field('正品可用',select('availability', availItems, availability)) +
+      button('catalog-reset', '清除筛选') +
+      '</div>';
+  }
+  function paintCatalog(target, ledgerHtml) {
+    const rows = report.rows;
+    const filtered = catalogFiltered();
+    const pageSize = 50;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    if (catalogPage >= totalPages) catalogPage = totalPages - 1;
+    if (catalogPage < 0) catalogPage = 0;
+    const slice = filtered.slice(catalogPage * pageSize, (catalogPage + 1) * pageSize);
+    const body = slice.map(r => {
+      const cur = r.currentQuantity;
+      const use = r.useQuantity;
+      const curCell = cur === null ? '<span class="muted">未提供</span>' : h(r.currentQuantity);
+      const useCell = use === null
+        ? badge('未知')
+        : use < 0
+          ? badge(r.useQuantity, 'warn')
+          : use > 0
+            ? badge(r.useQuantity, 'good')
+            : badge(r.useQuantity);
+      return [
+        stacked(r.goodsName || '未命名商品', r.goodsNo || '无货号'),
+        stacked(r.skuName || '默认规格', r.skuBarcode || 'SKU ' + r.skuId),
+        stacked(r.warehouseName || '未知仓库', r.warehouseCode || (r.warehouseId != null ? String(r.warehouseId) : '无仓码')),
+        h(r.unitName || '—'),
+        curCell,
+        useCell
+      ];
+    });
+    const pager = '<div class="panel-head"><span class="muted">筛选 ' + filtered.length + ' / ' + rows.length + ' 条 · 第 ' + (catalogPage + 1) + ' / ' + totalPages + ' 页（每页 50 条）</span><div class="actions">' +
+      button('catalog-prev', '上一页', false, catalogPage <= 0 ? 'disabled' : '') +
+      button('catalog-next', '下一页', false, catalogPage + 1 >= totalPages ? 'disabled' : '') +
+      '</div></div>';
+    target.innerHTML = pager + '<div class="tr-warehouse">'+
+      table(['商品 / 货号', '规格 / 条码', '仓库 / 仓码', '单位', '当前库存', '正品可用'], body)+'</div>'+(ledgerHtml || '');
   }
   function stockSourcePanel() {
     const connected=source?.configured;
@@ -362,6 +472,10 @@ export async function renderTrade(page,ui) {
         tiny('party','逐单核销',i)]);
     }
     if (stockPage && report) {
+      if(catalog) {
+        paintCatalog(target,body.length?title('ERP 库存台账 · 独立记录')+table(headers,body):'');
+        return;
+      }
       const changes=report.rows.filter(r=>searchable(r.warehouseCode,r.warehouseName,r.skuBarcode,r.goodsName,r.goodsNo,r.skuName));
       target.innerHTML=(changes.length?title('吉客云变动明细 · 仅供核对')+table(
         ['商品 / 货号','规格 / 条码','仓库 / 仓码','吉客云可用量'],
@@ -639,6 +753,13 @@ export async function renderTrade(page,ui) {
   }
   async function action(key, row, day) {
     if (key==='refresh') return ui.refresh();
+    if (catalog && key==='catalog-reset') {
+      state.search=search=state.warehouse=warehouse=state.availability=availability='';
+      catalogPage=0; main(); root.querySelector('[data-search]').focus(); return;
+    }
+    if (catalog && (key==='catalog-prev'||key==='catalog-next')) {
+      catalogPage+=key==='catalog-next'?1:-1; paintList(); return;
+    }
     if (key==='clear-search') {state.search=search='';main();root.querySelector('[data-search]')?.focus();return;}
     if (key==='pick-day'||key==='clear-day'||key==='all-days'||key.endsWith('-month')) {
       if(key==='all-days') state.search=search='';
