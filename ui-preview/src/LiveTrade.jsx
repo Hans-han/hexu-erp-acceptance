@@ -1,0 +1,535 @@
+import React, {useEffect, useMemo, useState} from 'react'
+import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
+import {api} from './liveApi.js'
+import {statuses} from '../../static/order-reader.js'
+import {parseUseQty, stockView, orderRow, orderUrl} from './liveTrade.js'
+import './trade.css'
+import './liveTrade.css'
+
+const views = [['groups','开团管理'],['orders','订单明细'],['stock','商品与库存']]
+const stockEndpoint = '/api/trade/stock?include_jackyun=1'
+const canRead = data => ['ready','stale'].includes(data?.state) && Array.isArray(data.rows)
+const matches = (q, ...fields) => fields.some(v => String(v ?? '').toLowerCase().includes(q.trim().toLowerCase()))
+const time = v => v?.replace('T',' ').slice(0,16) || '—'
+const price = n => Number.isSafeInteger(n) ? money(n) : '未提供'
+
+// Never leave results belonging to the previous key on screen, even during a slow response.
+function useRead(url, refresh) {
+  const [result,setResult] = useState(null)
+  useEffect(()=>{
+    const controller=new AbortController()
+    const {signal}=controller
+    api(url,{signal}).then(data=>{
+      if(!signal.aborted)setResult({url,refresh,data})
+    }).catch(()=>{
+      if(!signal.aborted)setResult({url,refresh,error:true})
+    })
+    return ()=>controller.abort()
+  },[url,refresh])
+  return result?.url===url && result.refresh===refresh ? result : null
+}
+
+function Loading({result, retry, name}){
+  if (!result) return <p className="empty" role="status">正在读取{name}…</p>
+  const absent = result.data?.state==='unavailable'
+  return <div className="empty" role="alert">{name}{absent?'尚未接入':'读取失败'}。<Button kind="link" onClick={retry}>重新读取</Button></div>
+}
+
+function SalesWindow({data}) {
+  return <div className="lt-window sub">
+    {data.state==='stale'&&<Tag tone="amber">更新延迟，超过 24 小时</Tag>}
+    <span>修改时间 {time(data.start)} 至 {time(data.end)}（北京）</span>
+    <span>同步于 {time(data.observed_at)}</span>
+    {data.excluded_orders>0&&<span>另有 {number(data.excluded_orders)} 单因删除或资料不全未列入快照</span>}
+  </div>
+}
+
+function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
+  const [text,setText]=useState(initial)
+  const [q,setQ]=useState(initial)
+  const [page,setPage]=useState({day,offset:0})
+  const [detail,setDetail]=useState(null)
+  const offset=page.day===day ? page.offset : 0
+  function jump(offset){ setPage({day,offset}); setDetail(null) }
+  function search(value){ setQ(value.trim()); jump(0) }
+  const result=useRead(orderUrl(q,offset,day),refresh)
+  const data=result?.data
+  const valid=canRead(data) && data.until===day && data.offset===offset &&
+    Number.isSafeInteger(data.total) && Number.isSafeInteger(data.order_count) &&
+    Number.isSafeInteger(data.limit) && data.limit>0 &&
+    data.rows.length===Math.max(0,Math.min(data.total-offset,data.limit)) &&
+    data.next_offset===(offset+data.limit<data.total?offset+data.limit:null)
+  useEffect(()=>{
+    if(text.trim()===q)return
+    const timer=setTimeout(()=>search(text),300)
+    return ()=>clearTimeout(timer)
+  },[text,q,day])
+  const rows=valid ? data.rows.map(orderRow) : []
+  return <section className="panel">
+    <div className="panel-head">
+      <div><h2>吉客云销售单</h2><p className="sub">按下单日截止，限已同步的修改记录，含取消单。终端金额仅供核对。</p></div>
+      <DayPick label="订单截至日期" day={day} setDay={v=>{setDay(v);setPage({day:v,offset:0})}} min="2000-01-01" max={session.today}/>
+    </div>
+    <form className="lt-tools row" onSubmit={e=>{e.preventDefault();search(text)}}>
+      <input type="search" aria-label="搜索吉客云销售单" maxLength={100} value={text}
+        placeholder="搜索订单号、商品名或货号" onChange={e=>setText(e.target.value)}/>
+      <Button type="submit" kind="primary">搜索</Button>
+      {(text||q)&&<Button onClick={()=>{setText('');search('')}}>清空搜索</Button>}
+      {day!==session.today&&<Button kind="link" onClick={()=>setDay(session.today)}>截至今天</Button>}
+    </form>
+    {text.trim()!==q || !valid ? <Loading result={text.trim()===q?result:null} retry={retry} name="销售单"/>:<>
+      <SalesWindow data={data}/>
+      <div className="between lt-tools">
+        <span role="status">共 {number(data.order_count)} 单 · {number(data.total)} 行</span>
+        {data.total>data.limit||offset>0?<div className="row">
+          {offset>0&&<Button kind="link" onClick={()=>jump(0)}>首页</Button>}
+          <Button disabled={!offset} onClick={()=>jump(Math.max(0,offset-data.limit))}>上一页</Button>
+          {rows.length>0&&<small>第 {Math.floor(offset/data.limit)+1} / {Math.ceil(data.total/data.limit)} 页</small>}
+          <Button disabled={data.next_offset===null} onClick={()=>jump(data.next_offset)}>下一页</Button>
+        </div>:null}
+      </div>
+      {rows.length===0?<div className="empty">{offset?'数据已更新，请返回首页。':'修改时间范围内没有符合条件的明细，可调整下单截止日或关键词。'}</div>:
+        <div className="table-wrap"><table aria-label="吉客云销售单商品明细">
+          <thead><tr><th>订单号 / 下单时间</th><th>商品 / 货号</th><th>状态</th><th className="num">数量</th><th className="num">终端销售金额</th></tr></thead>
+          <tbody>{rows.map((r,i)=><tr key={data.rows[i].line_id||i}>
+            <td><Button kind="link" onClick={()=>setDetail(r)}>{r.order_no}</Button><div className="sub">{time(r.ordered_at)}</div></td>
+            <td className="lt-item">{r.goods_name||'商品名未提供'}<div className="sub">{r.sku||'—'}</div></td>
+            <td>{statuses.get(r.status)||'状态码 '+r.status}</td><td className="num">{number(r.qty)}</td>
+            <td className="num">{price(r.amount_cents)}</td>
+          </tr>)}</tbody>
+        </table></div>}
+      {detail&&<Drawer title="销售明细" subtitle={detail.order_no} onClose={()=>setDetail(null)}
+        footer={<><Button onClick={()=>setDetail(null)}>返回列表</Button>
+          {detail.sku&&<Button kind="primary" onClick={()=>go({page:'trade',view:'stock',q:detail.sku})}>按货号查库存</Button>}</>}>
+        <div className="stack lt-details">
+          <h3>{detail.goods_name||detail.sku}</h3>
+          <p>货号　{detail.sku||'—'}</p><p>下单时间　{detail.ordered_at}（北京）</p>
+          <p>销售状态　{statuses.get(detail.status)||'状态码 '+detail.status}</p>
+          <p>数量　{number(detail.qty)}</p><p>该行终端金额　{price(detail.amount_cents)}</p>
+          <p className="sub">这是一条销售商品明细。终端销售金额未与实际收款或品牌成本关联。</p>
+        </div>
+      </Drawer>}
+    </>}
+  </section>
+}
+
+const PAGE_SIZE = 30;
+
+function stockRowKey(r) {
+  if (r.quantityId != null && r.quantityId !== '') return String(r.quantityId);
+  return [
+    r.ownerId ?? '',
+    r.warehouseId ?? '',
+    r.skuId ?? '',
+    r.skuBarcode ?? '',
+    r.goodsNo ?? '',
+    r.unitName ?? '',
+  ].join('::');
+}
+
+function StockTable({ data, initial, go }) {
+  const [q, setQ] = useState(initial?.q || '');
+  const [warehouseId, setWarehouseId] = useState(initial?.warehouseId || '');
+  const [shortOnly, setShortOnly] = useState(Boolean(initial?.shortOnly));
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState(null);
+
+  const view = useMemo(
+    () => stockView(data, q, warehouseId, shortOnly),
+    [data, q, warehouseId, shortOnly]
+  );
+
+  const sortedRows = useMemo(() => {
+    if (view.state !== 'ready') return [];
+    return [...view.rows].sort((a, b) => {
+      const qa = parseUseQty(a.useQuantity);
+      const qb = parseUseQty(b.useQuantity);
+      if (qa === null && qb === null) return 0;
+      if (qa === null) return 1;
+      if (qb === null) return -1;
+      return qb - qa;
+    });
+  }, [view.state, view.rows]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageRows = useMemo(
+    () => sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [sortedRows, currentPage]
+  );
+
+  const observedAt = data?.jackyun?.observed_at || '';
+  const asOf = Date.parse((data?.jackyun?.end || '').replace(' ', 'T') + '+08:00');
+  const stale = !Number.isFinite(asOf) || Date.now()-asOf > 4*3600000;
+  const hasFilter = Boolean(q.trim() || warehouseId || shortOnly);
+
+  const clearFilters = () => {
+    setQ('');
+    setWarehouseId('');
+    setShortOnly(false);
+    setPage(1);
+  };
+
+  const selectedQty = selected ? parseUseQty(selected.useQuantity) : null;
+  const orderQuery = selected ? String(selected.goodsNo || '').trim() : '';
+
+  return (
+    <section className="panel lt-inventory">
+      <div className="panel-head">
+        <div>
+          <h2>吉客云库存明细</h2>
+          <div className="sub">{view.partial?'仅列出变动记录':'正品可用量'} · {time(data?.jackyun?.end)}（北京） · 同步于 {time(observedAt)}</div>
+        </div>
+        {view.state === 'ready' && (
+          <div className="sub">
+            共 {number(view.total)} 条 · 筛选 {number(view.rows.length)} 条 · 无可用(≤0) {number(view.short)} 条 · 未知 {number(view.missing)} 条
+          </div>
+        )}
+      </div>
+
+      {stale&&view.state==='ready'&&<div className="lt-tools"><Tag tone="amber">库存时间待复核，或已超过 4 小时</Tag></div>}
+      <div className="lt-tools row">
+        <input
+          type="search"
+          aria-label="搜索库存"
+          placeholder="搜名称、货号、条码、规格、仓库、SKU ID"
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          aria-label="选择仓库"
+          value={warehouseId}
+          disabled={view.state !== 'ready'}
+          onChange={(e) => {
+            setWarehouseId(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="">全部仓库</option>
+          {view.warehouses.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+        <label className="hx-bar">
+          <input
+            type="checkbox"
+            checked={shortOnly}
+            disabled={view.state !== 'ready'}
+            onChange={(e) => {
+              setShortOnly(e.target.checked);
+              setPage(1);
+            }}
+          />
+          <span>仅看无可用</span>
+        </label>
+        <Button kind="plain" disabled={!hasFilter} onClick={clearFilters}>
+          清空筛选
+        </Button>
+      </div>
+
+      {view.state === 'error' ? (
+        <div className="empty">
+          库存数据暂不可读，请重新读取。
+        </div>
+      ) : view.state === 'unavailable' ? (
+        <div className="empty">暂无已同步的吉客云库存数据。</div>
+      ) : pageRows.length === 0 ? (
+        <div className="empty">{hasFilter ? '当前筛选条件下无匹配库存记录。' : '当前无库存记录。'}</div>
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>商品 / 条码</th>
+                  <th>仓库</th>
+                  <th className="num">正品可用</th>
+                  <th>单位</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map((r) => {
+                  const uq = parseUseQty(r.useQuantity);
+                  return (
+                    <tr key={stockRowKey(r)}>
+                      <td>
+                        <div className="lt-item">{r.goodsName || '—'}</div>
+                        <div className="sub lt-item">
+                          {[r.skuName, r.goodsNo && `货号 ${r.goodsNo}`, r.skuBarcode && `条码 ${r.skuBarcode}`]
+                            .filter(Boolean)
+                            .join(' · ') || '—'}
+                        </div>
+                      </td>
+                      <td>
+                        <div>{r.warehouseName || r.warehouseCode || r.warehouseId || '—'}</div>
+                        {r.ownerName && <div className="sub">货主　{r.ownerName}</div>}
+                      </td>
+                      <td className="num">
+                        {uq === null ? (
+                          <>
+                            <span>—</span> <Tag>未知</Tag>
+                          </>
+                        ) : (
+                          <>
+                            <span>{number(uq)}</span>{' '}
+                            {uq < 0 ? <Tag>负库存</Tag> : uq === 0 ? <Tag>无可用</Tag> : null}
+                          </>
+                        )}
+                      </td>
+                      <td>{r.unitName || '—'}</td>
+                      <td>
+                        <Button kind="link" onClick={() => setSelected(r)}>
+                          核库存
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="hx-pager">
+            <Button
+              kind="plain"
+              disabled={currentPage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              上一页
+            </Button>
+            <span className="sub">
+              第 {currentPage} / {totalPages} 页（每页 {PAGE_SIZE} 条）
+            </span>
+            <Button
+              kind="plain"
+              disabled={currentPage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              下一页
+            </Button>
+          </div>
+        </>
+      )}
+
+      {selected && (
+        <Drawer
+          title="核对库存"
+          subtitle={[selected.goodsName, selected.skuName].filter(Boolean).join(' · ') || selected.skuBarcode || '—'}
+          onClose={() => setSelected(null)}
+          footer={
+            <div className="hx-bar">
+              <Button kind="plain" onClick={() => setSelected(null)}>
+                返回列表
+              </Button>
+              <Button
+                kind="primary"
+                disabled={!orderQuery || orderQuery.length>100}
+                onClick={() => {
+                  go({ page: 'trade', view: 'orders', q: orderQuery });
+                  setSelected(null);
+                }}
+              >
+                按货号查销售明细
+              </Button>
+            </div>
+          }
+        >
+          <div className="stack lt-details">
+            <div className="sub">库存按仓库、货主、单位分列。这里仅供核对，不修改库存。</div>
+            <div><strong>商品名称　</strong>{selected.goodsName || '—'}</div>
+            <div><strong>规格　</strong>{selected.skuName || '—'}</div>
+            <div><strong>货号　</strong>{selected.goodsNo || '—'}</div>
+            <div><strong>条码　</strong>{selected.skuBarcode || '—'}</div>
+            <div><strong>SKU ID　</strong>{selected.skuId || '—'}</div>
+            <div>
+              <strong>仓库　</strong>
+              {[selected.warehouseName, selected.warehouseCode && `(${selected.warehouseCode})`]
+                .filter(Boolean)
+                .join(' ') || selected.warehouseId || '—'}
+            </div>
+            <div><strong>货主　</strong>{selected.ownerName || selected.ownerId || '—'}</div>
+            <div>
+              <strong>正品可用　</strong>
+              {selectedQty === null ? (
+                <>— <Tag>未知</Tag></>
+              ) : (
+                <>
+                  {number(selectedQty)}{' '}
+                  {selectedQty < 0 ? <Tag>负库存</Tag> : selectedQty === 0 ? <Tag>无可用</Tag> : <Tag>已知</Tag>}
+                </>
+              )}
+            </div>
+            <div>
+              <strong>账面库存　</strong>
+              {selected.currentQuantity == null || selected.currentQuantity === '' ? '—' : String(selected.currentQuantity)}
+            </div>
+            <div><strong>单位　</strong>{selected.unitName || '—'}</div>
+            <div><strong>库存记录 ID　</strong>{selected.quantityId || '—'}</div>
+            <div><strong>同步时间　</strong>{observedAt || '—'}</div>
+          </div>
+        </Drawer>
+      )}
+    </section>
+  );
+}
+
+function Stock({route,go,refresh,retry}){
+  const result=useRead(stockEndpoint,refresh)
+  if(!result?.data)return <section className="panel"><Loading result={result} retry={retry} name="库存"/></section>
+  return <StockTable key={route.q||''} data={result.data} go={go} initial={route}/>
+}
+
+function Selection({day,refresh,retry,go}) {
+  const result=useRead('/api/trade/orders?'+new URLSearchParams({
+    source:'jackyun',view:'evidence',scope:'completed',group:'product',until:day
+  }),refresh)
+  const data=result?.data
+  return <section className="panel">
+    <div className="panel-head">
+      <div>
+        <h2>选品参考</h2>
+        <p className="sub">吉客云 · 下单截至 {day} · 仅统计已完成的同步商品明细，按销售件数取前 10 项。</p>
+      </div>
+      <Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>订单明细查询</Button>
+    </div>
+    {!canRead(data)?<Loading result={result} name="选品参考" retry={retry}/>:<>
+      <SalesWindow data={data}/>
+      {!data.rows.length?<div className="empty">当前同步范围内没有已完成的销售明细。</div>:
+      <div className="table-wrap"><table aria-label="选品参考">
+        <thead><tr><th>商品 / 货号</th><th className="num">订单数</th><th className="num">销售件数</th><th className="num">终端金额</th><th>操作</th></tr></thead>
+        <tbody>{data.rows.slice(0,10).map(p=><tr key={p.id}>
+          <td className="lt-item">{p.goods_name||'商品名未提供'}<div className="sub">{p.sku||'—'}</div></td>
+          <td className="num">{number(p.orders)}</td><td className="num">{number(p.qty)}</td>
+          <td className="num">{price(p.amount_cents)}</td>
+          <td><Button kind="link" disabled={!p.sku&&!p.goods_name}
+            onClick={()=>go({page:'trade',view:'stock',q:p.sku||p.goods_name})}>核库存</Button></td>
+        </tr>)}</tbody>
+      </table></div>}
+    </>}
+  </section>
+}
+
+function shiftDay(day,n) {
+  return new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10)
+}
+
+function GroupPlan({rows,session,go,initial}){
+  const [q,setQ]=useState(initial)
+  const [company,setCompany]=useState('')
+  const [date,setDate]=useState('')
+  const [anchor,setAnchor]=useState(session.today)
+  const [page,setPage]=useState(0)
+  const [group,setGroup]=useState(null)
+  const monday=shiftDay(anchor,-((new Date(anchor+'T00:00:00Z').getUTCDay()+6)%7))
+  const clients=[...new Set(rows.map(g=>g.client).filter(Boolean))].sort()
+  const selected=rows.filter(g=>(!company||g.client===company)&&matches(q,g.code,g.name,g.client,g.brand))
+  const inDay=(g,d)=>g.starts_at?.slice(0,10)<=d && g.ends_at?.slice(0,10)>=d
+  const visible=date ? selected.filter(g=>inDay(g,date)) : selected
+  const canEdit=session.can_edit_groups || ['admin','operations','editor'].includes(session.role)
+  function week(step){
+    setAnchor(shiftDay(anchor,step*7))
+    if(date)setDate(shiftDay(date,step*7))
+    setPage(0)
+  }
+  function select(d){setDate(d);setPage(0);if(d)setAnchor(d)}
+  return <section className="panel hx-plan">
+    <div className="between">
+      <h2>团次排期 <small>· ERP 登记</small></h2>
+      <div className="row">
+        <Button onClick={()=>week(-1)} aria-label="上周" disabled={anchor<'1900-01-08'}>上周</Button>
+        <Button onClick={()=>select(session.today)}>今天</Button>
+        <Button onClick={()=>week(1)} aria-label="下周" disabled={anchor>'2099-12-24'}>下周</Button>
+        <input aria-label="选择开团日期" type="date" value={date} min="1900-01-01" max="2099-12-31"
+          onChange={e=>{const v=e.target.value;if(!v||v>='1900-01-01'&&v<='2099-12-31')select(v)}}/>
+      </div>
+    </div>
+    <div className="hx-calendar" aria-label="开团日期">
+      {Array.from('一二三四五六日',d=><span key={d}>周{d}</span>)}
+      {Array.from({length:7},(_,i)=>{
+        const d=shiftDay(monday,i)
+        const n=selected.filter(g=>inDay(g,d)).length
+        return <button key={d} aria-label={d+' · '+n+' 个团次'} aria-pressed={d===date}
+          className={d===session.today?'is-today':''} onClick={()=>select(d===date?'':d)}>
+          {d.slice(5).replace('-','/')} {n>0&&<small>{n} 团</small>}
+        </button>
+      })}
+    </div>
+    <div className="between">
+      <div className="row lt-search">
+        <input type="search" aria-label="搜索团次" placeholder="团名、团号、客户或品牌" value={q}
+          onChange={e=>{setQ(e.target.value);setPage(0)}}/>
+        <select aria-label="排期客户" value={company} onChange={e=>{setCompany(e.target.value);setPage(0)}}>
+          <option value="">全部客户排期</option>
+          {clients.map(c=><option key={c}>{c}</option>)}
+        </select>
+        {(q||date||company)&&<Button kind="link" onClick={()=>{select('');setQ('');setCompany('')}}>清空筛选</Button>}
+      </div>
+      <a href="/#groups" className="btn btn-primary">{canEdit?'管理团次与档期':'查看完整排期'}</a>
+    </div>
+    {visible.length===0?<div className="empty">{rows.length?'当前筛选范围内暂无团次。':'尚未登记 ERP 团次，吉客云销售单未自动归团。'}</div>:<>
+      <p className="sub">{date||'全部日期'} · {number(visible.length)} 个团次 · 北京时间</p>
+      <div className="table-wrap"><table aria-label="团次列表">
+        <thead><tr><th>团次 / 团号</th><th>客户 / 品牌</th><th>档期</th><th>当前状态</th><th className="num">订单数</th></tr></thead>
+        <tbody>{visible.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE).map(g=><tr key={g.code}>
+          <td><Button kind="link" onClick={()=>setGroup(g)}>{g.name||g.code}</Button><div className="sub">{g.code}</div></td>
+          <td className="lt-item">{g.client}<div className="sub">{g.brand}</div></td>
+          <td>{time(g.starts_at)}<div className="sub">至 {time(g.ends_at)}</div></td>
+          <td><Tag tone={g.status==='进行中'?'green':'gray'}>{g.status}</Tag></td>
+          <td className="num">{number(g.orders)}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {visible.length>PAGE_SIZE&&<div className="hx-pager">
+        <Button disabled={!page} onClick={()=>setPage(page-1)}>上一页</Button>
+        <span>{page+1} / {Math.ceil(visible.length/PAGE_SIZE)}</span>
+        <Button disabled={(page+1)*PAGE_SIZE>=visible.length} onClick={()=>setPage(page+1)}>下一页</Button>
+      </div>}
+    </>}
+    {group&&<Drawer title={group.name} subtitle={group.code} onClose={()=>setGroup(null)}
+      footer={<a className="btn btn-primary" href={'/#groups?group='+encodeURIComponent(group.code)}>{canEdit?'调整档期或添加商品':'查看团次详情'}</a>}>
+      <div className="stack lt-details">
+        <strong>{group.client} · {group.brand}</strong>
+        <p>{time(group.starts_at)} 至 {time(group.ends_at)}（北京）</p>
+        <p>ERP 已关联订单 {number(group.orders)} 单 · 已知净销售额 {price(group.sales)}{group.missing_retail>0?' · 部分实付金额未提供':''}</p>
+        <h3>团商品</h3>
+        {!group.items?.length&&<p className="sub">还没有登记商品。</p>}
+        {group.items?.map(item=><div key={item.sku} className="between">
+          <div>{item.name}<div className="sub">{item.sku} · {item.warehouse}</div></div>
+          <Button kind="link" onClick={()=>go({page:'trade',view:'stock',q:item.sku})}>按 SKU 查库存</Button>
+        </div>)}
+      </div>
+    </Drawer>}
+  </section>
+}
+
+function Groups(props) {
+  const result=useRead('/api/trade/groups',props.refresh)
+  return <>
+    {Array.isArray(result?.data?.rows)
+      ? <GroupPlan {...props} rows={result.data.rows}/>
+      : <section className="panel"><Loading result={result} name="团次" retry={props.retry}/></section>}
+    <Selection {...props}/>
+  </>
+}
+
+export function LiveTrade({route,go,day,setDay,scopeClient,session}) {
+  const [refresh,setRefresh]=useState(0)
+  const view=route.view||'groups'
+  const props={route,go,day,setDay,session,refresh,retry:()=>setRefresh(n=>n+1),initial:route.q||''}
+  return <div className="stack hx-trade lt-trade">
+    <div className="page-heading"><h1>分销</h1>
+      <div className="row">
+        <Button onClick={props.retry}>重新读取</Button>
+        {view==='groups'&&<Button kind="soft" onClick={()=>go({page:'trade',view:'stock'})}>查库存</Button>}
+      </div>
+    </div>
+    <Tabs label="分销视图" options={views} value={view} onChange={value=>go({page:'trade',view:value})}/>
+    {scopeClient&&<p className="sub lt-scope">广告客户「{scopeClient}」未关联分销账套。分销数据单独查询，不按广告客户筛选。</p>}
+    {view==='orders'?<SaleLines key={props.initial} {...props}/>:view==='stock'?<Stock {...props}/>:<Groups key={props.initial} {...props}/>}
+  </div>
+}

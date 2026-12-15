@@ -1,0 +1,24 @@
+.lt-trade a.btn,.lt-details a.btn{ text-decoration:none }
+.lt-trade .lt-tools,.lt-trade .lt-window{padding:0 21px 14px}
+.lt-trade .lt-tools input[type=search]{width:min(100%,320px);flex:1 1 215px;max-width:440px}
+.lt-window{display:flex;gap:5px 16px;flex-wrap:wrap;align-items:center}
+.lt-scope{margin:0;color:#3a6257}
+.lt-details,.lt-trade .lt-item{overflow-wrap:anywhere;white-space:normal}
+.lt-trade .lt-item{min-width:165px;max-width:400px}
+.lt-trade .lt-search,.lt-trade .row{max-width:100%;min-width:0}
+.lt-trade .lt-search input{flex:1 1 150px}
+.lt-trade .hx-plan .between{margin-bottom:9px}
+.lt-trade .hx-plan .btn-link{white-space:normal}
+.lt-trade .lt-tools select,.lt-trade .lt-search select{max-width:min(100%,260px)}
+.lt-trade .hx-pager{flex-wrap:wrap;gap:8px}
+.lt-trade .lt-inventory .hx-pager{padding:13px 18px}
+.lt-trade .lt-inventory td:first-child{min-width:180px}
+.lt-trade .lt-inventory td:nth-child(2){max-width:240px;white-space:normal;overflow-wrap:anywhere}
+@media (max-width:700px){
+  .lt-trade .lt-tools,.lt-trade .lt-window{padding:0 14px 12px}
+  .lt-trade .hx-plan,.lt-trade .panel-head{padding-inline:14px}
+  .lt-trade .hx-calendar button{font-size:12px;padding-inline:0}
+  .lt-trade .lt-inventory .hx-pager{padding-inline:8px;justify-content:center}
+  .lt-trade .lt-inventory td:first-child,.lt-trade .lt-item{min-width:132px}
+  .lt-trade .lt-inventory td:nth-child(2){min-width:100px}
+}

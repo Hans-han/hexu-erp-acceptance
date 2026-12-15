@@ -1,0 +1,12 @@
+.live-start{max-width:540px;margin:15vh auto;padding:2rem;display:grid;gap:1rem}
+.live-context{line-height:1.7;color:#516d66}
+.live-warn{padding:12px 18px;background:#fff7e8;color:#734414;margin-bottom:12px}
+.live-helper input{padding:10px;border:1px solid #cbdcd4;border-radius:8px;max-width:100%}
+.live-helper table{table-layout:auto;white-space:normal;width:100%}
+.live-helper td:first-child,.live-helper .btn-link,.resume-client strong,.scope-chip,.rail-user>span,.option .name,.client-name{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.live-helper td:first-child .btn-link{height:auto;text-align:left}
+.feed-row{display:grid;gap:4px;border-bottom:1px solid #e1eae5;padding:8px 0}
+.feed-row span{font-size:12px}
+.frame .bar-tools a,.extras a,.drawer a,.live-start a{color:#106652;text-decoration:none;font-weight:600}
+.frame .bar-tools a{font-size:13px;white-space:nowrap}
+@media(min-width:841px){.frame .scope-chip button:first-child{max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}

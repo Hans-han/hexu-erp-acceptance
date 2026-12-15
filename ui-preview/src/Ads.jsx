@@ -86,11 +86,12 @@ function AdDirectory({day,setDay,go,route,directory,update}){
 
 function Daily({day,setDay,ids,c,goView,account,monthly}){
  const n=monthly?+day.slice(-2):7, days=dates(day,n).filter(d=>d>=FIRST_DAY), total=monthly?mtd(ids,day):cost(ids,day), report=period(ids,day)
+ const complete=days.filter(d=>cost(ids,d)!=null).length
  const accounting=account?c.accounts.filter(a=>a.id===account):c.accounts
  return <>
  <div className="panel ax-totals">
   <div><span>{monthly?'本月累计消耗':'当日全域消耗'}</span><strong>{money(total)}</strong></div>
-  <div><span>{monthly?'已覆盖日期':'较前日'}</span><strong>{monthly?days.length+' 天':<Change value={growth(total,cost(ids,shift(day,-1)))}/>}</strong></div>
+  <div><span>{monthly?'已覆盖日期':'较前日'}</span><strong>{monthly?complete+' / '+n+' 天':<Change value={growth(total,cost(ids,shift(day,-1)))}/>}</strong></div>
   <div><span>{monthly?'日均消耗':'本月累计消耗'}</span><strong>{money(monthly?(total==null?null:Math.round(total/days.length)):mtd(ids,day))}</strong></div>
   <div><span>近 7 天返点试算</span><strong>{valueLabel(report)}</strong></div>
   <Button kind="primary" onClick={()=>goView('rebate',day,'weekly')}><IconCalculator size={16}/>试算返点</Button>
@@ -104,11 +105,16 @@ function Daily({day,setDay,ids,c,goView,account,monthly}){
    <td className="num"><b>{money(amount)}</b></td><td className="num"><Change value={growth(amount,cost(ids,shift(date,-1)))}/></td>
    <td className="num"><Button kind="link" onClick={()=>goView(monthly?'daily':'rebate',date,monthly?undefined:'weekly')}>{monthly?'查日耗':'试算返点'}</Button></td></tr>})}</tbody></table></div>
  </section>
- {monthly&&<p className="sub">按所选账户汇总千川全域消耗，截止日后的数据未计入。此页仅供核对，不执行月结。</p>}
+ {complete<days.length&&<p className="sub">“—” 表示缺少完整数据或当期归属不同，未按零消耗计算。</p>}
+ {monthly&&<p className="sub">按截止日所选账户汇总千川全域消耗。缺报时不补零，此页仅核对，不执行月结。</p>}
  </>
 }
 export function Ads({route,day,setDay,go,directory,update,rates,setRates,range,setRange}){
  const c=clients.find(c=>c.id===route.client)
+ if(route.client&&(!c||route.account&&!c.accounts.some(a=>a.id===route.account)))return <section className="stack">
+   <div className="page-heading"><h1>客户与广告</h1><DayPick day={day} setDay={setDay}/></div>
+   <div className="panel empty">所选日期没有该客户或账户的归属记录，请选择其他日期。<Button kind="link" onClick={()=>go({page:'ads'})}>返回客户清单</Button></div>
+ </section>
  if(!c)return <AdDirectory {...{route,day,setDay,go,directory,update}}/>
  const {account='',view='daily'}=route
  const ids=account?[account]:idsOf(c)

@@ -13,7 +13,7 @@ JS_MAX_SAFE_INTEGER = (1 << 53) - 1
 
 COMPLETED_STATUS = '9090'
 CANCELLED_STATUSES = frozenset(('5010', '5020', '5030'))
-ALLOWED_QUERY_KEYS = frozenset(('source', 'view', 'group', 'scope', 'q', 'offset', 'detail'))
+ALLOWED_QUERY_KEYS = frozenset(('source', 'view', 'group', 'scope', 'q', 'offset', 'detail', 'until'))
 ALLOWED_GROUPS = frozenset(('status', 'product'))
 ALLOWED_SCOPES = frozenset(('all', 'completed', 'cancelled', 'other'))
 
@@ -54,7 +54,7 @@ def _validate_query(query):
         if type(detail) is not str or not _HEX64_RE.fullmatch(detail):
             raise ValueError('下钻组 ID 格式无效')
 
-    return group, scope, snapshot._fold(q), offset, detail
+    return group, scope, snapshot._fold(q), offset, detail, snapshot.checked_until(query.get('until'))
 
 
 def _group_id(group, key):
@@ -141,7 +141,7 @@ class _Bucket:
         }
 
 
-def _scan_snapshot(db, group, scope, term, offset, detail):
+def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
     metas = db.execute(
         'SELECT format, start, end, observed_at, size, excluded FROM snapshot'
     ).fetchmany(2)
@@ -176,6 +176,8 @@ def _scan_snapshot(db, group, scope, term, offset, detail):
         _validate_row(row)
         line_id, order_no, sku, goods_name, ordered_at, status, qty, amount_cents, words = row
 
+        if cutoff and ordered_at > cutoff:
+            continue
         if term and term not in words:
             continue
 
@@ -233,7 +235,7 @@ def _scan_snapshot(db, group, scope, term, offset, detail):
 
 def read(path, query):
     """Read and aggregate verified Jackyun sales evidence from a local immutable sqlite3 snapshot."""
-    group, scope, term, offset, detail = _validate_query(query)
+    group, scope, term, offset, detail, cutoff = _validate_query(query)
     out = {
         'source': 'jackyun',
         'state': 'unavailable',
@@ -263,7 +265,7 @@ def read(path, query):
         uri = target.absolute().as_uri() + '?mode=ro&immutable=1'
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute('PRAGMA trusted_schema=OFF')
-            out.update(_scan_snapshot(db, group, scope, term, offset, detail))
+            out.update(_scan_snapshot(db, group, scope, term, offset, detail, cutoff))
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
         out['state'] = 'error'
     return out

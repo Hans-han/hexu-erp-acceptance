@@ -33,10 +33,10 @@ export function Drawer({title,subtitle,onClose,children,footer,className=''}) {
  </section></Modal>
 }
 export function Close({onClick}){return <button type="button" className="icon-btn" aria-label="关闭" onClick={onClick}><IconX size={19}/></button>}
-export function DayPick({day,setDay,label='业务日期',min=FIRST_DAY}){
+export function DayPick({day,setDay,label='业务日期',min=FIRST_DAY,max=LAST_DAY}){
  const d=useRef(null);
- function move(n){const next=shift(day,n); if(next<=LAST_DAY&&next>=min)setDay(next)}
+ function move(n){const next=shift(day,n); if(next<=max&&next>=min)setDay(next)}
  return <div className="date-step"><button aria-label="前一天" onClick={()=>move(-1)} disabled={day<=min}><IconChevronLeft size={15}/></button>
- <label className="date-core"><IconCalendarEvent size={16}/><span>{day}</span><IconChevronDown size={13}/><input ref={d} type="date" aria-label={label} value={day} min={min} max={LAST_DAY} onClick={()=>{try{d.current?.showPicker()}catch{}}} onChange={e=>{const v=e.target.value;if(v&&v<=LAST_DAY&&v>=min)setDay(v)}}/></label>
- <button aria-label="后一天" disabled={day>=LAST_DAY} onClick={()=>move(1)}><IconChevronRight size={15}/></button></div>
+ <label className="date-core"><IconCalendarEvent size={16}/><span>{day}</span><IconChevronDown size={13}/><input ref={d} type="date" aria-label={label} value={day} min={min} max={max} onClick={()=>{try{d.current?.showPicker()}catch{}}} onChange={e=>{const v=e.target.value;if(v&&v<=max&&v>=min)setDay(v)}}/></label>
+ <button aria-label="后一天" disabled={day>=max} onClick={()=>move(1)}><IconChevronRight size={15}/></button></div>
 }

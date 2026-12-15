@@ -156,3 +156,26 @@ class OrderReaderTests(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
         snap.publish(self.path, empty)
         self.assertEqual(snap.page(self.path)['total'], 0)
+
+    def test_order_day_filters_before_paging_and_counts_unique_orders(self):
+        # Modification time is unchanged. A backdated order still belongs to its original order day.
+        rows = [sample(i, tradeTime='2026-12-13 23:59:59') for i in range(52)]
+        rows[0]['goodsDetail'].append(dict(subTradeId=2,goodsNo='SKU-20',goodsName='手持风扇',
+                                           sellCount='1',customerTotal='1.25'))
+        rows.append(sample(90, tradeTime='2026-12-14 00:00:00'))
+        rows.append(sample(91, tradeTime='2026-12-01 13:13:13'))
+        snap.publish(self.path, self.collect(reply(rows, totalResults=len(rows))))
+        self.assertEqual(snap.page(self.path)['total'],55)
+        first = snap.page(self.path, until='2026-12-13')
+        second = snap.page(self.path, offset=50, until='2026-12-13')
+        self.assertEqual((first['total'],first['order_count'],first['next_offset']),(54,53,50))
+        self.assertEqual((second['total'],second['order_count'],second['next_offset']),(54,53,None))
+        self.assertEqual(len({r['order_no'] for r in first['rows']+second['rows']}),53)
+        self.assertEqual(first['rows'][0]['ordered_at'],'2026-12-13 23:59:59')
+        self.assertEqual(snap.page(self.path,'ＳＫＵ-２０',until='2026-12-13')['order_count'],1)
+        self.assertEqual(snap.page(self.path,'JK-00090',until='2026-12-13')['total'],0)
+        self.assertEqual(snap.page(self.path,until='2026-12-01')['order_count'],1)
+        self.assertEqual(snap.page(self.path,'%',until='2026-12-13')['total'],0)
+        for day in ['',False,'2026-12-1','2026-02-29','2026-12-15 00:00:00','2026-12-14Z']:
+            with self.subTest(day=day), self.assertRaises(ValueError):
+                snap.page(None,until=day)

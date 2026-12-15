@@ -85,9 +85,12 @@ test('a zero prior has two seven-tenths scenarios and no booked headline amount'
   assert.equal(r.growthBonus, null)
   assert.equal(r.profit, null)
   const [noGrowth, full] = r.scenarios
-  assert.equal(noGrowth.bonus, Math.round(r.total * .0105))
+  const increment = Math.floor((r.total * 15 + 500) / 1000)
+  const growth = Math.floor((r.total + 50) / 100)
+  assert.equal(noGrowth.bonus, Math.floor((increment * 7 + 5) / 10))
   assert.equal(noGrowth.growthBonus, 0)
-  assert.equal(full.growthBonus, Math.round(r.total * .007))
+  assert.equal(full.bonus, Math.floor(((increment + growth) * 7 + 5) / 10))
+  assert.equal(full.growthBonus, full.bonus - noGrowth.bonus)
   assert.equal(full.profit, full.bonus - r.deduction)
 })
 

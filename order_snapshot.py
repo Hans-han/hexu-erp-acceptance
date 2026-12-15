@@ -199,8 +199,52 @@ def publish(path, report, *, group_read=False):
     return True
 
 
-def page(path, q='', offset=0):
+def checked_until(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("截止日期须为 YYYY-MM-DD 格式")
+    match = re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", value)
+    if match is None:
+        raise ValueError("截止日期须为 YYYY-MM-DD 格式")
+    year, month, day = (int(part) for part in match.groups())
+    try:
+        date = dt.date(year, month, day)
+    except ValueError:
+        raise ValueError("截止日期不是合法日期") from None
+    return f"{date.isoformat()} 23:59:59"
+
+
+def _selection(db, q, cutoff, size):
+    needle = _fold(q or "")
+    clauses = []
+    params = []
+    if needle:
+        clauses.append("instr(words, ?) > 0")
+        params.append(needle)
+    if cutoff:
+        clauses.append("ordered_at <= ?")
+        params.append(cutoff)
+    clause = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    args = tuple(params)
+    if cutoff:
+        row = db.execute(
+            f"SELECT count(*), count(distinct order_no) FROM lines{clause}",
+            args,
+        ).fetchone()
+        return clause, args, int(row[0]), int(row[1])
+    if needle:
+        row = db.execute(
+            f"SELECT count(*) FROM lines{clause}",
+            args,
+        ).fetchone()
+        return clause, args, int(row[0]), None
+    return clause, args, size, None
+
+
+def page(path, q='', offset=0, *, until=None):
     """Page over a single immutable file, even while a publisher atomically replaces it."""
+    cutoff = checked_until(until)
     if not isinstance(q, str) or len(q) > 100 or (q and not q.isprintable()):
         raise ValueError('订单查询词最多为 100 个可显示字符')
     if isinstance(offset, bool) or not isinstance(offset, (str, int)) or not re.fullmatch(r'[0-9]{1,6}', str(offset)):
@@ -210,6 +254,8 @@ def page(path, q='', offset=0):
         raise ValueError('订单起始行超限')
     out = dict(source='jackyun', state='unavailable', start=None, end=None, observed_at=None,
                rows=[], offset=offset, total=None, limit=PAGE_SIZE, next_offset=None)
+    if cutoff:
+        out.update(until=until, order_count=None)
     if not path:
         return out
     try:
@@ -231,15 +277,15 @@ def page(path, q='', offset=0):
             size = db.execute('SELECT count(*) FROM lines').fetchone()[0]
             if size != meta['size'] or size > MAX_LINES:
                 raise ValueError
-            term = _fold(q)
-            clause, args = (' WHERE instr(words,?)>0', (term,)) if term else ('', ())
-            total = db.execute('SELECT count(*) FROM lines' + clause, args).fetchone()[0] if term else size
+            clause, args, total, distinct = _selection(db, q, cutoff, size)
             records = db.execute('SELECT ' + ','.join(COLUMNS) + ' FROM lines' + clause +
                                  ' ORDER BY ordered_at DESC,order_no,line_id LIMIT ? OFFSET ?', (*args, PAGE_SIZE, offset))
             rows = [_checked_row(dict(row)) for row in records]
         out.update(state='stale' if _now()-end > STALE_AFTER else 'ready',
                    start=meta['start'], end=meta['end'], observed_at=meta['observed_at'], total=total, rows=rows,
                    excluded_orders=meta['excluded'], next_offset=offset + PAGE_SIZE if offset + PAGE_SIZE < total else None)
+        if cutoff:
+            out['order_count'] = distinct
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
         out['state'] = 'error'
     return out

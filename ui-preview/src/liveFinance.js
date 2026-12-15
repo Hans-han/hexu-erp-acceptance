@@ -1,0 +1,306 @@
+const VALID_KINDS = new Set([
+  'sales',
+  'payable',
+  'customer_balance',
+  'supplier_balance',
+]);
+
+const VALID_STATUSES = new Set(['', 'open', 'closed', 'credit']);
+
+const EVIDENCE_CENTS_FIELDS = [
+  'amount_cents',
+  'available_cents',
+  'income_cents',
+  'outgo_cents',
+];
+
+const MAX_OFFSET = 1000; // Server limit is 20 pages of 50 rows.
+const MAX_QUERY_LENGTH = 100;
+const MAX_EVIDENCE_CENTS = 10000000000000;
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNonNegativeSafeInteger(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function assertValidKind(kind) {
+  if (typeof kind !== 'string' || !VALID_KINDS.has(kind)) {
+    throw new Error('Invalid evidence kind');
+  }
+}
+
+export function evidenceURL(kind, q = '', offset = 0) {
+  assertValidKind(kind);
+
+  if (typeof q !== 'string') {
+    throw new Error('Query must be a string');
+  }
+  const normalizedQ = q.trim();
+  if (normalizedQ.length > MAX_QUERY_LENGTH) {
+    throw new Error('Query exceeds maximum length of 100 characters');
+  }
+
+  if (!isNonNegativeSafeInteger(offset) || offset > MAX_OFFSET) {
+    throw new Error('Offset must be a safe integer between 0 and 1000');
+  }
+
+  const params = new URLSearchParams({
+    source: 'jackyun',
+    view: 'finance',
+    kind,
+    q: normalizedQ,
+    offset: String(offset),
+  });
+
+  return '/api/trade/orders?' + params.toString();
+}
+
+export function evidencePage(data, kind, offset = 0) {
+  assertValidKind(kind);
+
+  if (!isNonNegativeSafeInteger(offset)) {
+    throw new Error('Offset must be a non-negative safe integer');
+  }
+
+  if (!isPlainObject(data)) {
+    throw new Error('Evidence page data must be an object');
+  }
+
+  if (data.kind !== kind) {
+    throw new Error('Evidence page kind mismatch');
+  }
+
+  if (data.state === 'error' || data.state === 'unconfigured') {
+    return data;
+  }
+
+  if (data.state !== 'ready' && data.state !== 'stale') {
+    throw new Error('Invalid evidence page state');
+  }
+
+  if (
+    !isNonEmptyString(data.observed_at) ||
+    !isNonEmptyString(data.start) ||
+    !isNonEmptyString(data.end)
+  ) {
+    throw new Error('Missing or invalid observed_at, start, or end');
+  }
+
+  if (!Number.isSafeInteger(data.limit) || data.limit <= 0) {
+    throw new Error('Limit must be a positive safe integer');
+  }
+
+  if (!isNonNegativeSafeInteger(data.total) || data.total > MAX_OFFSET) {
+    throw new Error('Total must be a non-negative safe integer');
+  }
+
+  if (data.offset !== offset) {
+    throw new Error('Evidence page offset mismatch');
+  }
+
+  if (!Array.isArray(data.rows)) {
+    throw new Error('Evidence page rows must be an array');
+  }
+
+  const remaining = data.total - offset;
+  const expectedRowCount = Math.max(0, Math.min(data.limit, remaining));
+  if (data.rows.length !== expectedRowCount) {
+    throw new Error('Evidence page rows length mismatch');
+  }
+
+  const expectedNextOffset = data.limit < remaining ? offset + data.limit : null;
+  if (data.next_offset !== expectedNextOffset) {
+    throw new Error('Evidence page next_offset mismatch');
+  }
+
+  const requiresBillNo = !kind.endsWith('_balance');
+
+  for (let i = 0; i < data.rows.length; i += 1) {
+    const row = data.rows[i];
+    if (!isPlainObject(row)) {
+      throw new Error('Evidence row must be an object');
+    }
+
+    if (
+      !isNonEmptyString(row.unit) ||
+      !isNonEmptyString(row.company) ||
+      !isNonEmptyString(row.date)
+    ) {
+      throw new Error('Evidence row missing required unit, company, or date');
+    }
+
+    if (requiresBillNo && !isNonEmptyString(row.bill_no)) {
+      throw new Error('Evidence row missing required bill_no');
+    }
+
+    for (let j = 0; j < EVIDENCE_CENTS_FIELDS.length; j += 1) {
+      const value = row[EVIDENCE_CENTS_FIELDS[j]];
+      if (value === null || value === undefined) {
+        continue;
+      }
+      if (
+        !Number.isSafeInteger(value) ||
+        value < -MAX_EVIDENCE_CENTS ||
+        value > MAX_EVIDENCE_CENTS
+      ) {
+        throw new Error('Invalid cents value in evidence row');
+      }
+    }
+  }
+
+  return data;
+}
+
+export function ledgerRows(rows, scope = '', query = '', status = '') {
+  if (!Array.isArray(rows)) {
+    throw new Error('Ledger rows must be an array');
+  }
+
+  if (typeof scope !== 'string') {
+    throw new Error('Scope must be a string');
+  }
+
+  if (typeof query !== 'string') {
+    throw new Error('Query must be a string');
+  }
+
+  if (typeof status !== 'string' || !VALID_STATUSES.has(status)) {
+    throw new Error('Invalid ledger status filter');
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const result = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!isPlainObject(row)) {
+      throw new Error('Ledger row must be an object');
+    }
+
+    if (!isNonEmptyString(row.party)) {
+      throw new Error('Ledger row party must be a non-empty string');
+    }
+
+    if (!isNonNegativeSafeInteger(row.groups)) {
+      throw new Error('Ledger row groups must be a non-negative safe integer');
+    }
+
+    if (
+      !Number.isSafeInteger(row.total) ||
+      !Number.isSafeInteger(row.paid) ||
+      !Number.isSafeInteger(row.balance)
+    ) {
+      throw new Error('Ledger row amounts must be safe integers');
+    }
+
+    if (BigInt(row.total) - BigInt(row.paid) !== BigInt(row.balance)) {
+      throw new Error('Ledger row total - paid must equal balance');
+    }
+
+    if (scope !== '' && row.party !== scope) {
+      continue;
+    }
+
+    if (
+      normalizedQuery !== '' &&
+      !row.party.trim().toLowerCase().includes(normalizedQuery)
+    ) {
+      continue;
+    }
+
+    if (status === 'open' && row.balance === 0) {
+      continue;
+    }
+
+    if (status === 'closed' && row.balance !== 0) {
+      continue;
+    }
+
+    if (status === 'credit' && row.balance >= 0) {
+      continue;
+    }
+
+    result.push(row);
+  }
+
+  return result;
+}
+
+export function sumCents(rows, field) {
+  if (
+    !Array.isArray(rows) ||
+    rows.length === 0 ||
+    typeof field !== 'string' ||
+    field.length === 0
+  ) {
+    return null;
+  }
+
+  let total = 0;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (
+      !isPlainObject(row) ||
+      !Object.prototype.hasOwnProperty.call(row, field)
+    ) {
+      return null;
+    }
+
+    const value = row[field];
+    if (!Number.isSafeInteger(value)) {
+      return null;
+    }
+
+    if (
+      (value > 0 && total > Number.MAX_SAFE_INTEGER - value) ||
+      (value < 0 && total < Number.MIN_SAFE_INTEGER - value)
+    ) {
+      return null;
+    }
+
+    total += value;
+  }
+
+  return total;
+}
+
+// The snapshot API computes current totals from the same order rows. Reject a
+// partial page or a response for the wrong settlement side.
+export function validatedDetail(data, side) {
+  if (!['ar','ap'].includes(side) || !Array.isArray(data?.rows)) throw Error('Invalid settlement')
+  const total = sumCents(data.rows, side + '_cents')
+  const paid = sumCents(data.rows, side === 'ar' ? 'received_cents' : 'paid_cents')
+  if (total == null || paid == null || data.total !== total || data.paid !== paid ||
+      !Number.isSafeInteger(data.balance) || data.balance !== total - paid) throw Error('Inconsistent settlement')
+  return data
+}
+
+export function selectFunds(data, kind, day, scope = '', query = '') {
+  const dateField={advances:'date',deposits:'received_on',credit:'effective_on'}[kind]
+  if (!dateField || !Array.isArray(data?.rows) || (kind !== 'deposits' && data.date !== day))
+    throw Error('Invalid funds response')
+  const term=query.trim().toLowerCase()
+  return data.rows.filter(r=>{
+    if (!isNonEmptyString(r?.client)) throw Error('Missing client')
+    if (scope && r.client !== scope) return false
+    if (kind === 'credit' && r.limit_cents == null && !r.advances?.length) return false
+    const stamp=r[dateField]
+    // A customer may owe an advance without having an approved limit.
+    const noLimit=kind==='credit' && r.limit_cents==null && stamp==null
+    if (!noLimit && (typeof stamp !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(stamp) || stamp > day)) {
+      throw Error('Invalid funds date')
+    }
+    if (kind==='advances' && (!Number.isSafeInteger(r.amount) || !Number.isSafeInteger(r.paid) ||
+        !Number.isSafeInteger(r.remaining) || r.amount-r.paid!==r.remaining))
+      throw Error('Inconsistent advance')
+    return !term || [r.client,r.ref,r.account_id].some(value=>String(value??'').toLowerCase().includes(term))
+  })
+}

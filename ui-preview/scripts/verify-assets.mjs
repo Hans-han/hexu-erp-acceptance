@@ -25,7 +25,12 @@ try {
   if (mismatched.length) {
     throw new Error('预览产物与当前源码不一致，请先执行 npm run build 并提交 web 目录变更\n' + mismatched.join('\n'))
   }
-  console.log('预览产物已逐字节核对，共 ' + checked.size + ' 个文件。')
+  for (const [name, content] of built) {
+    if (/示例数据|模拟岗位|山野自营旗舰店|晚樱修护精华液|HX-2604|演练数据/.test(content.toString())) {
+      throw new Error('正式构建混入演练内容 ' + name)
+    }
+  }
+  console.log('正式产物已逐字节核对，共 ' + checked.size + ' 个文件。')
 } finally {
   await rm(outDir, {recursive: true, force: true})
 }

@@ -98,3 +98,26 @@ class EvidenceTests(unittest.TestCase):
         self.path.write_bytes(b'PRIVATE')
         self.assertEqual(self.query()['state'],'error')
         self.assertNotIn('PRIVATE',str(self.query()))
+
+    def test_order_date_and_keyword_align_with_sales_detail(self):
+        first = sample(1, tradeTime='2026-12-13 23:59:59')
+        first['goodsDetail'].append(dict(subTradeId=2,goodsNo='SKU-20',goodsName='手持风扇',
+                                           sellCount='1',customerTotal='1.25'))
+        self.write([first,sample(2,tradeStatus=5010),sample(3,tradeTime='2026-12-14 00:00:00'),
+                    sample(4,tradeTime='2026-12-14 00:00:00',tradeStatus=5010)])
+        cutoff = '2026-12-13'
+        snapshot = self.query(until=cutoff)
+        self.assertEqual(snapshot['completed']['orders'],1)
+        self.assertEqual(snapshot['cancelled']['orders'],1)
+        self.assertEqual((snapshot['summary']['lines'],snapshot['summary']['orders']),(3,2))
+        for q in ['', 'ＳＫＵ-２０','JK-00002','风扇','JK-00003']:
+            page = snap.page(self.path,q=q,until=cutoff)
+            summary = self.query(q=q,until=cutoff)['summary']
+            self.assertEqual((page['total'],page['order_count']),(summary['lines'],summary['orders']))
+        for group in snapshot['rows']:
+            detail = self.query(until=cutoff,detail=group['id'])
+            self.assertEqual(detail['total'],group['lines'])
+            self.assertTrue(all(row['ordered_at'][:10] <= cutoff for row in detail['rows']))
+        for value in ['', 1, '2026-03-00','2026-12-1']:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.query(until=value)

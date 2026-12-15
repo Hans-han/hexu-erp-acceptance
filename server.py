@@ -315,26 +315,42 @@ UI_PREVIEW = "/api/ui-preview/"
 
 
 def ui_preview(environ, who, path):
-    """Serve only the standalone mock UI to existing internal readers."""
+    """Only the existing internal readers can access the compact site and its daily feed."""
     if not who:
         if path == UI_PREVIEW:
             notice = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
                       '<meta name="viewport" content="width=device-width,initial-scale=1">'
                       '<title>禾序 ERP · 需要登录</title>'
                       '<main style="font:16px/1.8 system-ui;max-width:32em;margin:10vh auto;padding:24px;color:#103e36">'
-                      '<h2>禾序 ERP · 精简交互预览</h2><p>请先登录正式站，再回到此页刷新。</p>'
+                      '<h2>禾序 ERP · 精简版</h2><p>请先登录正式站，再回到此页刷新。</p>'
                       '<a href="/" target="_blank" rel="noopener noreferrer">登录禾序 ERP</a></main></html>')
             return 401, notice.encode(), "text/html", []
         raise ResponseError(401, "请先登录")
     if not agent_read.allowed(who, demo_mode()):
-        raise ResponseError(403, "此预览仅供指定内部账号使用")
+        raise ResponseError(403, "精简版仅供指定内部账号使用")
     key = path[len(UI_PREVIEW):]
+    if key == 'data/ads':
+        import live_compact_ads
+        if environ.get('QUERY_STRING'):
+            raise ResponseError(400, '日报接口不接受额外参数')
+        audit_log.identify(environ, who["name"])
+        try:
+            body = json_bytes(live_compact_ads.read(who, demo_mode()))
+        except PermissionError:
+            raise ResponseError(403, '无权读取千川日报') from None
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            raise ResponseError(503, '千川日报暂不可用，请检查同步情况') from None
+        headers = [('Cache-Control','private, no-store'),('Vary','Cookie, Accept-Encoding')]
+        if len(body) > 4096 and re.search(r'(?:^|,)\s*gzip\s*(?:,|$)', environ.get('HTTP_ACCEPT_ENCODING',''), re.I):
+            body = gzip.compress(body, compresslevel=4, mtime=0)
+            headers.append(('Content-Encoding','gzip'))
+        return 200, body, 'application/json', headers
     if key and not re.fullmatch(r"assets/index-[A-Za-z0-9_-]+\.(?:js|css)", key):
-        raise ResponseError(404, "预览文件不存在")
+        raise ResponseError(404, "精简版文件不存在")
     root = (BASE / "ui-preview" / "web").resolve()
     file = (root / (key or "index.html")).resolve()
     if root not in file.parents or not file.is_file():
-        raise ResponseError(404, "预览文件不存在")
+        raise ResponseError(404, "精简版文件不存在")
     headers = [("Cache-Control", "private, no-store"), ("X-Robots-Tag", "noindex, nofollow"),
                ("Vary", "Cookie, Accept-Encoding")]
     compress = bool(re.search(r"(?:^|,)\s*gzip\s*(?:,|$)", environ.get("HTTP_ACCEPT_ENCODING", ""), re.I))
@@ -448,7 +464,7 @@ def route(environ):
                 audit_log.finish(db,environ,value)
         return 200,json_bytes(value),"application/json",[]
     if path.startswith(UI_PREVIEW) and method != "GET":
-        raise ResponseError(405, "预览仅支持读取")
+        raise ResponseError(405, "精简版接口仅支持读取")
     if not path.startswith("/api/"):
         if method == "POST":
             raise ResponseError(405, "请求方法不支持")
@@ -868,10 +884,10 @@ def route(environ):
                     import sales_evidence
                     value = sales_evidence.read(os.getenv("ERP_JKY_ORDERS_FILE"), query)
                 else:
-                    if set(query)-{"source","q","offset"}:
-                        raise ValueError("吉客云销售单只支持关键词和分页")
+                    if set(query)-{"source","q","offset","until"}:
+                        raise ValueError("吉客云销售单只支持关键词、截止日和分页")
                     import order_snapshot
-                    value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""), offset=query.get("offset",0))
+                    value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""), offset=query.get("offset",0), until=query.get("until"))
             elif method=="GET" and path=="/api/trade/stock" and query.get("include_jackyun")=="1" and not query.get("sku"):
                 value = trade.api(db, method, "/stock", {}, query)
                 value["stock_source"] = center.stock_status(db)
@@ -971,7 +987,7 @@ def application(environ, start_response):
            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     if environ.get("PATH_INFO", "").startswith(UI_PREVIEW):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-               "img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+               "img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
     headers = [("Content-Type", media + ("; charset=utf-8" if media.startswith("text/") or media=="application/json" else "")),
                ("Referrer-Policy","no-referrer" if environ.get("PATH_INFO") in feishu_sso.PATHS else "same-origin"), ("X-Content-Type-Options","nosniff"),
                ("Content-Security-Policy",csp), ("X-Frame-Options","DENY")] + extras

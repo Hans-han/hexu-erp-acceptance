@@ -12,7 +12,7 @@ function RangeDialog({initial,day,onClose,apply}) {
   const [dates,change] = useState(initial)
   const {start,end,refStart,refEnd}=dates
   const error = Object.values(dates).some(d=>!d || d<FIRST_DAY || d>LAST_DAY)
-    ? '请在 11 月 1 日至 12 月 14 日的示例范围内选择日期。'
+    ? '请选择 '+FIRST_DAY+' 至 '+LAST_DAY+' 内的日期。'
     : start>end || refStart>refEnd ? '结束日期不能早于开始日期。'
     : refEnd>=start ? '参照期应在激励期之前，两个周期不能重叠。' : ''
   return <Modal title="调整核算周期" onClose={onClose} className="rb-modal">
@@ -74,7 +74,7 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
       <div className="rb-result">
         <div className="rb-total">
           <span>平台返点合计</span>
-          <strong>{r.missing?(custom?'请检查金额':'缺少日报'):r.zeroBase?'两种试算':money(r.bonus)}</strong>
+          <strong>{r.missing?(custom?'请检查金额':'资料不全'):r.zeroBase?'两种试算':money(r.bonus)}</strong>
           <small>{r.missing?'数据不足，暂不计算':r.zeroBase?'参照期消耗为零':'增速返点与增量返点之和'}</small>
         </div>
         <div className="rb-field">
@@ -93,7 +93,7 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
         </div>
       </div>
       {r.missing&&custom&&<p className="rb-alert">请填写两期非负金额，最多 10 位整数和 2 位小数。</p>}
-      {r.missing && !custom && <div className="rb-alert" role="status">当前周期缺少日报，未按零消耗处理。
+      {r.missing && !custom && <div className="rb-alert" role="status">{r.missingReason||'当前周期缺少日报，未按零消耗处理。'}
         <Button kind="link" onClick={()=>{setDay(LAST_DAY);setRange(null)}}>使用最近 14 天</Button>
       </div>}
       {r.zeroBase && <div className="rb-scenarios">

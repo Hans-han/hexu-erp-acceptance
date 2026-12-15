@@ -1,5 +1,9 @@
 // Run against the built preview in a fresh, offline browser context for each workflow.
 import assert from 'node:assert/strict'
+import {build} from 'vite'
+import {mkdtemp,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {existsSync} from 'node:fs'
 import {after, before, test} from 'node:test'
 import {chromium} from 'playwright-core'
@@ -7,14 +11,20 @@ import {chromium} from 'playwright-core'
 const entry = 'http://127.0.0.1/api/ui-preview/'
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 const systemChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-let browser
+let browser,fixture
 
 before(async () => {
+  // Keep the isolated scheduling simulator out of the live bundle.
+  fixture=await mkdtemp(join(tmpdir(),'hexu-fixture-'))
+  await build({mode:'regression',build:{outDir:fixture,emptyOutDir:false},logLevel:'error'})
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
     (!process.env.CI && existsSync(systemChrome) ? systemChrome : undefined)
   browser = await chromium.launch({executablePath, headless: true})
 })
-after(async () => browser?.close())
+after(async () => {
+  await browser?.close()
+  if (fixture) await rm(fixture,{recursive:true,force:true})
+})
 
 const button = (scope, name) => scope.getByRole('button', {name, exact: typeof name === 'string'})
 const click = (scope, name) => button(scope, name).click()
@@ -43,7 +53,7 @@ async function openPreview(t, mobile = false, clock = false) {
       errors.push('禁止的请求 ' + new URL(url).pathname)
       return route.abort()
     }
-    return route.fulfill({path: 'web/' + asset, headers:{'Content-Security-Policy':policy}})
+    return route.fulfill({path: join(fixture,asset), headers:{'Content-Security-Policy':policy}})
   })
   const page = await context.newPage()
   page.setDefaultTimeout(5000)

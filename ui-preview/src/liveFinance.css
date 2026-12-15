@@ -1,0 +1,19 @@
+.lf-root .lf-form,.lf-root .lf-page{display:flex;gap:10px;flex-wrap:wrap;align-items:center;color:var(--muted);font-size:13px;padding:0 20px 16px}
+.lf-root .lf-form input{flex:1 1 180px;max-width:360px}
+.lf-root .lf-page{justify-content:flex-end;padding-top:12px}
+.lf-root .lf-page>span{margin-right:auto}
+.lf-root .lf-warn{color:var(--amber)}
+.lf-root a{color:var(--pine)}
+.lf-root td small{display:block;margin-top:4px}
+.lf-root .fx-filters h2{flex-wrap:wrap}
+.lf-root .table-wrap{max-height:60vh}
+.lf-root th{position:sticky;top:0}
+.lf-root .fx-caption{overflow-wrap:anywhere;font-size:13px;line-height:1.7}
+.lf-root .btn-soft{white-space:normal;overflow-wrap:anywhere;text-align:left}
+@media(max-width:650px){
+  .lf-root .lf-form,.lf-root .lf-page,.lf-root .fx-caption{padding-inline:13px}
+  .lf-root .fx-actions{display:flex;flex-wrap:wrap}
+  .lf-root .fx-actions>input{flex:1 1 150px;min-width:0}
+  .lf-root .fx-actions>select{width:auto}
+  .lf-root .lf-form input{max-width:100%}
+}
