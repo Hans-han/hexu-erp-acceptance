@@ -1,5 +1,11 @@
 const {JSDOM}=require('jsdom');
 const assert=require('assert/strict');
+const {matches}=require('../static/reconcile-search.js');
+const target={advertiser_id:'900719925474099301',advertiser_name:'青木小店',customer:'青木有限公司'};
+assert(matches(target,'账户ＩＤ：９００ ７１９-９２５ ４７４ ０９９ ３０１'));
+assert(matches(target,'青 木小 店')&&matches(target,'青木有限')&&matches(target,'99301'));
+assert(!matches(target,'--')&&!matches(target,'900719925474099300'));
+assert(!matches(target,'900','900'));
 const {renderReconcile}=require('../static/reconcile.js');
 const delay=()=>new Promise(r=>setImmediate(r));
 (async()=>{
@@ -10,6 +16,7 @@ w.HTMLDialogElement.prototype.showModal=function(){this.open=true};
 w.HTMLDialogElement.prototype.close=function(){this.open=false};
 let root=w.document.querySelector('main'),q=s=>root.querySelector(s),log=[],rows=[1,2].map(n=>({day:'2026-12-01',advertiser_id:'qc'+n,customer:'name',ledger_cents:10000,cost_cents:10000,version:0,effective_cents:10000,history:[]}));
 const api=async(path,{body})=>{
+if(path==='/api/reconcile?directory=1')return {demo:mode==='demo',accounts:rows.map(({advertiser_id,customer,day})=>({advertiser_id,customer,latest_day:day}))};
 log.push(body);
 if(!body)return {demo:mode==='demo',editable:mode!=='denied',day:rows[0].day,rows:structuredClone(rows)};
 if(log.length===2&&['conflict','network'].includes(mode)){

@@ -8,6 +8,8 @@ import qianchuan_import
 
 def init(db):
     qianchuan_import.init(db)
+    db.execute("""CREATE INDEX IF NOT EXISTS ix_qc_account_customer_day
+                  ON qianchuan_daily(advertiser_id,customer,day)""")
     db.execute("""CREATE TABLE IF NOT EXISTS qianchuan_corrections (
         day TEXT NOT NULL, advertiser_id TEXT NOT NULL,
         version INTEGER NOT NULL CHECK(version>0),
@@ -89,6 +91,43 @@ def pending_review(db, through, after='', *, first_only=False):
     if first_only:
         sql += ' LIMIT 1'
     return list(_rows(db.execute(sql, (after, through))))
+
+
+def directory(db, *, demo=False, uid=None):
+    """Only visible accounts. A missing observation date is distinct from zero spend."""
+    if uid is not None:
+        import staff_scope
+        if demo:
+            raise ValueError("演示环境不支持个人授权")
+        where = f"{staff_scope.VISIBLE} AND a.product='巨量千川'"
+        params = {"uid": uid}
+    else:
+        where = "a.product='巨量千川'"
+        params = {}
+    if demo:
+        sql = f"""SELECT a.account_id, a.client, MAX(s.date)
+            FROM ad_accounts a
+            LEFT JOIN ad_spend s ON s.account_id=a.account_id AND s.date>=a.start_date
+            WHERE {where}
+            GROUP BY a.account_id, a.client
+            ORDER BY a.client, a.account_id"""
+    elif _has_source(db):
+        sql = f"""SELECT a.account_id, a.client, MAX(q.day)
+            FROM ad_accounts a
+            LEFT JOIN qianchuan_daily q ON q.advertiser_id=a.account_id
+                AND q.customer=a.client AND q.day>=a.start_date
+            WHERE {where}
+            GROUP BY a.account_id, a.client
+            ORDER BY a.client, a.account_id"""
+    else:
+        sql = f"""SELECT a.account_id, a.client, NULL
+            FROM ad_accounts a
+            WHERE {where}
+            ORDER BY a.client, a.account_id"""
+    return [
+        {"advertiser_id": advertiser_id, "customer": customer, "latest_day": latest_day}
+        for advertiser_id, customer, latest_day in db.execute(sql, params)
+    ]
 
 
 def read(db, day=None, demo=False, *, uid=None):

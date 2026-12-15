@@ -134,7 +134,7 @@ def _resolve_material_task(db, base, client, start_s, end_s, role, customer_bps)
     return True, res, src, None
 
 
-def preview(db, data, *, demo, role):
+def preview(db, data, *, demo, role, observation_only=False):
     if not isinstance(data, dict):
         raise ValueError("请求参数格式错误")
     extra = set(data) - _ALLOWED_KEYS
@@ -221,7 +221,15 @@ def preview(db, data, *, demo, role):
     )
     issues = []
 
-    if demo:
+    if observation_only:
+        if demo:
+            raise ValueError("演示环境不能读取代理商报表")
+        material_ok = customer_ok = False
+        material_source = "缺少已核验的素材明细"
+        customer_source = "对客条款待确认"
+        issues.extend([material_source, customer_source])
+        result = ad_profit.preview(db, dict(base, quality_bps=0, first_bps=0, customer_bps=0))
+    elif demo:
         if client in _DEMO_PARAMS and product == "巨量千川":
             quality_bps, first_bps, customer_bps = _DEMO_PARAMS[client]
             material_ok = customer_ok = True

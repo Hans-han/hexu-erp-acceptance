@@ -76,7 +76,7 @@ export function mountAuto(host, ui, accounts, day) {
 
     const baseCard = (name, range, s, e) => `<div class="ap-base">
       <div class="ap-base-hd"><strong>${name} · ${range.days}天</strong><span>${esc(s)} 至 ${esc(e)}</span></div>
-      <div class="ap-base-val"><span>消耗 ${fmt(range.spend)}</span><span>日均 ${fmt(range.average)}</span></div>
+      <div class="ap-base-val"><span>${range.missing ? '已报消耗' : '消耗'} ${fmt(range.missing === range.days * range.accounts ? null : range.spend)}</span><span>日均 ${fmt(range.average)}</span></div>
       ${range.missing ? `<small class="ap-warn">缺 ${range.missing} 个账户日消耗</small>` : ''}
     </div>`;
 
@@ -155,7 +155,12 @@ export function mountAuto(host, ui, accounts, day) {
 
   selClient.value = initClient;
   fillProducts(saved?.product);
-  fillAccounts(saved?.account_id);
+  const requestedAccount = saved?.account_id ?? params?.get('account');
+  fillAccounts(requestedAccount);
+  if(requestedAccount && selAcc.value !== requestedAccount){
+    bodyEl.innerHTML='<p class="ap-notice">账户不在当前客户名下，请核对归属后重新选择。</p>';
+    selAcc.value='';
+  }
   if (saved?.start) {
     customDates = true;
     dateEls.forEach(el => { el.value = saved[el.name]; });
@@ -170,5 +175,5 @@ export function mountAuto(host, ui, accounts, day) {
   resetBtn.onclick = () => { customDates = false; dateEls.forEach(el => { el.value = ''; }); load(); };
   reloadBtn.onclick = () => load();
 
-  load();
+  if(!requestedAccount || selAcc.value === requestedAccount) load();
 }

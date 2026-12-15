@@ -43,7 +43,7 @@ function profitSummary(row,{esc,money}){
   const {period:p,reference:r,inputs:i}=row;
   const base=(label,range,start,end)=>`<p><strong>${label} · ${range.days} 天</strong>
     <small>${esc(start)} 至 ${esc(end)}</small><br>
-    ${range.missing?'已录消耗':'总消耗'} ${money(range.spend)} · 日均 ${money(range.average)}
+    ${range.missing?'已录消耗':'总消耗'} ${range.missing === range.days * range.accounts?'待报':money(range.spend)} · 日均 ${money(range.average)}
     ${range.missing?`<br>缺少 ${range.missing} 个账户日的消耗记录`:''}</p>`;
   const bases=`<div class="jp-bases">${base('参照期',r,i.ref_start,i.ref_end)}${base('激励期',p,i.start,i.end)}</div>`;
   if(!row.complete)return `<p class="jp-notice">消耗记录不全，暂停核算。请核对缺失日期，无消耗的账户日也需登记 0 元。</p>${bases}`;
@@ -159,8 +159,8 @@ export function mountProfit(host,ui,accounts,day){
 function mountManual(host,ui,accounts,day){
   const {esc,api,signal,money}=ui;
   const clients=[...new Set(accounts.map(a=>a.client))];
-  const canSave=['admin','editor','finance'].includes(ui.role);
-  const canSource=ui.demo===false&&['admin','finance'].includes(ui.role);
+  const canSave=!ui.agentFeed&&['admin','editor','finance'].includes(ui.role);
+  const canSource=!ui.agentFeed&&ui.demo===false&&['admin','finance'].includes(ui.role);
   const shift=n=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
   const date=(label,name,n)=>`<label>${label}<input type="date" required name="${name}" value="${shift(n)}"></label>`;
   const percent=(label,name,value='',max=100,min=0)=>`<label>${label} (%)<input type="number" inputmode="decimal" required min="${min}" max="${max}" step="0.01" name="${name}" value="${value}" placeholder="如 10"></label>`;
@@ -289,6 +289,7 @@ function mountManual(host,ui,accounts,day){
       client:f.client.value,product:f.product.value,coverage:f.coverage.value};
   }
   async function fetchHistory(snapshot){
+    if(ui.agentFeed){history.innerHTML=option('','只读试算，不保存历史');return;}
     const id=++historyRev,at=rev,client=f.client.value;
     const current=()=>id===historyRev&&!signal.aborted&&client===f.client.value&&(!ui.root||ui.root.contains(host));
     const query=new URLSearchParams({client});

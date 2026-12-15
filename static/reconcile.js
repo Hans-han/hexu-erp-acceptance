@@ -1,3 +1,4 @@
+import {matches,searchMarkup,mountSearch} from './reconcile-search.js';
 // Only simulated corrections may be stored in the current browser tab.
 const endpoint='/api/reconcile';
 const keyFor=r=>'hexu:demo:daily:'+JSON.stringify([r.day,r.advertiser_id,r.customer,r.cost_cents]);
@@ -26,9 +27,9 @@ function saveSample(row,cost,reason){
 
 export async function renderReconcile(ui){
   const {api,esc:e,money,root,signal,toast,tabState:state={}}=ui;
-  let data,visible=[],loading=false;
+  let data,directory,showMatches,visible=[],loading=false;
   const linked=ui.params?.get('account')||'';
-  if(state.term===undefined)state.term=linked;
+  if(state.term===undefined){state.term=linked;state.exact=linked;}
   const q=s=>root.querySelector(s);
   const get=day=>api(endpoint+(day?'?day='+encodeURIComponent(day):''),{signal});
   const signed=n=>n==null?'—':(n>0?'+':'')+money(n);
@@ -37,7 +38,15 @@ export async function renderReconcile(ui){
   const ledger=n=>n==null?'未入账':e(money(n));
   const button=(title,action,index)=>'<button type="button" data-op="'+action+'" data-index="'+index+'">'+title+'</button>';
 
+  const actual=()=>data.source==='qianchuan_agent';
   function cells(r,i){
+    if(actual())return `<td><strong>${e(r.advertiser_name || r.customer)}</strong><small>${e(r.advertiser_id)}</small></td>
+      <td data-label="客户">${e(r.customer)}<small>${e(r.company_id)}${r.mismatch?' · 归属待核':''}</small></td>
+      <td class="num" data-label="当日全域"><b>${e(money(r.cost_cents))}</b></td>
+      <td class="num" data-label="当日竞价">${e(money(r.bid_cents))}</td>
+      <td class="num" data-label="月内全域">${e(money(r.month_cost_cents))}<small>已报 ${e(r.reported_days)} 天</small></td>
+      <td><a class="btn secondary" href="#rebates?client=${encodeURIComponent(r.customer)}&amp;account=${encodeURIComponent(r.advertiser_id)}&amp;date=${e(r.day)}">试算返点</a></td>`;
+
     const diff=difference(r);
     const status=r.pending_approval?'<small>审批中 #'+e(r.pending_approval)+'</small>':
       r.needs_review?(data.closed?'<small>已关账 · 待另行核查</small>':'<small>待复核</small>'):'';
@@ -53,17 +62,18 @@ export async function renderReconcile(ui){
 
   function draw(edited=null){
     const previous=visible;
-    const term=q('[data-search]').value.trim().toLowerCase(),filter=q('[data-status]').value;
+    const term=q('[data-search]').value,filter=q('[data-status]').value;
     state.term=term;state.filter=filter;
-    const match=r=>linked&&term===linked.toLowerCase()?r.advertiser_id===linked:
-      !term||[r.customer,r.advertiser_id].some(s=>String(s).toLowerCase().includes(term));
-    visible=data.rows.filter(r=>match(r)
-      && (filter==='all'||(filter==='review'?r.needs_review:filter==='edited'?changed(r):filter==='missing'?r.ledger_cents==null:
+    const matched=data.rows.filter(r=>matches(r,term,state.exact));
+    visible=actual()?matched.filter(r=>filter==='all'||(filter==='active'?r.bid_cents>0||r.cost_cents>0:
+      filter==='inactive'?r.bid_cents===0&&r.cost_cents===0:r.mismatch)):matched.filter(r=>(filter==='all'||(filter==='review'?r.needs_review:filter==='edited'?changed(r):filter==='missing'?r.ledger_cents==null:
         filter==='different'?difference(r)!=null&&difference(r)!==0:difference(r)===0)));
     const total=key=>visible.reduce((sum,r)=>sum+r[key],0);
-    const original=total('cost_cents'),current=total('effective_cents');
-    const metrics=[['平台原始消耗',money(original)],['当前对账金额',money(current)],['净修正额',signed(current-original)],['已修正账户',visible.filter(changed).length+' / '+visible.length]];
-    q('[data-summary]').innerHTML=metrics.map(([name,value])=>'<div><span>'+name+'</span><strong>'+e(value)+'</strong></div>').join('');
+    const original=total('cost_cents'),current=actual()?null:total('effective_cents');
+    const metrics=actual()?[['当日全域消耗',money(original)],['当日竞价消耗',money(total('bid_cents'))],
+      ['月内已报全域消耗',money(total('month_cost_cents'))],['有消耗账户 / 筛选账户',visible.filter(r=>r.bid_cents>0||r.cost_cents>0).length+' / '+visible.length]]:
+      [['平台原始消耗',money(original)],['当前对账金额',money(current)],['净修正额',signed(current-original)],['已修正账户',visible.filter(changed).length+' / '+visible.length]];
+    q('[data-summary]').innerHTML=metrics.map(([name,value])=>'<div><span>'+name+'</span><strong>'+(visible.length?e(value):'—')+'</strong></div>').join('');
     q('[data-count]').textContent='筛选结果 '+visible.length+' / '+data.rows.length+' 个账户';
     const body=q('tbody');
     if(edited && visible.length===previous.length && visible.every((item,i)=>item===previous[i])){
@@ -73,31 +83,41 @@ export async function renderReconcile(ui){
       body.innerHTML=visible.map((r,i)=>'<tr>'+cells(r,i)+'</tr>').join('');
     }
     q('.table-wrap').hidden=!visible.length;
-    q('[data-empty]').hidden=!!visible.length;
-    q('[data-empty]').textContent=data.rows.length?'没有符合条件的账户，请调整筛选。':
-      data.demo?'该日没有样例，点击「最近有数据」返回。':'当天暂无已同步数据。请在平台连接中心完成千川全域日耗同步。';
+    showMatches(matched.length,visible.length);
+  }
+
+  function select(id,day){
+    if(loading||!day)return;
+    if(day!==data.day)return reload(day,id);
+    state.exact=id;
+    q('[data-search]').value=id;
+    q('[data-status]').value='all';
+    draw();
   }
 
   function paint(){
     root.innerHTML=`<section class="panel rc-daily">
-      <div class="rc-bar"><div><h2>千川全域日耗</h2><p>${data.closed?'该日已关账，迟到差异请另行核查。历史账本保持锁定。':'保留平台原值，不回写千川。修正后须复核过账，账本更新后请重新核算返点。'}</p></div>
-      <span class="badge ${data.demo?'warn':'good'}">${data.demo?'样例数据 · 修改仅保留在本标签页':canEdit()?'已同步数据 · 可修正':'已同步数据 · 只读'}</span></div>
+      <div class="rc-bar"><div><h2>${actual()?'千川代理商日耗':'千川全域日耗'}</h2><p>${actual()?'千川代理商报表 · 全域消耗（ROI2）与竞价消耗不可相加。':data.closed?'该日已关账，迟到差异请另行核查。历史账本保持锁定。':'保留平台原值，不回写千川。修正后须复核过账，账本更新后请重新核算返点。'}</p></div>
+      <span class="badge ${data.demo?'warn':'good'}">${actual()?'正式数据 · 只读 · 更新至 '+e(data.latest_day):data.demo?'样例数据 · 修改仅保留在本标签页':canEdit()?'已同步数据 · 可修正':'已同步数据 · 只读'}</span></div>
       <fieldset class="rc-filters"><label>业务日期（北京）<input type="date" data-day value="${e(data.day)}"></label>
       <button data-latest type="button">最近有数据</button>
-      <label>搜索账户<input type="search" data-search value="${e(state.term||'')}" placeholder="客户名称 / 投放账户 ID"></label>
-      <label>对账筛选<select data-status><option value="all">全部账户</option>${data.demo?'':'<option value="review">待复核</option>'}<option value="edited">已修正</option><option value="different">存在差额</option><option value="missing">未入账</option><option value="same">金额一致</option></select></label>
+      ${searchMarkup(e,state)}
+      ${actual()?'<label>消耗筛选<select data-status><option value="all">全部账户</option><option value="active">有消耗</option><option value="inactive">零消耗</option><option value="mismatch">归属待核</option></select></label>':`<label>对账筛选<select data-status><option value="all">全部账户</option>${data.demo?'':'<option value="review">待复核</option>'}<option value="edited">已修正</option><option value="different">存在差额</option><option value="missing">未入账</option><option value="same">金额一致</option></select></label>`}
       <button data-refresh type="button">刷新</button></fieldset>
+      <div data-lookup aria-live="polite"></div>
       <div data-summary aria-live="polite"></div>
-      <div class="rc-bar"><strong data-count></strong><small>差额 = 当前对账金额 − ERP 账本</small></div>
-      <div class="table-wrap"><table><thead><tr><th>客户 / 投放账户 ID</th><th class="num">平台原值</th><th class="num">当前对账金额</th><th class="num">ERP 账本</th><th class="num">差额</th><th>操作</th></tr></thead><tbody></tbody></table></div>
-      <p data-empty class="empty"></p>
+      <div class="rc-bar"><strong data-count></strong><small>${actual()?'月内仅含所列账户同归属的已报日，未接入余额和合同。':'差额 = 当前对账金额 − ERP 账本'}</small></div>
+      <div class="table-wrap"><table><thead><tr>${actual()?'<th>投放名称 / 账户 ID</th><th>客户 / 公司 ID</th><th class="num">当日全域</th><th class="num">当日竞价</th><th class="num">月内全域</th>':'<th>客户 / 投放账户 ID</th><th class="num">平台原值</th><th class="num">当前对账金额</th><th class="num">ERP 账本</th><th class="num">差额</th>'}<th>操作</th></tr></thead><tbody></tbody></table></div>
       <dialog aria-labelledby="rc-title"></dialog>
     </section>`;
-    q('[data-status]').value=state.filter||'all';
+    const status=q('[data-status]');
+    status.value=state.filter||'all';
+    if(!status.value)status.value='all';
     q('[data-day]').onchange=event=>reload(event.target.value);
     q('[data-refresh]').onclick=()=>reload(data.day);
     q('[data-latest]').onclick=()=>reload('');
-    q('[data-status]').onchange=q('[data-search]').oninput=()=>draw();
+    showMatches=mountSearch({root,e,data,state,directory,select,draw});
+    q('[data-status]').onchange=()=>draw();
     q('tbody').ondblclick=event=>{
       const cell=event.target.closest('[data-amount]');
       if(cell&&!loading&&canEdit()){
@@ -112,15 +132,19 @@ export async function renderReconcile(ui){
     draw();
   }
 
-  async function reload(day){
+  async function reload(day,selected){
     if(loading)return;
     loading=true;
     const filters=q('.rc-filters');
     if(filters)filters.disabled=true;
     try{
-      const next=await get(day);
+      const [next,listing]=await Promise.all([
+        get(day),api(endpoint+'?directory=1',{signal}).catch(()=>null)
+      ]);
       if(signal.aborted)return;
       if(next.demo===true)next.rows=next.rows.map(sample);
+      directory=listing?.demo===next.demo&&Array.isArray(listing?.accounts)?listing.accounts:null;
+      if(selected)Object.assign(state,{term:selected,exact:selected,filter:'all'});
       data=next;state.day=data.day;
       paint();
     }catch(err){

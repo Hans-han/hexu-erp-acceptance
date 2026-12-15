@@ -81,7 +81,7 @@ function homePage(){
 }
 const financePage=key=>['agency','credit','statements','ad-check'].includes(key);
 const adminPage=key=>key==='staff';
-function showAgency(){return session.demo||['finance','admin'].includes(session.role);}
+function showAgency(){return session.demo||session.agent_feed||['finance','admin'].includes(session.role);}
 function showAdmin(){return session.role==='admin';}
 function route(){
   const slug = location.hash.slice(1).replace(/^\//,'').split('?')[0];
@@ -185,7 +185,7 @@ function shell(){
   const nav=sections.map(([name,items])=>'<div class="nav-section"><div class="nav-caption">'+esc(name)+'</div>'+items.filter(([key])=>(!financePage(key)||showAgency())&&(!adminPage(key)||showAdmin())).map(([key,label])=>'<a href="#'+key+'" data-route="'+key+'">'+icon(key,18)+'<span>'+esc(label)+'</span></a>').join('')+'</div>').join('');
   app.setAttribute('aria-busy','false');
   restoreDensity();
-  app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" data-commands aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k" aria-label="快速跳转">'+icon('search',15)+'<span>快速跳转</span><kbd>⌘ K</kbd></button><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
+  app.innerHTML='<aside id="sidebar" class="sidebar" aria-label="侧栏"><a class="brand" href="#dashboard" aria-label="禾序 ERP 首页">'+mark+'<span>禾序</span><b>ERP</b></a><button class="sidebar-close icon-button" aria-label="关闭导航">'+icon('close')+'</button><label class="nav-search">'+icon('search',15)+'<input type="search" placeholder="查找菜单" aria-label="查找菜单" autocomplete="off"></label><p class="nav-empty" hidden>没有匹配的菜单</p><nav aria-label="主导航">'+nav+'</nav><div class="sidebar-user"><span class="avatar">'+esc(displayUser.charAt(0).toUpperCase())+'</span><div><strong>'+esc(displayUser)+'</strong><small>'+esc(({admin:'管理员',editor:'业务操作员',operations:'运营人员',finance:'财务人员',viewer:'只读成员'})[session.role] || '工作台成员')+'</small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">'+icon('logout',17)+'</button></div></aside><button class="nav-backdrop" aria-label="关闭导航" tabindex="-1"></button><div class="shell-content"><header class="topbar"><button class="mobile-menu icon-button" aria-controls="sidebar" aria-label="打开导航" aria-expanded="false">'+icon('menu')+'</button><div class="crumb"><span id="crumb-section">工作台</span>'+icon('chevron',13)+'<strong id="crumb-current"></strong></div><div class="topbar-right"><button type="button" data-commands aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k" aria-label="快速跳转">'+icon('search',15)+'<span>快速跳转</span><kbd>⌘ K</kbd></button><button type="button" id="row-density" class="density-control" aria-pressed="true">'+icon('rows',14)+'<span>紧凑表格</span></button>'+(session.demo?'<span class="demo-dot">演示环境</span>':session.agent_feed?'<span class="demo-dot">正式环境</span>':'')+'<span class="top-date">'+icon('calendar',15)+'<span>'+esc(session.today||'')+'</span></span></div></header><nav id="module-nav" aria-label="业务模块"></nav><div id="workspace-tabs" role="tablist" aria-label="业务页签"></div><main id="main" tabindex="-1"></main></div>';
   disposeCommands=installCommands(app);
   const search=app.querySelector('.nav-search input');
   function filterMenu(){
@@ -238,7 +238,7 @@ function updateDensity(){
 function renderPageTabs(page){
   const host=app.querySelector('#workspace-tabs');
   const address=route()===location.hash.slice(1).split('?')[0]?location.hash:'#'+page;
-  if(!openPages.length)openPages=['dashboard','orders','inventory','settlements'].map(key=>({page:key,address:'#'+key,state:{}}));
+  if(!openPages.length)openPages=(session.agent_feed?['dashboard','agency','ads','reconcile']:['dashboard','orders','inventory','settlements']).map(key=>({page:key,address:'#'+key,state:{}}));
   const section=sections.find(([,items])=>items.some(([key])=>key===page))[0];
   lastSectionPage.set(section,page);
   const modules=app.querySelector('#module-nav');
@@ -382,10 +382,23 @@ async function display(){
   displayedTab.ready=false;
   main.innerHTML='<div class="page-heading"><div><h1>'+esc(pageNames[page])+'</h1>'+(page==='dashboard'?'<p class="heading-meta"></p>':'')+'</div>'+(page==='dashboard'?'<a class="btn utility-button" href="#jobs">'+icon('jobs',16)+' 数据与任务</a>':'')+'</div><div id="work-panel" role="tabpanel" aria-labelledby="tab-'+page+'" class="module-root" aria-busy="true"><div class="loading-row">正在读取数据…</div></div>';
   const root=main.querySelector('.module-root');
-  const ui={root,demo:session.demo,today:session.today,signal:pageController.signal,api,esc,money,toast,tabState:displayedTab.state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
+  const ui={root,agentFeed:session.agent_feed,demo:session.demo,today:session.today,signal:pageController.signal,api,esc,money,toast,tabState:displayedTab.state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
-    if(page==='agency'){
+    if(ui.agentFeed&&['dashboard','agency','ads','mobile','statements','board'].includes(page)){
+      const {renderAgent}=await import('./agent-overview.js');
+      if(version===revision)await renderAgent(ui,page);
+    }else if(ui.agentFeed&&page==='rebates'){
+      const [mod,listing]=await Promise.all([import('./profit.js'),api('/api/reconcile?directory=1',{signal:ui.signal})]);
+      if(version!==revision)return;
+      if(listing.source!=='qianchuan_agent')throw Error('读取代理商数据失败，请重新登录。');
+      const accounts=listing.accounts.map(r=>({account_id:r.advertiser_id,client:r.customer,product:'巨量千川'}));
+      const recent=listing.accounts.map(r=>r.latest_day).sort().at(-1);
+      root.innerHTML='<section class="stack"><p class="rc-origin">试算依据为千川代理商全域消耗。缺少素材明细与对客条款时，利润显示待核。试算不入账。</p><div data-live-profit></div></section>';
+      mod.mountProfit(root.querySelector('[data-live-profit]'),ui,accounts,ui.params.get('date')||recent);
+    }else if(ui.agentFeed&&['credit','ad-check'].includes(page)&&ui.role==='viewer'){
+      root.innerHTML='<section class="panel"><h2>'+esc(pageNames[page])+'</h2><p>当前账号仅可查看千川消耗，授信和文件核对由财务人员处理。</p><a class="btn" href="#reconcile">千川日耗核对</a></section>';
+    }else if(page==='agency'){
       const {renderAgency}=await import('./agency.js');
       if(version===revision)await renderAgency(ui);
     }else if(page==='credit'){
@@ -470,6 +483,12 @@ async function display(){
       const {renderProducts}=await import('./products.js');await renderProducts(page,ui);
     }
     if(version!==revision)return;
+    if(version===revision&&ui.agentFeed&&['orders','inventory','groups','settlements','fulfillment','products','cashdesk','supplier','advances'].includes(page)){
+      const note=document.createElement('p');
+      note.className='rc-source-note';
+      note.textContent=pageNames[page]+'只显示已入库的真实记录。外部业务数据尚未接入，空表不代表没有业务。';
+      root.prepend(note);
+    }
     const position=displayedTab.scroll;
     if(position && !root.querySelector('.error-panel')){
       root.querySelectorAll('.table-wrap').forEach((el,i)=>{

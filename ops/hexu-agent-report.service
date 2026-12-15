@@ -1,0 +1,21 @@
+[Unit]
+Description=Publish only verified daily Qianchuan observations to ERP
+After=hexu-qc-daily.service
+
+[Service]
+Type=oneshot
+User=hexu-qianchuan
+WorkingDirectory=/opt/hexu-erp-training/current
+ExecStart=/bin/bash ops/publish-agent.sh
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hexu-agent-reports
+InaccessiblePaths=-/var/lib/hexu-qianchuan/tokens.json
+PrivateTmp=true
+PrivateNetwork=true
+ProtectHome=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0

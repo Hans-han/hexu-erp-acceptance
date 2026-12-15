@@ -41,6 +41,8 @@ import ad_check
 import feishu_sso
 import ads
 import jobs
+import agent_read
+import agent_feed
 import products
 import supplier
 import trade
@@ -215,7 +217,7 @@ def fingerprint(raw):
 
 
 def session_info(row):
-    return {"ad_scoped": bool(row and row["ad_scoped"]), "authenticated": bool(row), "demo": demo_mode(),
+    return {"agent_feed": agent_read.allowed(row, demo_mode()), "ad_scoped": bool(row and row["ad_scoped"]), "authenticated": bool(row), "demo": demo_mode(),
             "username": row["name"] if row else None, "role": row["role"] if row else None,
             "csrf": row["csrf"] if row else None, "today": dt.datetime.now(CN).date().isoformat()}
 
@@ -467,6 +469,7 @@ def route(environ):
             if not who:
                 raise ResponseError(401, "请先登录")
             audit_log.identify(environ,who["name"])
+            agent = agent_read.allowed(who, demo_mode())
             scoped = who["ad_scoped"]
             if scoped and path!="/api/logout" and (demo_mode() or (method,path) not in (
                     ("GET","/api/my-ads"),("GET","/api/reconcile"),("POST","/api/reconcile"))):
@@ -516,7 +519,10 @@ def route(environ):
                     if not current or current["id"]!=who["id"] or current["role"]!=who["role"] or current["ad_scoped"]:
                         raise ResponseError(403,"会话或权限已变化，请重新登录")
                     detail={}
-                    answer=assistant.render(db,tool,args,detail)
+                    if agent and tool in ("get_ad_report","get_overview"):
+                        answer=agent_read.assistant_answer(agent_read.load(),args)
+                    else:
+                        answer=assistant.render(db,tool,args,detail)
                     db.commit()
                     db.execute("BEGIN IMMEDIATE")
                     audit_log.begin(db,environ)
@@ -527,18 +533,35 @@ def route(environ):
                     raise ResponseError(403,"仅管理员和财务可查经营数据")
                 import agency_overview
                 value=agency_overview.overview(db,query.get("day"))
+            elif agent and path=="/api/reconcile" and method=="GET":
+                feed=agent_read.load()
+                if query == {"directory":"1"}:
+                    value=dict(demo=False, source="qianchuan_agent", accounts=agent_feed.directory(feed))
+                elif set(query) <= {"day"}:
+                    value=agent_feed.daily(feed,query.get("day"))
+                else:
+                    raise ResponseError(400,"日耗查询仅支持业务日期或跨日目录")
+            elif agent and path in ("/api/reconcile","/api/reconcile/post-review","/api/ads/profits") and method=="POST":
+                raise ResponseError(403,"代理商报表仅供查看，不能直接改账或结算")
+            elif agent and path=="/api/ads/profit-preview" and method=="POST":
+                value=agent_read.profit(agent_read.load(),data)
             elif path=="/api/reconcile" and method=="GET":
                 demo = demo_mode()
                 if not demo and not access.permits(who["role"],path,{}):
                     raise ResponseError(403,"当前岗位无权查看千川原始对账明细")
-                value = reconciliation.read(db, day=query.get("day"), demo=demo,
-                                            uid=who["id"] if scoped else None)
-                closed = not demo and value["day"] <= db.execute(
-                    "SELECT closed_through FROM fin_control WHERE id=1").fetchone()[0]
-                value.update(demo=demo, closed=closed,
-                             editable=demo or (not closed and access.permits(who["role"],path,{})),
-                             can_post=not scoped and not demo and not closed and access.permits(
-                                 who["role"],"/api/reconcile/post-review",{}))
+                uid = who["id"] if scoped else None
+                if "directory" in query:
+                    if query != {"directory": "1"}:
+                        raise ValueError("跨日查找请单独使用 directory=1")
+                    value = dict(demo=demo, accounts=reconciliation.directory(db, demo=demo, uid=uid))
+                else:
+                    value = reconciliation.read(db, day=query.get("day"), demo=demo, uid=uid)
+                    closed = not demo and value["day"] <= db.execute(
+                        "SELECT closed_through FROM fin_control WHERE id=1").fetchone()[0]
+                    value.update(demo=demo, closed=closed,
+                                 editable=demo or (not closed and access.permits(who["role"],path,{})),
+                                 can_post=not scoped and not demo and not closed and access.permits(
+                                     who["role"],"/api/reconcile/post-review",{}))
             elif path=="/api/reconcile" and method=="POST":
                 if demo_mode():
                     raise ResponseError(403,"公开演示只能在当前浏览器模拟修改")
