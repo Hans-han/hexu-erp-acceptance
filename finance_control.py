@@ -25,6 +25,10 @@ DATES = {
 }
 EXPRS = {table: '{row}.' + column for table, column in DATES.items()}
 EXPRS.update({
+    # Both projections describe the same Beijing window. Protect each even
+    # when a scheduled job writes one directly. Closing any part freezes it.
+    'tr_groups': 'min({row}.starts_on,{row}.ends_on)',
+    'tr_windows': 'substr(min({row}.starts_at,{row}.ends_at),1,10)',
     'tr_payments': '(SELECT paid_on FROM tr_vouchers WHERE ref={row}.voucher)',
     'ad_policy_criteria': '(SELECT start_date FROM ad_policies WHERE policy_id={row}.policy_id)',
     'ad_policy_terms': '(SELECT start_date FROM ad_policies WHERE policy_id={row}.policy_id)',
@@ -81,6 +85,8 @@ def init(db):
             if table == 'tr_orders' and event == 'UPDATE':
                 change += (' OF ordered_on,group_code,sku,qty,retail_cents,supply_cents,cost_cents,'
                            'retail_total_cents,supply_total_cents,cost_total_cents')
+            if table == 'tr_groups' and event == 'UPDATE':
+                change += ' OF code,starts_on,ends_on'
             approval = ""
             if table in PROTECTED:
                 approval = """SELECT RAISE(ABORT,'须经双人审批')

@@ -131,8 +131,20 @@ export async function renderCenter(ui){
   const editable=role==='admin'&&!model.demo;
   const channels=()=>model.channels.filter(r=>platforms.some(p=>p.channels.includes(r.channel)));
   if(!channels().length){root.innerHTML='<p class="empty">没有可用的连接通道。</p>';return;}
-  let selected=channels().find(c=>c.channel===(ui.params?.get('channel')||tabState.channel))?.channel||channels()[0].channel;
-  let dirty=false,advanced=false,editor,config,version,submitting=false,timer,requestId=0;
+  let selected,dirty=false,advanced=false,editor,config,version,submitting=false,timer,liveTimer,requestId=0,lastCheckedAt=Date.now();
+  const liveSources=()=>Array.isArray(model.live_sources)?model.live_sources:[];
+  const liveFor=ch=>liveSources().find(s=>s&&s.channel===ch);
+  const liveStateText=s=>s?.state||(s?.ok?'已同步':'读取失败');
+  const liveTone=s=>!s||s.state==='读取失败'? 'error':s.state==='更新延迟'||!s.ok?'warn':'ok';
+  const hasLiveData=s=>Boolean(s&&s.state!=='读取失败'&&(s.ok||Number(s.count)>0));
+  const isConnected=item=>Boolean(item.configured||hasLiveData(liveFor(item.channel)));
+  const formatCount=s=>s&&s.count!==null&&s.count!==undefined&&s.count!==''?e(String(s.count))+(s.unit?' '+e(s.unit):''):'—';
+  const requested=ui.params?.get('channel')||tabState.channel;
+  selected=channels().find(c=>c.channel===requested)?.channel
+    ||liveSources().find(s=>s&&s.state!=='读取失败'&&Number(s.count)>0&&channels().some(c=>c.channel===s.channel))?.channel
+    ||liveSources().find(s=>hasLiveData(s)&&channels().some(c=>c.channel===s.channel))?.channel
+    ||channels().find(c=>c.configured)?.channel
+    ||channels()[0].channel;
   const current=()=>channels().find(c=>c.channel===selected);
   const choices=p=>p.channels.map(key=>channels().find(c=>c.channel===key)).filter(Boolean);
   const isAuth=()=>authChannels.includes(selected);
@@ -149,7 +161,15 @@ export async function renderCenter(ui){
   const canSync=day=>current().preview_days?.includes(day);
   const safeDay=day=>realtime.has(selected)?model.today:day;
   const runs=()=>model.runs.filter(r=>r.channel===selected);
-  const stateName=c=>c.busy?'运行中':!c.configured?'未配置':isAuth()?'凭证已保存':c.interval?'定时运行':c.previewed?'已预览':'待预览';
+  const stateName=c=>{
+    if(c.busy)return '运行中';
+    const s=liveFor(c.channel);
+    if(!c.configured)return s?liveStateText(s):'未配置';
+    if(isAuth())return '凭证已保存';
+    if(c.interval)return '定时运行';
+    if(s)return liveStateText(s);
+    return c.previewed?'已预览':'待预览';
+  };
   function choose(channel){
     if(channel===selected||submitting)return;
     if(dirty&&!confirm('放弃本通道未保存的修改并切换？'))return;
@@ -222,7 +242,8 @@ export async function renderCenter(ui){
     q('[data-op=save]').disabled=submitting||c.busy||stale||(isAuth()&&!dirty);
     q('[data-op=clear]').disabled=submitting||!c.configured||c.busy||stale;
     q('.cc-hint').textContent=stale?'配置已变更，请重新载入后核对。':dirty?'修改尚未保存，请先保存。':
-      c.busy?'任务运行中，下方记录将自动更新。':!c.configured?'请先保存通道配置。':
+      c.busy?'任务运行中，下方记录将自动更新。':
+      !c.configured?(liveFor(selected)?'当前由独立定时任务采集快照；如需在本页手动执行，请先保存通道配置。':'请先保存通道配置。'):
       isAuth()?'保存后不会自动调用。测试结果请查看下方运行记录。':
       canSync(day)?'所选日期预览通过，可同步入库。':'请先预览所选日期，核对结果后再同步。';
     for(const b of root.querySelectorAll('[data-retry]')){
@@ -250,8 +271,66 @@ export async function renderCenter(ui){
       if(pending.isConnected&&!signal?.aborted){pending.remove();throw error;}
     }
   }
+  const navHtml=platform=>platforms.filter(p=>choices(p).length).map(p=>
+    '<button type="button" data-channel="'+e((choices(p).find(isConnected)||choices(p)[0]).channel)+'" aria-pressed="'+(platform===p)+'">'+e(p.name)+
+    '<span>'+choices(p).filter(isConnected).length+' / '+choices(p).length+'</span></button>').join('');
+  const channelsHtml=platform=>choices(platform).map(item=>{
+    const s=liveFor(item.channel);
+    return '<button type="button" data-channel="'+e(item.channel)+'" aria-pressed="'+(selected===item.channel)+'">'+
+      '<i class="'+(isConnected(item)?'cc-linked':'')+'"></i>'+e(item.name)+
+      (s?'<small class="cc-ch-state" data-live-tone="'+liveTone(s)+'">'+e(liveStateText(s))+'</small>':'')+
+      '</button>';
+  }).join('');
+  function drawLiveSources(){
+    const host=q('[data-live-sources]');
+    if(!host)return;
+    const sources=liveSources();
+    const note='检测已同步的数据，刷新不消耗上游查询次数'+(role!=='admin'?' · 页面可见时每 60 秒自动检测':'');
+    if(!sources.length){
+      host.innerHTML='<section class="cc-card cc-live" aria-label="实际数据源"><div class="cc-between cc-live-head">'+
+        '<h3>实际数据源</h3><small class="cc-live-note">'+e(note)+'</small></div>'+
+        '<p class="cc-empty">暂无已接入的独立定时数据源。</p></section>';
+      return;
+    }
+    const items=sources.map(s=>{
+      const ch=channels().find(item=>item.channel===s.channel);
+      const tone=liveTone(s);
+      const title=e(s.name||ch?.name||s.channel);
+      const body='<div class="cc-live-top"><strong>'+title+'</strong>'+
+        '<span class="cc-live-badge" data-live-tone="'+tone+'">'+e(liveStateText(s))+'</span></div>'+
+        '<div class="cc-live-metrics">'+
+        '<span><small>数据截至</small><strong>'+e(s.as_of||'—')+'</strong></span>'+
+        '<span><small>数量</small><strong>'+formatCount(s)+'</strong></span>'+
+        '<span><small>检测时间</small><strong>'+e(s.checked_at||'—')+'</strong></span>'+
+        '</div>';
+      return ch?'<button type="button" class="cc-live-item" data-channel="'+e(s.channel)+'" data-live-tone="'+tone+
+        '" aria-current="'+(selected===s.channel?'true':'false')+'">'+body+'</button>':
+        '<div class="cc-live-item" data-live-tone="'+tone+'">'+body+'</div>';
+    }).join('');
+    host.innerHTML='<section class="cc-card cc-live" aria-label="实际数据源"><div class="cc-between cc-live-head">'+
+      '<h3>实际数据源</h3><small class="cc-live-note">'+e(note)+'</small></div>'+
+      '<div class="cc-live-list">'+items+'</div></section>';
+  }
   function update(){
-    const c=current(), history=runs();
+    const c=current(), history=runs(), s=liveFor(c.channel);
+    const platform=platforms.find(p=>p.channels.includes(selected));
+    const navEl=q('.cc-nav nav');
+    if(navEl)navEl.innerHTML=navHtml(platform);
+    const chEl=q('.cc-channels');
+    if(chEl)chEl.innerHTML=channelsHtml(platform);
+    drawLiveSources();
+    const liveChannelHost=q('[data-live-channel]');
+    if(liveChannelHost){
+      if(s){
+        const tone=liveTone(s);
+        liveChannelHost.innerHTML='<div class="cc-live-channel" data-live-tone="'+tone+'">'+
+          '<span class="cc-live-badge" data-live-tone="'+tone+'">'+e(liveStateText(s))+'</span>'+
+          '<span>独立采集任务</span>'+
+          '<span>数据截至 <strong>'+e(s.as_of||'—')+'</strong></span>'+
+          '<span>数量 <strong>'+formatCount(s)+'</strong></span>'+
+          '<span>检测时间 <strong>'+e(s.checked_at||'—')+'</strong></span></div>';
+      }else liveChannelHost.replaceChildren();
+    }
     if(editable&&isDaily()){
       const check=model.qianchuan_check;
       q('[data-check]').innerHTML=!check?'': '<h3>最近一次账户核对 · '+e(check.day)+'</h3>'+
@@ -262,7 +341,8 @@ export async function renderCenter(ui){
     if(editable&&isDaily()&&c.busy)q('[data-reconciliation]').replaceChildren();
     const host=q('.cc-log');
     q('.cc-status').textContent=stateName(c);
-    q('.cc-version').textContent='配置版本 '+c.version+' · '+(isAuth()?'仅手动测试':c.interval?'每 '+c.interval+' 分钟':'定时已关');
+    const schedText=isAuth()?'仅手动测试':c.interval?'每 '+c.interval+' 分钟'+(s?' · 另有独立定时':''):s?'独立定时快照':'定时已关';
+    q('.cc-version').textContent='配置版本 '+c.version+' · '+schedText;
     host.innerHTML=history.length?'<div class="table-wrap"><table><thead><tr><th>任务 / 发起时间（北京）</th>'+
       '<th>操作 / 业务日</th><th>经办人</th><th>状态</th><th>结果</th><th>结束时间（北京）</th><th>操作</th></tr></thead><tbody>'+
       history.map(r=>{
@@ -299,13 +379,35 @@ export async function renderCenter(ui){
     config=clone(c.config||{channel:selected,...templates[selected]});
     const status=c.has_secret?'已配置，留空沿用原凭证':isJack()?'留空优先使用吉客云共享授权，未配置时使用服务端 CLI':isDaily()?'请填写千川 MCP 的 API Key':'请填写平台访问令牌';
     const secretInput=(name,label)=>'<label>'+label+'<input name="'+name+'" type="password" autocomplete="new-password" placeholder="不回显已保存凭证"></label>';
-    root.innerHTML='<div class="cc-home"><div class="cc-nav"><nav aria-label="接入平台">'+platforms.filter(p=>choices(p).length).map(p=>
-      '<button type="button" data-channel="'+e(choices(p)[0].channel)+'" aria-pressed="'+(platform===p)+'">'+e(p.name)+
-      '<span>'+choices(p).filter(item=>item.configured).length+' / '+choices(p).length+'</span></button>').join('')+'</nav>'+
+    root.innerHTML='<div class="cc-home"><style>'+
+      '.cc-home .cc-live{margin-bottom:12px}'+
+      '.cc-home .cc-live-head{gap:8px;flex-wrap:wrap;margin-bottom:8px}'+
+      '.cc-home .cc-live-head h3{margin:0}'+
+      '.cc-home .cc-live-note{color:#166534;opacity:.85}'+
+      '.cc-home .cc-live-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}'+
+      '.cc-home .cc-live-item{appearance:none;display:flex;flex-direction:column;gap:8px;width:100%;padding:10px 12px;border-radius:10px;border:1px solid rgba(22,163,74,.22);background:rgba(22,163,74,.05);color:inherit;font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}'+
+      '.cc-home div.cc-live-item{cursor:default}'+
+      '.cc-home button.cc-live-item:hover,.cc-home button.cc-live-item[aria-current="true"]{border-color:rgba(22,163,74,.55);background:rgba(22,163,74,.11)}'+
+      '.cc-home .cc-live-item[data-live-tone="warn"]{border-color:rgba(217,119,6,.3);background:rgba(217,119,6,.06)}'+
+      '.cc-home .cc-live-item[data-live-tone="error"]{border-color:rgba(220,38,38,.28);background:rgba(220,38,38,.05)}'+
+      '.cc-home .cc-live-top{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}'+
+      '.cc-home .cc-live-badge,.cc-home .cc-ch-state{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.4;background:rgba(22,163,74,.14);color:#15803d;white-space:nowrap}'+
+      '.cc-home .cc-ch-state{margin-left:6px;padding:1px 6px;font-size:11px}'+
+      '.cc-home [data-live-tone="warn"].cc-live-badge,.cc-home [data-live-tone="warn"].cc-ch-state{background:rgba(217,119,6,.15);color:#b45309}'+
+      '.cc-home [data-live-tone="error"].cc-live-badge,.cc-home [data-live-tone="error"].cc-ch-state{background:rgba(220,38,38,.12);color:#b91c1c}'+
+      '.cc-home .cc-live-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px;width:100%}'+
+      '.cc-home .cc-live-metrics span{display:flex;flex-direction:column;gap:2px;min-width:0}'+
+      '.cc-home .cc-live-metrics small{font-size:11px;opacity:.72}'+
+      '.cc-home .cc-live-metrics strong{font-size:13px;font-weight:600;word-break:break-word}'+
+      '.cc-home .cc-live-channel{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:8px 0 4px;padding:8px 12px;border-radius:8px;border:1px solid rgba(22,163,74,.22);background:rgba(22,163,74,.05);font-size:13px}'+
+      '.cc-home .cc-live-channel[data-live-tone="warn"]{border-color:rgba(217,119,6,.3);background:rgba(217,119,6,.06)}'+
+      '.cc-home .cc-live-channel[data-live-tone="error"]{border-color:rgba(220,38,38,.28);background:rgba(220,38,38,.05)}'+
+      '</style><div class="cc-nav"><nav aria-label="接入平台"></nav>'+
       '<div class="cc-inline"><button type="button" data-reload>重新载入</button></div></div>'+
-      '<nav class="cc-channels" aria-label="业务通道">'+choices(platform).map(item=>'<button type="button" data-channel="'+e(item.channel)+
-      '" aria-pressed="'+(selected===item.channel)+'"><i class="'+(item.configured?'cc-linked':'')+'"></i>'+e(item.name)+'</button>').join('')+'</nav>'+
+      '<div data-live-sources></div>'+
+      '<nav class="cc-channels" aria-label="业务通道"></nav>'+
       '<div class="cc-summary"><h2>'+e(c.name)+'</h2><span class="cc-status"></span><span class="cc-version"></span></div>'+
+      '<div data-live-channel></div>'+
       '<p class="cc-notice" role="status" aria-live="polite"></p>'+
       (editable?isAuth()?authPanel(secretInput):'<div class="cc-grid"><section class="cc-card cc-config"><div class="cc-between"><h3>授权与字段映射</h3>'+
       '<button type="button" data-toggle>高级 JSON</button></div><p>'+status+'</p><div class="cc-fields cc-secret">'+
@@ -330,6 +432,27 @@ export async function renderCenter(ui){
     update();
   }
 
+  const isVisible=()=>typeof document==='undefined'||document.visibilityState!=='hidden';
+  function scheduleLive(){
+    clearTimeout(liveTimer);
+    if(role==='admin'||signal?.aborted||!isVisible())return;
+    const wait=Math.max(0,60000-(Date.now()-lastCheckedAt));
+    liveTimer=setTimeout(async()=>{
+      if(role==='admin'||signal?.aborted||!isVisible())return;
+      try{
+        await reload(false);
+      }catch{
+        lastCheckedAt=Date.now();
+        if(!signal?.aborted)notice('自动检测失败，当前仍显示上次结果，请重新载入。',true);
+        scheduleLive();
+      }
+    },wait);
+  }
+  function onVisibility(){
+    if(signal?.aborted)return;
+    if(isVisible())scheduleLive();
+    else clearTimeout(liveTimer);
+  }
   function schedulePoll(){
     clearTimeout(timer);
     if(!signal?.aborted&&model.channels.some(c=>c.busy))
@@ -342,8 +465,10 @@ export async function renderCenter(ui){
     const latest=await get();
     if(signal?.aborted||requestId!==id)return;
     model=latest;
+    lastCheckedAt=Date.now();
     if(reset)paint();else update();
     schedulePoll();
+    scheduleLive();
   }
   async function submit(action,retry){
     if(!editable||submitting||current().busy||version!==current().version)return;
@@ -434,9 +559,12 @@ export async function renderCenter(ui){
       }
     }catch(error){if(!signal?.aborted)notice(error.message,true);}
   };
+  if(role!=='admin'&&typeof document!=='undefined')document.addEventListener('visibilitychange',onVisibility);
   signal?.addEventListener('abort',()=>{
     clearTimeout(timer);
+    clearTimeout(liveTimer);
+    if(typeof document!=='undefined')document.removeEventListener('visibilitychange',onVisibility);
     for(const item of root.querySelectorAll('.cc-secret input'))item.value='';
   },{once:true});
-  paint();schedulePoll();
+  paint();schedulePoll();scheduleLive();
 }

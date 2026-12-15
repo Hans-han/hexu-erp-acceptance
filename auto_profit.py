@@ -15,6 +15,8 @@ _ALLOWED_KEYS = frozenset({
     "ref_end",
     "start",
     "end",
+    "supplement_customer_bps",
+    "rebate_basis",
     "_actor",
 })
 _ROLES = frozenset({"admin", "finance", "editor", "operations", "viewer"})
@@ -147,6 +149,16 @@ def preview(db, data, *, demo, role, observation_only=False, contract_db=None, c
     if role not in _ROLES:
         raise ValueError("当前用户角色无权执行核算")
 
+    two_part = data.get("rebate_basis") == "growth_increment"
+    if "rebate_basis" in data and (not two_part or not observation_only):
+        raise ValueError("该试算口径仅适用于 2026 年代理商日报")
+    supplement_customer_bps = data.get("supplement_customer_bps")
+    if "supplement_customer_bps" in data:
+        if not observation_only:
+            raise ValueError("仅代理商官方明细支持补充费率试算")
+        if type(supplement_customer_bps) is not int or not (0 <= supplement_customer_bps <= 10000):
+            raise ValueError("补充对客费率须为 0 至 10000 的整数基点")
+
     mode_row = db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
     if (mode_row[0] if mode_row else None) != ("demo" if demo else "production"):
         raise ValueError("服务端运行模式与数据库设置不一致")
@@ -237,11 +249,23 @@ def preview(db, data, *, demo, role, observation_only=False, contract_db=None, c
         if contract_db is not None and company_id:
             customer_ok, customer_bps, customer_source, cust_issue = rebate_contracts.resolve(
                 contract_db, client, company_id, product, scope_ids, start_s, end_s)
-        if cust_issue:
+        if not customer_ok and supplement_customer_bps is not None:
+            if contract_db is not None and cust_issue != rebate_contracts.NO_CONTRACT:
+                raise ValueError(cust_issue or "请先核对对客合同范围")
+            customer_ok = True
+            customer_bps = supplement_customer_bps
+            customer_source = f"试算补充对客费率 {_fmt_pct(supplement_customer_bps)}"
+            cust_issue = None
+        elif customer_ok and supplement_customer_bps is not None:
+            issues.append("当前范围已有生效对客合同，已按合同返点核算，未采用补充对客费率")
+        if cust_issue and not (two_part and cust_issue in (rebate_contracts.NO_CONTRACT, "未提供该客户的合同返点比例")):
             issues.append(cust_issue)
-        rows, material_source = material_feed.resolve(db, base)
+        if two_part:
+            rows, material_source = None, "按增速与增量合计，素材不重复计奖"
+        else:
+            rows, material_source = material_feed.resolve(db, base)
         material_ok = bool(rows)
-        if not material_ok:
+        if not material_ok and not two_part:
             issues.append(material_source)
         params = dict(base, customer_bps=customer_bps if customer_ok else 0)
         if material_ok:
@@ -298,7 +322,11 @@ def preview(db, data, *, demo, role, observation_only=False, contract_db=None, c
 
     # The shared calculator needs numeric operands. Discard every field dependent
     # on a missing source; a missing proportion is never a confirmed zero.
-    if not material_ok:
+    if two_part:
+        result["rebate_basis"] = "growth_increment"
+        result["inputs"].update(quality_bps=None, first_bps=None)
+        result.update(material=None, material_pct=None)
+    elif not material_ok:
         result["inputs"]["quality_bps"] = None
         result["inputs"]["first_bps"] = None
         result["material_pct"] = None

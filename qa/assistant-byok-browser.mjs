@@ -81,14 +81,18 @@ try {
       if (r.status() >= 400) errors.push(r.status() + ' ' + r.url());
     });
 
-    await page.goto('/#ads');
+    await page.goto('/#connections');
     await page.locator('[name=username]').fill('byok-admin');
     await page.locator('[name=password]').fill(password);
     await page.locator('#login-form button[type=submit]').click();
     await page.locator('.hx-launch').waitFor();
 
-    await page.locator('.hx-launch').click();
-    await page.locator('.hx-byok-toggle').waitFor();
+    await page.locator('[data-personal-key="openai"]').click();
+    await page.locator('.hx-byok-key').waitFor();
+    assert.equal(await page.locator('.hx-byok-provider').inputValue(),'openai');
+    assert.equal(await page.locator('.hx-byok-model').inputValue(),'gpt-5-mini');
+    await page.locator('.hx-byok-cancel').click();
+    await page.locator('.hx-switch [data-agent=ads]').click();
 
     // Open BYOK panel, type key, verify send is disabled while open, then toggle closed and verify key input is cleared
     await page.locator('.hx-byok-toggle').click();

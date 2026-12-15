@@ -258,3 +258,17 @@ class AssistantByokTests(unittest.TestCase):
         self.https.return_value.getresponse.side_effect = restrict_during_wait
         res = self.http.call('/api/assistant', self.byok_payload(), expected=403)
         self.assertNotIn('123.00', json.dumps(res))
+
+class ReaderScope(unittest.TestCase):
+    def test_opt_in_relay_scope(self):
+        env = {"wsgi.url_scheme":"https"}
+        who = dict(name="internal",role="viewer")
+        with patch.dict(os.environ, ERP_ASSISTANT_BYOK="1", ERP_ASSISTANT_READER="internal",
+                        ERP_AGENT_READER="internal", ERP_LLM_SOCKET="/run/hexu-llm.sock"):
+            opts = assistant.options(who, False, env)
+            self.assertTrue(opts["byok"])
+            self.assertEqual([m["id"] for m in opts["models"]],["builtin","deepseek","openai"])
+            for actor in (dict(who,name="external"), dict(who,role="customer"),dict(who,ad_scoped=True)):
+                self.assertFalse(assistant.byok_allowed(actor, False, env))
+            self.assertFalse(assistant.byok_allowed(who, True, env))
+            self.assertFalse(assistant.byok_allowed(who, False, {}))

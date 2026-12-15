@@ -329,8 +329,19 @@ export function mountAssistant({api,host}){
       add(log,'button','','重新加载').onclick=load;
     }finally{loading=false;}
   }
-  let pendingOpen=null;
+  let pendingOpen=null, pendingProvider=null;
   function applyOpen(){
+    if(pendingProvider && !panel.hidden){
+      const provider=pendingProvider;
+      pendingProvider=null;
+      if(byokAllowed&&providerInfo(provider)){
+        if(byokState && byokState.provider!==provider)clearByok({switchBuiltin:true});
+        if(byokPanel.hidden)byokToggle.click();
+        syncByokForm(provider);
+        byokKey.focus();
+      }
+      return;
+    }
     if(!pendingOpen||panel.hidden)return;
     const {id,text}=pendingOpen;
     pendingOpen=null;
@@ -424,7 +435,7 @@ export function mountAssistant({api,host}){
     if(models){applyOpen();render();}else load();
   };
   q('.hx-close').onclick=()=>{
-    pendingOpen=null;
+    pendingOpen=null;pendingProvider=null;
     if(byokState||!byokPanel.hidden||!localModel(select.value)){
       clearByok({switchBuiltin:true});
       if(models)render();
@@ -515,5 +526,6 @@ export function mountAssistant({api,host}){
   };
   const dispose=()=>{clearByok({switchBuiltin:true});life.abort();view?.abort();observer.disconnect();app?.classList.remove('hx-docked');threads.clear();root.remove();};
   dispose.open=(id,text='')=>{pendingOpen={id,text};launch.onclick();};
+  dispose.openKey=provider=>{pendingProvider=provider;pendingOpen=null;launch.onclick();};
   return dispose;
 }

@@ -11,14 +11,18 @@ python3 -B - "$file" "$dest" <<'PY'
 import json, os, sys
 from pathlib import Path
 new, current = map(Path, sys.argv[1:])
-days = json.loads(new.read_bytes())['days']
+report = json.loads(new.read_bytes())
+days = report['days']
 if not days or not all(days.values()):
     sys.exit('Missing account observations')
 if current.exists():
-    old = json.loads(current.read_bytes())['days']
+    previous = json.loads(current.read_bytes())
+    if previous.get('agent_id', report['agent_id']) != report['agent_id']:
+        sys.exit('Daily report agent changed')
+    old = previous['days']
     if not old.keys() <= days.keys():
         sys.exit('Daily report coverage would shrink')
-    if days == old:
+    if report == previous:
         print('Daily reports up to date', max(days))
         sys.exit(0)
 os.chmod(new, 0o640)

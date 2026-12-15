@@ -46,7 +46,7 @@ function profitSummary(row,{esc,money}){
     ${range.missing?'已录消耗':'总消耗'} ${range.missing === range.days * range.accounts?'待报':money(range.spend)} · 日均 ${money(range.average)}
     ${range.missing?`<br>缺少 ${range.missing} 个账户日的消耗记录`:''}</p>`;
   const bases=`<div class="jp-bases">${base('参照期',r,i.ref_start,i.ref_end)}${base('激励期',p,i.start,i.end)}</div>`;
-  if(!row.complete)return `<p class="jp-notice">消耗记录不全，暂停核算。请核对缺失日期，无消耗的账户日也需登记 0 元。</p>${bases}`;
+  if(!row.complete&&row.material==null&&row.customer==null)return `<p class="jp-notice">消耗记录不全，暂停核算。请核对缺失日期，无消耗的账户日也需登记 0 元。</p>${bases}`;
   const line=(title,formula,amount,debit=false)=>`<div class="jp-line ${debit?'jp-debit':''}"><span>${title}</span>
     <small>${esc(formula)}</small><b>${debit?'− ':''}${money(amount)}</b></div>`;
   const tags=row.material_summary;
@@ -67,6 +67,29 @@ function profitSummary(row,{esc,money}){
       ${line('增量返点（折前）',`（激励期日均 − 参照期日均）× ${p.days} 天 × 1.5% · 负增量按零计`,row.increment)}
       ${line('对客返点（不打折）',i.customer_bps==null?'手动填写金额':`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true)}
       ${s1?line('折后差额','口径二与口径一折后总额差额（增速 1% × 70%）',diff):''}`;
+  }
+  if(row.policy_pending&&row.known_scenarios?.length){
+    const [s0,s1]=row.known_scenarios;
+    const scen=(title,s)=>`<p><strong>${title}</strong><br>
+      增速返点（折前） ${money(s.growth)}<br>
+      七折后小计（未含素材） ${money(s.known_platform_cents)}</p>`;
+    return `<p class="jp-notice">参照期总消耗为 0，且缺少当前范围的官方素材明细，暂不计算素材返点、总激励与利润。</p>${bases}
+      <div class="jp-bases">${scen('口径一 · 增速不计',s0)}${s1?scen('口径二 · 增速按 1%',s1):''}</div>
+      <div class="jp-line"><span>素材返点（折前）</span><small>${esc(row.material_source||'缺少官方素材明细')}</small><b>缺明细</b></div>
+      ${line('增量返点（折前）',`（激励期日均 − 参照期日均）× ${p.days} 天 × 1.5% · 负增量按零计`,row.increment)}
+      ${row.customer!=null?line('对客返点（不打折）',i.customer_bps==null?'手动填写金额':`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true):`<div class="jp-line jp-debit"><span>对客返点（不打折）</span><small>${esc(row.customer_source||'缺对客依据')}</small><b>缺依据</b></div>`}`;
+  }
+  if(row.material==null||row.total==null||row.profit==null){
+    const reason=!row.complete?'参照期缺报，下方素材为折前金额，暂不计算合计和利润。':row.unresolved
+      ?'存在待复核消耗数据，暂不计算总激励与利润。'
+      :row.material==null
+      ?'当前范围缺少官方素材明细，暂不计算素材返点、总激励与利润，请核对日期、账户与产品范围或改用手动试算。'
+      :'缺少必要核算依据，暂不计算总激励与利润。';
+    return `<p class="jp-notice">${esc(reason)}</p>${bases}
+      ${row.material!=null?line('素材返点',formula,row.material):`<div class="jp-line"><span>素材返点</span><small>${esc(row.material_source||'缺少官方素材明细')}</small><b>缺明细</b></div>`}
+      ${row.growth!=null?line('增速返点','激励期总消耗 × 1% × 增速目标完成率，完成率范围 0% 至 100%',row.growth):'<div class="jp-line"><span>增速返点</span><small>需要完整且已复核的两期消耗</small><b>缺完整消耗</b></div>'}
+      ${row.increment!=null?line('增量返点',`（激励期日均 − 参照期日均）× ${p.days} 天 × 1.5% · 负增量按零计`,row.increment):'<div class="jp-line"><span>增量返点</span><small>需要完整且已复核的两期消耗</small><b>缺完整消耗</b></div>'}
+      ${row.customer!=null?line('对客返点',i.customer_bps==null?'手动填写金额':`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true):`<div class="jp-line jp-debit"><span>对客返点</span><small>${esc(row.customer_source||'缺对客依据')}</small><b>缺依据</b></div>`}`;
   }
   const pct=value=>Number(value.toFixed(6))+'%';
   let growth='按比例制 · 参照期日均为零，完成率 0%，实际奖励率 0%，增速不计奖';
@@ -98,7 +121,7 @@ function profitSummary(row,{esc,money}){
   }
   const ruleLabel=row.policy_pending?'历史待确认 · 不计入汇总':row.growth_rule==='prorated_v3'?'按比例制':row.growth_rule==='threshold_v2'?'历史达标制（待重算）':row.growth_rule==='proportional_v1'?'原比例制（待重算）':'历史门槛制（待重算）';
   return `<div class="jp-result-head ${row.profit<0?'jp-loss':''}">
-    <div>${row.policy_pending?'历史待确认 · 不计入汇总':'实际利润'}${row.profit<0?' · 亏损':''}<small>三项返点 ${money(row.total)} − 对客返点 ${money(row.customer)} · 规则：${ruleLabel}</small></div>
+    <div>${row.policy_pending?'历史待确认 · 不计入汇总':row.source==='qianchuan_agent'?'试算利润':'实际利润'}${row.profit<0?' · 亏损':''}<small>三项返点 ${money(row.total)} − 对客返点 ${money(row.customer)} · 规则：${ruleLabel}</small></div>
     <strong>${money(row.profit)}</strong></div>${bases}
     ${tags?`<p class="jp-note">标签明细 ${esc(tags.rows)} 行 · 消耗 ${money(tags.total_cents)} · 其中双标签消耗 ${money(tags.overlap_cents)}，两项分别计奖。</p>`:''}
     ${line('素材返点',formula,row.material)}
@@ -143,9 +166,12 @@ export function mountProfit(host,ui,accounts,day){
         const a=state.autoResult || state.autoScope;
         if(a&&!state.profit&&deepSnapshot==null){
           const rate=v=>v==null?'':String(v/100);
+          const official=Boolean(ui.agentFeed&&a.official_material);
           state.profit={client:a.client,product:a.product,account_id:a.account_id,
             coverage:a.account_id?'single':'all',ref_start:a.ref_start,ref_end:a.ref_end,start:a.start,end:a.end,
-            quality_bps:ui.demo?rate(a.quality_bps):'',first_bps:ui.demo?rate(a.first_bps):'',
+            material_mode:official?'auto_official':'ratio',
+            quality_bps:official?'':(ui.demo?rate(a.quality_bps):''),
+            first_bps:official?'':(ui.demo?rate(a.first_bps):''),
             target_bps:'15',unit:'bps',charge:rate(a.customer_bps)};
         }
         mountManual(hosts.manual,ui,accounts,day);
@@ -156,13 +182,17 @@ export function mountProfit(host,ui,accounts,day){
   hosts.auto.addEventListener('click',event=>{
     if(!event.target.closest('[data-fill-profit]')||!state.autoResult)return;
     const a=state.autoResult, current=state.profit;
+    const official=Boolean(ui.agentFeed&&a.official_material);
     const same=current&&['client','product','account_id','ref_start','ref_end','start','end'].every(k=>current[k]===a[k])
-      && !current.snapshot && current.coverage===(a.account_id?'single':'all');
+      && !current.snapshot && current.coverage===(a.account_id?'single':'all')
+      && (!official||current.material_mode==='auto_official');
     if(!same){
       if(current&&!confirm('要用当前客户、账户和日期开始新试算吗？原手动试算页的未保存输入将清空。')) return;
       state.profit={client:a.client,product:a.product,account_id:a.account_id,coverage:a.account_id?'single':'all',
         ref_start:a.ref_start,ref_end:a.ref_end,start:a.start,end:a.end,
-        quality_bps:a.quality_bps==null?'':String(a.quality_bps/100),first_bps:a.first_bps==null?'':String(a.first_bps/100),
+        material_mode:official?'auto_official':'ratio',
+        quality_bps:official||a.quality_bps==null?'':String(a.quality_bps/100),
+        first_bps:official||a.first_bps==null?'':String(a.first_bps/100),
         target_bps:'15',unit:'bps',charge:a.customer_bps==null?'':String(a.customer_bps/100)};
       mounted.manual=false;
     }
@@ -177,6 +207,7 @@ function mountManual(host,ui,accounts,day){
   const clients=[...new Set(accounts.map(a=>a.client))];
   const canSave=!ui.agentFeed&&['admin','editor','finance'].includes(ui.role);
   const canSource=!ui.agentFeed&&ui.demo===false&&['admin','finance'].includes(ui.role);
+  const canAutoOfficial=ui.demo===false&&Boolean(ui.agentFeed);
   const shift=n=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
   const date=(label,name,n)=>`<label>${label}<input type="date" required name="${name}" value="${shift(n)}"></label>`;
   const percent=(label,name,value='',max=100,min=0)=>`<label>${label} (%)<input type="number" inputmode="decimal" required min="${min}" max="${max}" step="0.01" name="${name}" value="${value}" placeholder="如 10"></label>`;
@@ -199,9 +230,10 @@ function mountManual(host,ui,accounts,day){
         <p data-scope-note aria-live="polite"></p>
       </div>
       <div class="jp-pair">
-        <label>素材返点依据<select name="material_mode"><option value="ratio">手动填写消耗占比</option><option value="tags">导入素材标签明细</option>${canSource?'<option value="official">巨量代理返点任务</option>':''}</select></label>
+        <label>素材返点依据<select name="material_mode"><option value="ratio">手动填写消耗占比</option><option value="tags">导入素材标签明细</option>${canSource?'<option value="official">巨量代理返点任务</option>':''}${canAutoOfficial?'<option value="auto_official">沿用已核对官方明细（补对客费率）</option>':''}</select></label>
         <label data-upload hidden>素材明细 · CSV UTF-8<input type="file" accept=".csv,text/csv"></label>
         <small data-instructions hidden>按日期、账户和素材填全激励期消耗，含两项均为“否”的素材。两列标签按平台认定填“是”或“否”（支持 YES / NO），未认定请先核实，双标签分别计奖。ID 请用文本格式，最多 30000 行。</small>
+        <small data-auto-official-note hidden></small>
         <button type="button" class="btn secondary" data-template hidden>下载素材标签模板</button>
       </div>
       <section data-source class="jp-source" hidden></section>
@@ -233,16 +265,46 @@ function mountManual(host,ui,accounts,day){
     link.download='素材标签明细.csv';link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),1000);
   };
+  const autoOfficialMode=()=>f.material_mode.value==='auto_official';
+  function matchesAutoScope(){
+    const a=ui.tabState.autoResult;
+    if(!a?.official_material)return false;
+    const cov=a.account_id?'single':'all';
+    return f.client.value===a.client && f.product.value===a.product && f.coverage.value===cov
+      && (cov!=='single'||f.account_id.value===a.account_id)
+      && f.ref_start.value===a.ref_start && f.ref_end.value===a.ref_end
+      && f.start.value===a.start && f.end.value===a.end;
+  }
+  function updateAutoOfficialNote(){
+    const el=q('[data-auto-official-note]');
+    if(!el)return;
+    if(!autoOfficialMode()){el.hidden=true;el.textContent='';return;}
+    el.hidden=false;
+    if(f.coverage.value==='subset'||!f.product.value){
+      el.textContent='沿用官方明细仅支持单个投放产品及「全部账户」或「单个账户」，请调整范围或改用手动填写。';
+    }else if(matchesAutoScope()){
+      el.textContent='按官方素材消耗金额直接计奖。补填费率仅供试算，有效合同优先。';
+    }else{
+      el.textContent='将按当前范围重新核对官方素材与合同。缺少明细时暂停利润计算。';
+    }
+  }
   function setMaterialMode(){
     const tagged=f.material_mode.value==='tags';
     const official=f.material_mode.value==='official';
+    const autoOfficial=autoOfficialMode();
     source?.show(official);
     file.value='';file.required=tagged;
     for(const el of [q('[data-upload]'),q('[data-instructions]'),q('[data-template]')])el.hidden=!tagged;
     for(const el of [f.quality_bps,f.first_bps]){
-      el.disabled=tagged||official;el.closest('label').hidden=tagged||official;
+      el.disabled=tagged||official||autoOfficial;el.closest('label').hidden=tagged||official||autoOfficial;
       if(el.disabled)el.value='';
     }
+    f.target_bps.disabled=autoOfficial;f.target_bps.closest('label').hidden=autoOfficial;
+    if(!autoOfficial&&!f.target_bps.value)f.target_bps.value='15';
+    const amountOpt=f.unit.querySelector('option[value="amount"]');
+    if(amountOpt)amountOpt.disabled=autoOfficial;
+    if(autoOfficial&&f.unit.value!=='bps'){f.unit.value='bps';unit();}
+    updateAutoOfficialNote();
   }
   const forClient=()=>accounts.filter(a=>a.client===f.client.value);
   const chosen=()=>Array.from(q('[data-choices]').querySelectorAll(':checked'),el=>el.value);
@@ -264,7 +326,7 @@ function mountManual(host,ui,accounts,day){
     q('[data-choices]').innerHTML=options.map(a=>
       `<label><input type="checkbox" value="${esc(a.account_id)}" ${selected.has(a.account_id)?'checked':''}>${esc(a.account_id)} · ${esc(a.product)}</label>`).join('');
   }
-  const invalidScope=()=>!f.client.value||f.product.selectedOptions[0]?.disabled||!f.coverage.value;
+  const invalidScope=()=>!f.client.value||f.product.selectedOptions[0]?.disabled||!f.coverage.value||(autoOfficialMode()&&(f.coverage.value==='subset'||!f.product.value));
   function scopeMode(){
     const single=f.coverage.value==='single',subset=f.coverage.value==='subset';
     f.account_id.disabled=q('[data-single]').hidden=!single;
@@ -272,6 +334,11 @@ function mountManual(host,ui,accounts,day){
     q('[data-subset]').hidden=!subset;
     const warning=!f.product.value&&!single;
     const el=q('[data-scope-note]');
+    if(autoOfficialMode()&&(subset||!f.product.value)){
+      el.className='jp-notice';
+      el.textContent='沿用官方明细试算仅支持单个投放产品，且仅支持「所选产品全部账户」或「单个账户」。请调整范围或切换素材返点依据。';
+      return;
+    }
     if(invalidScope()){
       el.className='jp-notice';
       el.textContent='核算范围尚未确认，请核对客户、投放产品和账户后再试算。';
@@ -301,6 +368,7 @@ function mountManual(host,ui,accounts,day){
     rev++;preview=null;save.hidden=true;output.replaceChildren();note('');
     selected.hidden=true;
     history.value='';q('[type=submit]').disabled=!!invalidScope();
+    updateAutoOfficialNote();
     ui.tabState.profit={...Object.fromEntries(new FormData(form)),account_ids:chosen(),
       client:f.client.value,product:f.product.value,coverage:f.coverage.value};
   }
@@ -341,10 +409,12 @@ function mountManual(host,ui,accounts,day){
     fillProducts();fillAccounts();f.coverage.value='';scopeMode();
   }else if(draft){
     restoreScope(draft);
-    for(const name of ['start','end','ref_start','ref_end','quality_bps','first_bps','charge','unit','target_bps','material_mode'])
+    for(const name of ['start','end','ref_start','ref_end','quality_bps','first_bps','charge','unit','target_bps'])
       if(draft[name]!=null)f.namedItem(name).value=draft[name];
+    if(draft.material_mode&&[...f.material_mode.options].some(o=>o.value===draft.material_mode))
+      f.material_mode.value=draft.material_mode;
   }else{fillProducts();fillAccounts();scopeMode();}
-  setMaterialMode();unit();
+  setMaterialMode();unit();scopeMode();
   q('[type=submit]').disabled=!!invalidScope();
   if(f.client.value)fetchHistory(snapshot);
   form.oninput=()=>invalidate();
@@ -352,8 +422,8 @@ function mountManual(host,ui,accounts,day){
     const switched=[f.client,f.product,f.coverage,f.account_id].includes(target)||target.type==='checkbox';
     if(target===f.client){fillProducts();fetchHistory();}
     if(target===f.client||target===f.product)fillAccounts();
-    if(switched)scopeMode();
     if(target===f.material_mode||target===f.client)setMaterialMode();
+    if(switched||target===f.material_mode)scopeMode();
     if(switched||[f.start,f.end].includes(target))file.value='';
     if(switched){f.first_bps.value=f.quality_bps.value=f.charge.value='';}
     if(target===f.unit){unit();f.charge.value='';}
@@ -364,11 +434,19 @@ function mountManual(host,ui,accounts,day){
     if(row.unresolved)warnings.push('两期内有 '+row.unresolved+' 个账户日待核对。请先完成千川日耗复核。');
     if(row.stale&&!row.unresolved&&!row.policy_pending)warnings.push(row.growth_rule!=='prorated_v3'?'原规则快照待重算（已保留原金额，避免与现行按比例制混算），请点击「计算利润」重新试算。':'历史快照待重算。账本或账户范围已变化，或旧记录缺少核算依据，请勿据此结算。');
     if(row.overlap)warnings.push('与其他快照的激励期和账户有重叠，不能累加。');
-    if(row.policy_pending&&!row.scenarios?.length)warnings.push('历史待确认记录，保留历史数值，不计入汇总。');
+    if(row.policy_pending&&!row.scenarios?.length&&!row.known_scenarios?.length)warnings.push('历史待确认记录，保留历史数值，不计入汇总。');
+    if(row.scope_notice)warnings.push(row.scope_notice);
+    if(Array.isArray(row.issues))for(const issue of row.issues)if(issue&&!warnings.includes(issue))warnings.push(issue);
     const accounts=row.source_hash?row.scope_ids||[]:row.inputs.account_ids||(row.inputs.account_id?[row.inputs.account_id]:[]);
     output.innerHTML=(warnings.length?'<p class="jp-notice">'+esc(warnings.join(' '))+'</p>':'')+
       (accounts.length?'<details class="jp-note"><summary>核算范围 · '+esc(row.inputs.product||'全部产品')+' · '+accounts.length+' 户</summary>'+esc(accounts.join('、'))+'</details>':'')+
       profitSummary(row,ui);
+    if(row.algorithm==='auto_2026'){
+      const stamp=document.createElement('p');
+      stamp.className='jp-note';
+      stamp.textContent=`官方口径试算（仅试算不保存）· 素材依据：${row.material_source||'未提供'} · 对客依据：${row.customer_source||'未提供'}`;
+      output.prepend(stamp);
+    }
     if(row.id){
       const status=row.policy_pending?'历史待确认（不计入汇总）':row.unresolved?'待复核':row.stale?'待重算':row.overlap?'范围重叠':'已保存';
       selected.textContent=`快照 #${row.id} · ${row.inputs.client} · ${row.inputs.start} 至 ${row.inputs.end} · ${status} · 原返点利润 ${money(row.profit)}`;
@@ -379,7 +457,7 @@ function mountManual(host,ui,accounts,day){
       stamp.textContent=`已保存快照 #${row.id} · ${row.actor} · ${row.created_at} 北京时间。`+
         (row.material_summary?'重算前请重新选择素材明细来源。':'点击「计算利润」可按现行按比例制规则和最新消耗重算。');
       output.prepend(stamp);
-      if(row.material_summary){
+      if(row.material_summary&&(canSource||ui.demo)){
         const review=document.createElement('details');
         const title=document.createElement('summary');
         title.textContent='复核导入标签 · '+row.material_summary.rows+' 条';
@@ -458,34 +536,59 @@ function mountManual(host,ui,accounts,day){
     try{
       if(f.ref_start.value>f.ref_end.value||f.start.value>f.end.value||f.ref_end.value>=f.start.value)
         throw new Error('请按时间先后选择参照期和激励期，两个区间不能重叠。');
+      if(saving&&(autoOfficialMode()||previous.algorithm==='auto_2026'||previous.version==null))
+        throw new Error('沿用官方明细的补充试算结果不可保存。');
       const body=Object.fromEntries(new FormData(form));
-      if(body.coverage==='subset'){
-        body.account_ids=chosen();
-        if(!body.account_ids.length)throw Error('请勾选需要合并核算的账户。');
-      }
-      delete body.coverage;
-      submit.disabled=true;
-      if(body.material_mode==='official'){
-        body.rebate_batch=source.batch();
-      }else if(body.material_mode==='tags'){
-        body.material_rows=await readMaterials(file.files[0]);
-        if(id!==rev||signal.aborted)return;
+      if(body.material_mode==='auto_official'){
+        if(!body.product||body.coverage==='subset')
+          throw Error('沿用官方明细试算仅支持单个投放产品及「全部账户」或「单个账户」。');
+        if(body.unit!=='bps')
+          throw Error('沿用官方明细试算仅支持填写对客返点比例 (%)。');
+        const supplement_customer_bps=hundredths(body.charge);
+        if(supplement_customer_bps>10000)
+          throw Error('对客返点比例须在 0% 至 100% 之间。');
+        Object.keys(body).forEach(k=>delete body[k]);
+        Object.assign(body,{
+          algorithm:'auto_2026',
+          client:f.client.value,
+          product:f.product.value,
+          account_id:f.coverage.value==='single'?f.account_id.value:'',
+          ref_start:f.ref_start.value,
+          ref_end:f.ref_end.value,
+          start:f.start.value,
+          end:f.end.value,
+          supplement_customer_bps,
+        });
+        submit.disabled=true;
       }else{
-        for(const name of ['quality_bps','first_bps'])body[name]=hundredths(body[name]);
+        if(body.coverage==='subset'){
+          body.account_ids=chosen();
+          if(!body.account_ids.length)throw Error('请勾选需要合并核算的账户。');
+        }
+        delete body.coverage;
+        submit.disabled=true;
+        if(body.material_mode==='official'){
+          body.rebate_batch=source.batch();
+        }else if(body.material_mode==='tags'){
+          body.material_rows=await readMaterials(file.files[0]);
+          if(id!==rev||signal.aborted)return;
+        }else{
+          for(const name of ['quality_bps','first_bps'])body[name]=hundredths(body[name]);
+        }
+        delete body.material_mode;
+        body.target_bps=hundredths(body.target_bps);
+        body['customer_'+body.unit]=hundredths(body.charge);
+        delete body.unit;delete body.charge;
+        if(saving)body.version=previous.version;
       }
-      delete body.material_mode;
-      body.target_bps=hundredths(body.target_bps);
-      body['customer_'+body.unit]=hundredths(body.charge);
-      delete body.unit;delete body.charge;
-      if(saving)body.version=previous.version;
       note(saving?'正在保存…':'正在计算…');
       const row=await api('/api/ads/'+(saving?'profits':'profit-preview'),{method:'POST',body,signal});
       if(id!==rev||signal.aborted)return;
       note('');show(row);
       if(saving)fetchHistory();
-      else if(canSave&&row.complete&&!row.unresolved&&!row.policy_pending){preview=row;save.hidden=false;}
+      else if(canSave&&row.complete&&!row.unresolved&&!row.policy_pending&&row.algorithm!=='auto_2026'&&row.version!=null){preview=row;save.hidden=false;}
     }catch(error){if(id===rev&&!signal.aborted)note(error.message);}
-    finally{if(id===rev)submit.disabled=false;}
+    finally{if(id===rev)submit.disabled=!!invalidScope();}
   }
   form.onsubmit=event=>{event.preventDefault();request(false);};
   save.querySelector('button').onclick=()=>request(true);

@@ -1,0 +1,14 @@
+[Unit]
+Description=Local BYOK model requests from Hexu ERP
+
+[Socket]
+ListenStream=/run/hexu-llm.sock
+SocketUser=hexu-preview
+SocketMode=0600
+Accept=yes
+MaxConnections=8
+Backlog=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

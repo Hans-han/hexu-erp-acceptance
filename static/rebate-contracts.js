@@ -138,7 +138,7 @@ export function mountContracts(host, ui, accounts, scope, onChanged) {
         <div class="hxc-item-top">
           <span class="hxc-badge hxc-badge-${st.cls}">${esc(st.text)}</span>
           <span>#${esc(r.id)}</span><strong class="hxc-rate">${esc(fmtBps(r.customer_bps))}</strong>
-          <span class="hxc-target">${esc(r.account_id ? `账户 ${r.account_id}` : '客户全部账户')}</span>
+          <span class="hxc-target">公司 ID ${esc(r.company_id)} · ${esc(r.account_id ? `账户 ${r.account_id}` : '客户全部账户')}</span>
           <span class="hxc-dates">${esc(r.start_date || '')} ~ ${esc(r.end_date || '')}</span>
           ${isVoided ? '' : `<button type="button" class="hxc-btn-danger" data-rc-void-id="${esc(r.id)}" ${busy ? 'disabled' : ''}>作废</button>`}
         </div>

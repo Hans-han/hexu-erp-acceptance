@@ -215,7 +215,7 @@ def spec():
         "credit":["date"], "agency-statements":["client","month","revision","download"],
         "rebate-source":["client","version"],"rebate-contracts":["client","product","directory"],
         "parties":["kind","q","id","offset","limit"],"trade/orders":["group_code","client","brand","sku","order_no","status","start","end","q"],
-        "trade/groups":[],"trade/stock":["sku"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
+        "trade/groups":[],"trade/stock":["sku","include_jackyun"],"trade/settlements":["side"],"trade/payments":[],"trade/refunds":["order_id"],
         "ads/report":["date","balance_date"],"ads/rebates":["date"],"ads/accounts":[],"jobs/state":[],
         "jobs/template":["kind"],"jobs/import-changes":["id"],"supplier/overview":["brand","as_of","view","q","state","offset","limit"],"products/list":["q","offset","limit"],
         "audit":["user","before"],"trade/claims":["history","offset"],"ads/deposits":["date"],"ads/advances":["date"],
@@ -225,6 +225,8 @@ def spec():
         op["parameters"]=[{"name":k,"in":"query","required":False,"schema":{"type":"string"}} for k in params]
     paths["/api/jobs/import-changes"]["get"]["parameters"][0]["required"]=True
     order_list = paths["/api/trade/orders"]["get"]
+    order_list["parameters"].append({"name":"source","in":"query","schema":{"type":"string","enum":["jackyun"]},
+        "description":"在获授权的内部会话只读查看吉客云销售单。只支持 q 和 offset，每页 50 条，独立于 ERP 账本。"})
     order_list["parameters"].append({"name":"snapshot","in":"query","schema":{"type":"string","enum":["csv","ar","ap"]},
         "description":"快照不可与分页混用，ar 指定 client，ap 指定 brand。"})
     order_list["description"] = "按下单日、行号倒序。next_offset 为空表示已到末页；导出当前筛选结果使用 snapshot=csv。"
@@ -304,8 +306,8 @@ def spec():
         {"name":"material_version","in":"query","required":False,"schema":{"type":"string"},
          "description":"仅查询该客户的素材明细，优先于 snapshot。"}]
     paths["/api/reconcile"]["get"]["parameters"].append(
-        {"name":"directory","in":"query","required":False,"schema":{"type":"string","enum":["1"]},
-         "description":"单独传 1 读取授权范围内的千川账户目录。返回 demo 与 accounts，含 advertiser_id、customer 和 latest_day（未报为 null），不含金额。"})
+        {"name":"directory","in":"query","required":False,"schema":{"type":"string","enum":["1","profit"]},
+         "description":"授权代理商可单独传 profit 查看分期归属目录。单独传 1 读取授权范围内的千川账户目录。返回 demo 与 accounts，含 advertiser_id、customer 和 latest_day（未报为 null），不含金额。"})
     paths["/api/reconcile"]["get"]["description"]="closed 为真时只供核对，已关闭期间禁止更正或过账。指定代理商读者另返回 source=qianchuan_agent。cost_cents 为当日全域，bid_cents 为当日竞价，均以分计，不能相加，且不可过账。"
     paths["/api/ads/rebates"]["get"]["description"]="review 返回政策范围内一笔待复核千川记录，存在时暂不计提，复核后重新查询。"
     paths["/api/ads/confirmations"]["post"]["description"]+=" 更正实结须提供 expected_version 和 reason。政策适用期间和账户范围内有未核千川差异时禁止实结入账。"
@@ -328,7 +330,14 @@ def spec():
     paths["/api/ads/profit-preview"]["post"]["description"] += (
         "传入 algorithm=auto_2026、client、product、account_id（可为空）和 as_of 即可自动试算。"
         "自选周期需一并提供 ref_start、ref_end、start、end。仅适用于 2026 年激励期。"
-        "素材和对客参数由服务端匹配，缺项以 null 和 issues 说明。自动结果始终不提供可保存版本。")
+        "代理商传 rebate_basis=growth_increment 仅计增速及增量，不另加素材。"
+        "对客扣点可选 supplement_customer_bps（整数基点 0 至 10000），有效合同优先。"
+        "缺项以 null 和 issues 说明。自动结果不提供可保存版本。")
+    paths["/api/trade/stock"]["get"]["description"]="不指定 sku 时传 include_jackyun=1 可读取已配置的库存快照。"
+    for endpoint in ("groups","items"):
+        paths["/api/trade/"+endpoint]["post"]["description"]=(
+            "选用库存时在商品上提交 jackyun_binding 对象，ownerId、warehouseId、skuId、quantityId、unitName "
+            "均为快照原始字符串。手工录入不自动匹配库存。")
     edit = paths["/api/products/edit"]["post"]
     edit["summary"] = "按版本修改商品资料，保留 SKU 和修改记录"
     edit["requestBody"]["content"]["application/json"]["schema"] = {

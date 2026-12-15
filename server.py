@@ -45,6 +45,7 @@ import jobs
 import agent_read
 import rebate_contracts
 import agent_feed
+import live_sources
 import products
 import supplier
 import trade
@@ -575,21 +576,24 @@ def route(environ):
                     raise ResponseError(403,"仅管理员和财务可查经营数据")
                 import agency_overview
                 value=agency_overview.overview(db,query.get("day"))
+            elif (path=="/api/ads/profits" and method=="GET" and (agent or "material_version" in query)
+                  and not demo_mode() and who["role"] not in ("admin","finance")):
+                raise ResponseError(403,"历史台账与素材明细仅限管理员或财务复核")
             elif path=="/api/rebate-contracts":
                 if not manages_contracts(who):
                     raise ResponseError(403, "仅正式站管理员和财务可维护客户返点合同")
                 feed = agent_read.load() if method=="POST" and data.get("action")=="create" else None
                 if method=="GET" and query=={"directory":"1"}:
                     feed = agent_read.load()
-                    value = dict(source="qianchuan_agent", accounts=[
-                        {k: r[k] for k in ("advertiser_id","customer","latest_day")}
-                        for r in agent_feed.directory(feed)])
+                    value = dict(source="qianchuan_agent", accounts=agent_read.profit_directory(feed))
                 else:
                     value = rebate_contracts.api(db, method, data if method=="POST" else query, who, feed)
             elif agent and path=="/api/reconcile" and method=="GET":
                 feed=agent_read.load()
                 if query == {"directory":"1"}:
                     value=dict(demo=False, source="qianchuan_agent", accounts=agent_feed.directory(feed))
+                elif query == {"directory":"profit"}:
+                    value=dict(demo=False, source="qianchuan_agent", accounts=agent_read.profit_directory(feed))
                 elif set(query) <= {"day"}:
                     value=agent_feed.daily(feed,query.get("day"))
                 else:
@@ -660,7 +664,7 @@ def route(environ):
                     import qianchuan_import
                     value={"rows":qianchuan_import.list_daily(db,query["daily"])}
                 else:
-                    value=center.status(db,who["role"]=="admin",demo_mode())
+                    value=live_sources.attach(center.status(db,who["role"]=="admin",demo_mode()),who,demo_mode())
             elif path=="/api/center" and method=="POST":
                 if who["role"]!="admin" or demo_mode():
                     raise ResponseError(403,"仅正式环境管理员可以管理连接")
@@ -806,6 +810,14 @@ def route(environ):
                     LEFT JOIN portal_users pu ON pu.user_id=u.id LEFT JOIN portal_clients pc ON pc.id=pu.client_id
                     LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY u.name""")]}
                 value["clients"]=portal.clients(db)
+            elif method=="GET" and path=="/api/trade/orders" and "source" in query:
+                environ["erp.info"] = {"source":"jackyun"}
+                if not agent and (who["role"]!="admin" or demo_mode()):
+                    raise ResponseError(403, "当前账号不可读取吉客云销售单")
+                if query["source"] != "jackyun" or set(query)-{"source","q","offset"}:
+                    raise ValueError("吉客云销售单只支持关键词和分页")
+                import order_snapshot
+                value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""), offset=query.get("offset",0))
             elif method=="GET" and path=="/api/trade/stock" and query.get("include_jackyun")=="1" and not query.get("sku"):
                 value = trade.api(db, method, "/stock", {}, query)
                 value["stock_source"] = center.stock_status(db)
@@ -817,7 +829,7 @@ def route(environ):
                     except (ValueError, OSError, RecursionError):
                         value["report_error"] = True
             elif path=="/api/integrations" and method=="GET":
-                value=integration_api.status(db)
+                value=live_sources.attach(integration_api.status(db),who,demo_mode())
             elif path == "/api/dashboard" and method == "GET":
                 value = {"trade": trade.api(db,"GET","/overview",{},query),
                          "ads": ads.api(db,"GET","/overview",{},query), "today":session_info(who)["today"]}

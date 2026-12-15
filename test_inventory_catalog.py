@@ -117,3 +117,164 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(env['JKY_APP_SECRET'],'synthetic')
             self.assertNotIn('UNRELATED_CREDENTIAL',env)
             self.assertEqual(load_report(args.catalog)['rows'][0]['useQuantity'],5)
+
+    def test_distributed_burst_shrinks_interval_without_extending_call_budget(self):
+        start = inv.ts(START)
+        clock = start + dt.timedelta(hours=2, minutes=1)
+        updates = 2150
+        calls = []
+        def fetch(params):
+            calls.append(params)
+            self.assertEqual(params['gmtModifiedStart'], START)
+            self.assertEqual(params['pageSize'], 100)
+            seconds = int((inv.ts(params['gmtModifiedEnd']) - start).total_seconds())
+            count = updates * seconds // 7200
+            offset = params['pageIndex'] * 100
+            reply = response([item(i) for i in range(offset, min(count, offset+100))])
+            reply['result']['data']['totalResults'] = count
+            return reply
+        with patch.object(inv,'now',return_value=clock):
+            result = inv.refresh(seed(1), fetch)
+        self.assertLessEqual(len(calls), 20)
+        self.assertEqual(result['end'], '2024-01-04 12:00:00')
+        self.assertEqual(len(result['rows']), 1075)
+        self.assertEqual(result['rows'][-1]['quantityId'], '1075')
+
+    def test_dense_two_thousand_rows_resume_only_after_real_tail(self):
+        from argparse import Namespace
+        import contextlib
+        import io
+        calls = []
+        def cli(cmd, **opts):
+            params = json.loads(cmd[-1])
+            calls.append(params)
+            offset = params['pageIndex'] * 100
+            rows = [item(i, '16.00') for i in range(offset, min(offset+100, 2000))]
+            return Namespace(stdout=json.dumps(response(rows)).encode())
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(inv.os.environ, CREDENTIALS_DIRECTORY=tmp), \
+                patch.object(inv.subprocess, 'run', side_effect=cli):
+            root = Path(tmp)
+            path, progress = root/'catalog', root/'.catalog.pending'
+            (root/'app.json').write_text(json.dumps(dict(app_key='test',app_secret='synthetic')))
+            args = Namespace(catalog=path, cli='/fixture/cli', until=(inv.now()+dt.timedelta(days=1)).strftime(inv.TIME_FORMAT))
+            publish(path, seed(2), group_read=True)
+            before = path.read_bytes()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                inv.run(args)
+            self.assertIn('保留旧快照',err.getvalue())
+            self.assertIn('下轮续查',err.getvalue())
+            self.assertEqual([p['pageIndex'] for p in calls],list(range(20)))
+            self.assertEqual(path.read_bytes(),before)
+            self.assertEqual(progress.stat().st_mode & 0o777,0o600)
+            self.assertNotIn('excluded',progress.read_text())
+            cutoff = calls[-1]['gmtModifiedEnd']
+            calls.clear()
+            inv.run(args)
+            self.assertLessEqual(len(calls),20)
+            self.assertTrue(all(q['gmtModifiedEnd']==cutoff for q in calls))
+            self.assertEqual([p['pageIndex'] for p in calls],[0,19,20])
+            self.assertFalse(progress.exists())
+            result = load_report(path)
+            self.assertEqual(result['end'],cutoff)
+            self.assertEqual(len(result['rows']),2000)
+            self.assertEqual({r['useQuantity'] for r in result['rows']},{16})
+
+    def test_resume_rejects_shifted_pages_or_damaged_prefix(self):
+        prev = seed(2)
+        def full(q):
+            first = q['pageIndex'] * 100
+            return response([item(i) for i in range(first,first+100)])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(inv,'MAX_PAGES',4):
+            pending = Path(tmp)/'progress'
+            with self.assertRaises(inv.Pending):
+                inv.refresh(prev,full,progress=pending)
+            def moved(q):
+                page = full(q)
+                if q['pageIndex'] == 3:
+                    page['result']['data']['goodsStockQuantity'][0] = item(300, 51)
+                return page
+            with self.assertRaisesRegex(inv.PagingError, '发生变化'):
+                inv.refresh(prev,moved,progress=pending)
+            self.assertFalse(pending.exists())
+            with self.assertRaises(inv.Pending):
+                inv.refresh(prev,full,progress=pending)
+            pending.write_text(pending.read_text().replace('"useQuantity":0','"useQuantity":9'))
+            with self.assertRaisesRegex(inv.PagingError,'已失效'):
+                inv.refresh(prev,lambda _:self.fail('bad checkpoint triggered a read'),progress=pending)
+            self.assertFalse(pending.exists())
+            self.assertEqual(prev,seed(2))
+
+    def test_details_must_match_declared_total_and_include_all_pages(self):
+        prev = seed(2)
+        full = response([item(i) for i in range(100)])
+        full['result']['data']['totalResults'] = '101'
+        for reply in [dict(code=200),dict(code=200,result=[]),response([]),
+                      dict(code=200,result={'data':dict(goodsStockQuantity=[item(100)],totalResults=102)}),
+                      dict(code=200,result={'data':dict(goodsStockQuantity=[item(100)],hasNext=True)}),
+                      dict(code=200,result=dict(hasNext='TRUE',data=dict(goodsStockQuantity=[item(100)]))),
+                      dict(code=200,result=dict(totalResults=102,data=dict(goodsStockQuantity=[item(100)],totalResults=101)))]:
+            with self.subTest(reply=reply), self.assertRaises(inv.PagingError):
+                inv.refresh(prev,lambda q:reply if q['pageIndex'] else full)
+        self.assertEqual(len(inv.refresh(prev,lambda q:response([item(100)]) if q['pageIndex'] else full)['rows']),101)
+
+    def test_compact_publishing_of_long_names_and_file_limit(self):
+        import jackyun_report
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'inventory.json'
+            snap = seed(inv.MAX_ITEMS)
+            for r in snap['rows']:
+                r.update(goodsName='样'*120,skuName='蓝'*30)
+            self.assertTrue(publish(path, snap, group_read=True))
+            self.assertLess(path.stat().st_size,jackyun_report.MAX_FILE_BYTES)
+            self.assertEqual(len(load_report(path)['rows']),15000)
+            before = path.stat().st_ino
+            for r in snap['rows']:
+                r.update(goodsName='长'*250)
+            with self.assertRaises(ValueError):
+                publish(path, snap, group_read=True)
+            self.assertEqual(path.stat().st_ino,before)
+
+
+    def test_nineteen_full_pages_and_one_short_page_are_not_repeated(self):
+        calls = []
+        def sequential(q):
+            self.assertEqual(q['pageIndex'],len(calls))
+            calls.append(q)
+            offset = q['pageIndex']*100
+            return response([item(i) for i in range(offset,min(offset+100,1999))])
+        result = inv.refresh(seed(2),sequential)
+        self.assertEqual(len(calls),20)
+        self.assertEqual(len(result['rows']),1999)
+        self.assertEqual(result['rows'][-1]['quantityId'],'1999')
+
+    def test_multiple_dense_windows_and_endless_response_stay_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(inv, 'MAX_PAGES', 5):
+            prev, pending = seed(1), Path(tmp)/'progress'
+            calls = []
+            def fetch(q):
+                offset = q['pageIndex']*100
+                calls.append(q['pageIndex'])
+                return response([item(i) for i in range(offset, min(offset+100,1291))])
+            for expected in (list(range(5)),[0,4,5,6,7],[0,7,8,9,10]):
+                calls.clear()
+                with self.assertRaises(inv.Pending):
+                    inv.refresh(prev,fetch,progress=pending)
+                self.assertEqual(calls,expected)
+                self.assertEqual(prev,seed(1))
+            calls.clear()
+            result = inv.refresh(prev,fetch,progress=pending)
+            self.assertEqual(calls,[0,10,11,12])
+            self.assertEqual(len(result['rows']),1291)
+            self.assertEqual(len(set(r['skuId'] for r in result['rows'])),1291)
+            pending.unlink()
+            calls.clear()
+            with patch.object(inv, 'MAX_ITEMS', 500):
+                with self.assertRaises(inv.Pending):
+                    inv.refresh(prev,fetch,progress=pending)
+                self.assertEqual(len(calls), 5)
+                calls.clear()
+                with self.assertRaisesRegex(inv.PagingError, '超出目录上限'):
+                    inv.refresh(prev,fetch,progress=pending)
+                self.assertEqual(calls,[0,4,5])
+                self.assertEqual(prev,seed(1))

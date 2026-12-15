@@ -127,12 +127,14 @@ def project(snapshots: Iterable[Dict[str, Any]], agent_id: int) -> Dict[str, Any
     if not days_out:
         raise ValueError("empty snapshot set")
     sorted_days = {d: days_out[d] for d in sorted(days_out)}
-    return {"version": 1, "days": sorted_days}
+    return {"version": 1, "agent_id": auth_agent, "days": sorted_days}
 
 
 def _validate_feed(feed: Any) -> Dict[str, List[Dict[str, Any]]]:
     if not isinstance(feed, dict) or feed.get("version") != 1:
         raise ValueError("invalid feed")
+    if "agent_id" in feed and feed["agent_id"] is not None:
+        _require_pos_int(feed["agent_id"], "agent_id")
     days = feed.get("days")
     if not isinstance(days, dict):
         raise ValueError("invalid feed days")
@@ -221,6 +223,63 @@ def directory(feed: Dict[str, Any]) -> List[Dict[str, Any]]:
         result.append(rec)
 
     result.sort(key=lambda r: (r["customer"], r["advertiser_id"]))
+    return result
+
+
+def historical_directory(
+    feed: Dict[str, Any],
+    start_day: Optional[str] = None,
+    end_day: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    days = _validate_feed(feed)
+    start_s = _validate_day(start_day) if start_day is not None else None
+    end_s = _validate_day(end_day) if end_day is not None else None
+    if start_s is not None and end_s is not None and start_s > end_s:
+        raise ValueError("开始日期不能晚于结束日期")
+
+    latest_owner: Dict[str, Tuple[str, str]] = {}
+    for d in sorted(days):
+        for r in days[d]:
+            latest_owner[r["advertiser_id"]] = (r["company_id"], r["customer"])
+
+    records: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    name_history: Dict[Tuple[str, str, str], List[str]] = {}
+
+    for d in sorted(days):
+        if start_s is not None and d < start_s:
+            continue
+        if end_s is not None and d > end_s:
+            continue
+        for r in days[d]:
+            adv_id = r["advertiser_id"]
+            company_id = r["company_id"]
+            customer = r["customer"]
+            adv_name = r["advertiser_name"]
+            key = (adv_id, company_id, customer)
+            hist = name_history.setdefault(key, [])
+            if adv_name not in hist:
+                hist.append(adv_name)
+            prev = records.get(key)
+            first_day = prev["first_day"] if prev is not None else d
+            reported_days = (prev["reported_days"] if prev is not None else 0) + 1
+            records[key] = {
+                "advertiser_id": adv_id,
+                "customer": customer,
+                "company_id": company_id,
+                "advertiser_name": adv_name,
+                "first_day": first_day,
+                "latest_day": d,
+                "reported_days": reported_days,
+                "is_current": latest_owner.get(adv_id) == (company_id, customer),
+            }
+
+    result: List[Dict[str, Any]] = []
+    for key, rec in records.items():
+        current_name = rec["advertiser_name"]
+        rec["aliases"] = [n for n in name_history[key] if n != current_name]
+        result.append(rec)
+
+    result.sort(key=lambda r: (r["customer"], r["advertiser_id"], r["first_day"], r["company_id"]))
     return result
 
 

@@ -192,16 +192,9 @@ def preview(db, data, *, capture=None):
                   growth_rule="prorated_v3", growth_pct=None, growth_rate_pct=None, met=False, material_pct=None if tagged else (quality+first)/4000,
                   material=None, growth=None, increment=None, customer=None,
                   total=None, profit=None, version=None)
-    if not complete:
+    if period["missing"]:
         return result
     spend = period["spend"]
-    # Normalize the reference total to the incentive period length, without rounding.
-    equivalent = Fraction(reference["spend"] * period["days"], reference["days"])
-    delta = spend - equivalent
-    ratio = delta / equivalent if equivalent else None
-    completion = (min(Fraction(1), max(Fraction(0), ratio / Fraction(target, 10000)))
-                  if ratio is not None else Fraction(0))
-    met = ratio is not None and ratio >= Fraction(target, 10000)
     if tagged:
         summary,evidence = _evidence(db,inputs,data["material_rows"],spend,set(source["scope_ids"]))
         result["material_summary"] = summary
@@ -212,10 +205,22 @@ def preview(db, data, *, capture=None):
             capture.append(evidence)
     else:
         material = _round(Fraction(spend * (quality + first), 400000))
-    growth = _round(Fraction(spend, 100) * completion)
-    increment = _round(max(0, delta) * Fraction(15, 1000))
     customer = (inputs["customer_amount"] if "customer_amount" in inputs else
                 _round(Fraction(spend * inputs["customer_bps"], 10000)))
+    if reference["missing"]:
+        # These two components depend solely on the complete incentive period.
+        # A partial reference never determines growth, discounts or net profit.
+        result.update(material=material, customer=customer)
+        return result
+    # Normalize the reference total to the incentive period length, without rounding.
+    equivalent = Fraction(reference["spend"] * period["days"], reference["days"])
+    delta = spend - equivalent
+    ratio = delta / equivalent if equivalent else None
+    completion = (min(Fraction(1), max(Fraction(0), ratio / Fraction(target, 10000)))
+                  if ratio is not None else Fraction(0))
+    met = ratio is not None and ratio >= Fraction(target, 10000)
+    growth = _round(Fraction(spend, 100) * completion)
+    increment = _round(max(0, delta) * Fraction(15, 1000))
     if reference["spend"] == 0:
         scenarios = []
         for g in (0, _round(Fraction(spend, 100))):

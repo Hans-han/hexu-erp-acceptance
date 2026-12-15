@@ -106,6 +106,25 @@ class MaterialFeedTest(unittest.TestCase):
                 mf.publish(raw,task,reference)
             self.assertEqual(saved,self.out.read_bytes())
 
+    def test_index_keeps_validated_data_private_and_reloads_replacements(self):
+        mf.publish(RAW,"job",POLICY)
+        with patch.object(mf, "_load_snapshot", wraps=mf._load_snapshot) as read:
+            rows, _ = mf.resolve(self.db, BASE)
+            self.assertTrue(rows)
+            rows[0]["cost_cents"] = -1
+            self.assertNotEqual(mf.resolve(self.db, BASE)[0][0]["cost_cents"], -1)
+            with patch.dict(os.environ, ERP_REBATE_AGENT_ID="101"):
+                self.assertIsNone(mf.resolve(self.db, BASE)[0])
+            self.assertEqual(read.call_count, 1)
+            raw = self.out.read_bytes()
+            tmp = self.out.with_suffix(".new")
+            tmp.write_bytes(raw.replace(b"1001",b"1002"))
+            tmp.replace(self.out)
+            self.assertIsNone(mf.resolve(self.db, BASE)[0])
+            self.assertEqual(read.call_count, 2)
+            self.out.write_bytes(raw)
+            self.assertTrue(mf.resolve(self.db, BASE)[0])
+
     def test_integrity_agent_and_customer_isolation(self):
         self.assertIsNone(mf.resolve(self.db,BASE)[0])
         mf.publish(RAW,"job",POLICY)

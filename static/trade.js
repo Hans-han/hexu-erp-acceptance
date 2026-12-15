@@ -53,7 +53,7 @@ function styles() {
   if (document.getElementById('trade-style')) return;
   const sheet = document.createElement('style');
   sheet.id = 'trade-style';
-  sheet.textContent = '.tr-link{background:transparent;border:0;color:#185f59;text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:3px 5px;font:inherit;white-space:nowrap}.tr-stack-text{display:grid;gap:3px}.tr-dialog{border:1px solid #dadfdc;border-radius:12px;background:#fff;color:#182823;width:min(760px,93vw);max-height:88vh;padding:22px;box-shadow:0 15px 75px #17312d35}.tr-dialog::backdrop{background:#13272360}.tr-dialog h3{margin:0}.tr-dialog .form-grid{margin:18px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:13px}.tr-dialog label{display:grid;gap:6px}.tr-dialog input,.tr-dialog select,.tr-dialog textarea{max-width:100%;width:100%}.tr-dialog textarea{min-height:60px}.tr-dialog .actions{display:flex;justify-content:flex-end;gap:8px}.tr-dialog .tr-error{color:#a3392a}.tr-search{min-width:180px;max-width:100%;width:280px}.tr-panel{margin:16px 0}.tr-controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}.tr-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.tr-dialog .table-wrap{max-height:55vh;overflow:auto}.tr-detail{display:flex;flex-wrap:wrap;gap:10px 22px;margin:16px 0;color:#51605a}.tr-detail p{margin:0}.stats-grid .stat strong{display:block;margin-top:5px}.tr-control-select{margin-bottom:8px}.tr-help{font-size:13px;color:#63736d}.tr-dialog button.close{font-size:18px;padding:2px 12px}.tr-stack{display:grid;gap:12px}.tr-csv{white-space:nowrap}';
+  sheet.textContent = '.tr-link{background:transparent;border:0;color:#185f59;text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:3px 5px;font:inherit;white-space:nowrap}.tr-stack-text{display:grid;gap:3px}.tr-dialog{border:1px solid #dadfdc;border-radius:12px;background:#fff;color:#182823;width:min(760px,93vw);max-height:88vh;padding:22px;box-shadow:0 15px 75px #17312d35}.tr-dialog::backdrop{background:#13272360}.tr-dialog h3{margin:0}.tr-dialog .form-grid{margin:18px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:13px}.tr-dialog label{display:grid;gap:6px;min-width:0}.tr-field-warn{font-size:12px;color:#a3392a;line-height:1.4;overflow-wrap:anywhere}.tr-dialog input,.tr-dialog select,.tr-dialog textarea{max-width:100%;width:100%}.tr-dialog textarea{min-height:60px}.tr-dialog .actions{display:flex;justify-content:flex-end;gap:8px}.tr-dialog .tr-error{color:#a3392a}.tr-search{min-width:180px;max-width:100%;width:280px}.tr-panel{margin:16px 0}.tr-controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}.tr-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.tr-dialog .table-wrap{max-height:55vh;overflow:auto}.tr-detail{display:flex;flex-wrap:wrap;gap:10px 22px;margin:16px 0;color:#51605a}.tr-detail p{margin:0}.stats-grid .stat strong{display:block;margin-top:5px}.tr-control-select{margin-bottom:8px}.tr-help{font-size:13px;color:#63736d}.tr-dialog button.close{font-size:18px;padding:2px 12px}.tr-stack{display:grid;gap:12px}.tr-csv{white-space:nowrap}';
   document.head.append(sheet);
 }
 function modal(heading,html,{submitLabel='保存',onSubmit,onOpen,large=false}={}) {
@@ -488,12 +488,47 @@ export async function renderTrade(page,ui) {
     }
     target.innerHTML=(grouping||stockPage)&&!body.length ? noMatch() : table(headers,body);
   }
-  const itemFields=() => field('商品 SKU',input('sku'))+field('商品名称',input('item_name'))+
+  const itemFields=() => field('商品 SKU',input('sku'))+
+    '<label>商品名称'+input('item_name')+'<small class="tr-field-warn" data-name-warn role="status" hidden></small></label>'+
     field('开团标价（元）',priceInput('retail',null,true))+field('下游供货单价（元）',priceInput('supply',null))+
     field('品牌结算单价（元）',priceInput('cost',null))+field('履约仓',input('warehouse','品牌代发仓'))+
-    field('库存归属',select('kind',[['代发','品牌代发'],['自有','自有库存']],'代发'));
-  const itemFrom=v=>({sku:v.sku,name:v.item_name,retail_cents:cents(v.retail),supply_cents:cents(v.supply),
-    cost_cents:cents(v.cost),warehouse:v.warehouse,kind:v.kind});
+    field('库存归属',select('kind',[['代发','品牌代发'],['自有','自有库存']],'代发'))+
+    '<input type="hidden" name="jky_owner_id"><input type="hidden" name="jky_warehouse_id">'+
+    '<input type="hidden" name="jky_sku_id"><input type="hidden" name="jky_quantity_id">'+
+    '<input type="hidden" name="jky_unit_name"><input type="hidden" name="jky_bound_sku">'+
+    '<input type="hidden" name="jky_bound_wh">';
+  const itemFrom=v=>{
+    const itemName=String(v.item_name??'').trim();
+    if(itemName.length>120) throw new Error('商品名称当前 '+itemName.length+' 字，超过 120 字上限，请编辑精简后再保存');
+    const item={sku:v.sku,name:v.item_name,retail_cents:cents(v.retail),supply_cents:cents(v.supply),
+      cost_cents:cents(v.cost),warehouse:v.warehouse,kind:v.kind};
+    if(v.jky_owner_id && v.jky_warehouse_id && v.jky_sku_id && v.jky_quantity_id && v.jky_unit_name) {
+      item.jackyun_binding={ownerId:v.jky_owner_id,warehouseId:v.jky_warehouse_id,skuId:v.jky_sku_id,
+        quantityId:v.jky_quantity_id,unitName:v.jky_unit_name};
+    }
+    return item;
+  };
+  const syncNameWarn=form=>{
+    const warnEl=form?.querySelector('[data-name-warn]');
+    const inputEl=form?.elements?.item_name;
+    if(!warnEl||!inputEl) return;
+    const err=form.querySelector('.tr-error');
+    if(err?.textContent.startsWith('商品名称当前 ')) err.textContent='';
+    const len=inputEl.value.trim().length;
+    if(len>120){
+      warnEl.hidden=false;
+      warnEl.textContent='当前商品名+规格共 '+len+' 字，已超过 120 字上限，请编辑精简后再保存';
+    } else {
+      warnEl.hidden=true;
+      warnEl.textContent='';
+    }
+  };
+  const initItemForm=dlg=>{
+    const form=dlg.querySelector('form');
+    if(!form) return;
+    form.elements.item_name?.addEventListener('input',()=>syncNameWarn(form));
+    syncNameWarn(form);
+  };
   const stockPanel='<section class="tr-jky" aria-label="吉客云库存">正在读取吉客云库存…</section>';
   const jkyTest = r => /测试|test/i.test((r.warehouseName || '') + ' ' + (r.warehouseCode || ''));
   const jkyEndBadge = end => {
@@ -509,13 +544,31 @@ export async function renderTrade(page,ui) {
     if (!r.unitName) f.push(badge('单位缺失', 'warn'));
     return f.join(' ');
   };
-  const jkyMatch = (rows, sku, wh) => {
-    const s = String(sku ?? '').trim(), w = String(wh ?? '').trim();
-    if (!s || !w) return {label:'缺少 SKU 或仓库'};
-    const hits = rows.filter(r=>(r.warehouseName===w || r.warehouseCode===w) && (r.skuBarcode===s || r.skuId===s));
-    if (!hits.length) return {label:'该 SKU 与仓库无匹配'};
-    if (hits.length > 1) return {label:'匹配不唯一，请核对规格 ID 和仓码'};
-    return {row:hits[0]};
+  const jkyStr = v => (v === null || v === undefined || typeof v === 'boolean') ? '' : String(v).trim();
+  const jkyMatchBinding = (rows, binding) => {
+    if (!binding || typeof binding !== 'object') return {label:'未绑定吉客云库存标识，禁止自动判定库存'};
+    const ownerId = jkyStr(binding.ownerId), warehouseId = jkyStr(binding.warehouseId), skuId = jkyStr(binding.skuId);
+    const quantityId = jkyStr(binding.quantityId), unitName = jkyStr(binding.unitName);
+    if (!ownerId || !warehouseId || !skuId || !quantityId || !unitName) {
+      return {label:'吉客云绑定证据不完整，禁止自动判定库存'};
+    }
+    const hits = rows.filter(r =>
+      jkyStr(r.ownerId) === ownerId &&
+      jkyStr(r.warehouseId) === warehouseId &&
+      jkyStr(r.skuId) === skuId
+    );
+    if (!hits.length) return {label:'原绑定记录不存在或标识已变更，禁止自动判定库存'};
+    if (hits.length > 1) return {label:'吉客云存在多条匹配或单位歧义，禁止自动判定库存'};
+    const row = hits[0];
+    const curQuantityId = jkyStr(row.quantityId), curUnit = jkyStr(row.unitName);
+    if (!curQuantityId || curQuantityId !== quantityId) {
+      return {label:'库存记录标识已变化，禁止自动判定库存，请复核'};
+    }
+    if (!curUnit) return {label:'吉客云单位缺失，禁止自动判定库存'};
+    if (curUnit !== unitName) {
+      return {label:'单位已变化（原 '+unitName+' → 现 '+curUnit+'），禁止自动判定库存，请复核'};
+    }
+    return {row};
   };
   // A plan is a local comparison against one row, never an inventory reservation.
   const jkyGap = (r, raw) => {
@@ -552,14 +605,19 @@ export async function renderTrade(page,ui) {
   async function mountGroupStock(container, g) {
     const j = await jkyLoad(container);
     if (!j) return;
-    const matches = g.items.map(it=>jkyMatch(j.rows,it.sku,it.warehouse));
+    const matches = g.items.map(it=>jkyMatchBinding(j.rows,it.jackyun_binding));
     const body = g.items.map((it, idx)=>{
       const {row:r,label} = matches[idx];
+      const b = it.jackyun_binding;
+      const bindMeta = b ? codeOf('复核标识 '+jkyStr(b.quantityId)+' · 单位 '+jkyStr(b.unitName)) : '';
+      const barcodeDrift = r && jkyStr(r.skuBarcode) && it.sku!==jkyStr(r.skuBarcode) && it.sku!==jkyStr(r.skuId)
+        ? ' '+badge('条码已变化，请复核','warn') : '';
       return '<div class="tr-jky-row">'+stacked(it.name,it.sku+' · '+it.warehouse+' · '+it.owner)+
-        (!r?badge(label,'warn'):'<div>'+jkyAmounts(r)+'<br>'+codeOf('货主 '+r.ownerName)+' '+jkyFlags(r,it.owner)+'</div>'+
+        (!r?'<div>'+badge(label,'warn')+(bindMeta?'<br>'+bindMeta:'')+'</div>':
+        '<div>'+jkyAmounts(r)+'<br>'+codeOf('货主 '+r.ownerName+' · 库存ID '+jkyStr(b.quantityId))+' '+jkyFlags(r,it.owner)+barcodeDrift+'</div>'+
         '<div class="tr-jky-gap">'+jkyPlan(r,idx)+'</div>')+'</div>';
     });
-    container.innerHTML = jkyStamp(j)+'<p class="tr-help">按条码或规格 ID 和履约仓逐项核对。试算只比较单个商品，不预占库存，不代表品牌承诺可供量。</p>'+body.join('');
+    container.innerHTML = jkyStamp(j)+'<p class="tr-help">按吉客云货主、仓库、规格 ID 稳定绑定核对，并校验库存标识与单位；未绑定旧商品禁止自动判定库存。试算只比较单个商品，不预占库存，不代表品牌承诺可供量。</p>'+body.join('');
     jkyPlanEvents(container,i=>matches[i].row);
   }
   async function mountStockPicker(dlg, container, brand) {
@@ -567,7 +625,7 @@ export async function renderTrade(page,ui) {
     const j=await jkyLoad(container);
     if(!j) return;
     container.innerHTML=jkyStamp(j)+
-      '<p class="tr-help">'+(form?'选用只填入 SKU、商品名称和履约仓。价格及库存归属需自行确认，不会写入库存数量。':'选中商品和仓库，输入计划量查看预计缺口。')+'</p>'+
+      '<p class="tr-help">'+(form?'选用只填入 SKU、商品名称、履约仓并绑定吉客云货主/仓库/规格标识。价格及库存归属需自行确认，不会预占或写入库存数量。':'选中商品和仓库，输入计划量查看预计缺口。')+'</p>'+
       '<div class="tr-jky-bar"><input class="tr-jky-q" type="search" aria-label="搜索吉客云商品" placeholder="搜索品名、规格、货号、条码或仓库">'+
       '<select class="tr-jky-wh" aria-label="选择履约仓"></select></div>'+
       '<div class="tr-jky-list"></div><div class="tr-jky-pager"></div><div class="tr-jky-ref"></div>';
@@ -579,13 +637,34 @@ export async function renderTrade(page,ui) {
       if (!whMap.has(r.warehouseId)) whMap.set(r.warehouseId, (r.warehouseName||'未命名仓')+' · '+(r.warehouseCode||r.warehouseId));
     }
     whEl.innerHTML = '<option value="">全部仓库</option>' + [...whMap].map(([k,l])=>'<option value="'+h(k)+'">'+h(l)+'</option>').join('');
-    const reference = (r,owner) => '<div class="tr-jky-selected">'+
-      stacked(r.goodsName || r.skuName,[r.skuName,r.skuBarcode||r.skuId,r.warehouseName||r.warehouseCode,r.ownerName].filter(Boolean).join(' · '))+
-      '<div>'+jkyAmounts(r)+' '+jkyFlags(r,owner)+'</div><div class="tr-jky-gap">'+jkyPlan(r,0)+'</div></div>';
+    const readFormBinding = () => {
+      const e=form?.elements;
+      if(!e) return null;
+      const ownerId=jkyStr(e.jky_owner_id?.value), warehouseId=jkyStr(e.jky_warehouse_id?.value),
+        skuId=jkyStr(e.jky_sku_id?.value), quantityId=jkyStr(e.jky_quantity_id?.value), unitName=jkyStr(e.jky_unit_name?.value);
+      if(!ownerId||!warehouseId||!skuId||!quantityId||!unitName) return null;
+      return {ownerId,warehouseId,skuId,quantityId,unitName};
+    };
+    const clearFormBinding = () => {
+      const e=form?.elements;
+      if(!e) return;
+      for(const k of ['jky_owner_id','jky_warehouse_id','jky_sku_id','jky_quantity_id','jky_unit_name','jky_bound_sku','jky_bound_wh']) {
+        if(e[k]) e[k].value='';
+      }
+    };
+    const reference = (r,owner,extraBadge='') => '<div class="tr-jky-selected">'+
+      stacked(r.goodsName || r.skuName,[r.skuName,r.skuBarcode||r.skuId,r.warehouseName||r.warehouseCode,r.ownerName,'库存ID '+jkyStr(r.quantityId)].filter(Boolean).join(' · '))+
+      '<div>'+jkyAmounts(r)+' '+jkyFlags(r,owner)+(extraBadge?' '+extraBadge:'')+'</div><div class="tr-jky-gap">'+jkyPlan(r,0)+'</div></div>';
+    let manualCleared=false;
     const syncRef = () => {
-      const sku=form.elements.sku.value, wh=form.elements.warehouse.value;
-      if(!sku.trim()){refEl.replaceChildren();return;}
-      const {row:r,label}=jkyMatch(rows,sku,wh);
+      const sku=form.elements.sku.value;
+      const binding=readFormBinding();
+      if(!binding){
+        if(!sku.trim()){refEl.replaceChildren();return;}
+        refEl.innerHTML=badge(manualCleared?'已修改 SKU 或仓库，已解除吉客云绑定，将按手动录入保存':'未绑定吉客云库存标识，不自动关联库存（如需绑定请点击上方“选用”）','warn');
+        return;
+      }
+      const {row:r,label}=jkyMatchBinding(rows,binding);
       const owner=form.elements.kind.value==='自有'?'本公司':(form.elements.brand?.value||brand);
       refEl.innerHTML=r?reference(r,owner):badge(label,'warn');
       if (r) jkyPlanEvents(refEl,()=>r);
@@ -632,23 +711,51 @@ export async function renderTrade(page,ui) {
         refEl.innerHTML=reference(r);
         jkyPlanEvents(refEl,()=>r);
       } else {
-        // Check that the identifier pair will still resolve after saving the group.
-        const plans=[r.skuBarcode,r.skuId].flatMap(sku=>[r.warehouseName,r.warehouseCode].map(wh=>({sku,wh})));
-        const match=plans.find(({sku,wh})=>sku && wh && jkyMatch(rows,sku,wh).row===r);
-        if(!match) {
-          refEl.innerHTML=badge('无法唯一匹配条码和仓库，未替换商品','warn');
+        const ownerId=jkyStr(r.ownerId), warehouseId=jkyStr(r.warehouseId), skuId=jkyStr(r.skuId),
+          quantityId=jkyStr(r.quantityId), unitName=jkyStr(r.unitName);
+        if(!ownerId||!warehouseId||!skuId||!quantityId||!unitName) {
+          refEl.innerHTML=badge('该记录缺少货主、仓库、规格、库存标识或单位，不可绑定，未替换商品','warn');
           return;
         }
+        const dup=rows.filter(x=>jkyStr(x.ownerId)===ownerId&&jkyStr(x.warehouseId)===warehouseId&&jkyStr(x.skuId)===skuId);
+        if(dup.length!==1) {
+          refEl.innerHTML=badge('该货主/仓库/规格在快照中存在多条或单位歧义，不可自动绑定','warn');
+          return;
+        }
+        const skuVal=jkyStr(r.skuBarcode)||skuId;
+        const whVal=jkyStr(r.warehouseName)||jkyStr(r.warehouseCode)||warehouseId;
+        manualCleared=false;
         form.elements.item_name.value=[r.goodsName,r.skuName].filter(Boolean).join(' ');
-        form.elements.sku.value=match.sku;
-        form.elements.warehouse.value=match.wh;
+        form.elements.sku.value=skuVal;
+        form.elements.warehouse.value=whVal;
+        form.elements.jky_owner_id.value=ownerId;
+        form.elements.jky_warehouse_id.value=warehouseId;
+        form.elements.jky_sku_id.value=skuId;
+        form.elements.jky_quantity_id.value=quantityId;
+        form.elements.jky_unit_name.value=unitName;
+        form.elements.jky_bound_sku.value=skuVal;
+        form.elements.jky_bound_wh.value=whVal;
+        syncNameWarn(form);
         syncRef();
       }
       refEl.scrollIntoView({block:'nearest'});
       refEl.querySelector('.tr-jky-plan')?.focus({preventScroll:true});
     };
     if(form) {
-      dlg.addEventListener('input', e => { if (['sku','warehouse','brand','kind'].includes(e.target.name)) syncRef(); });
+      dlg.addEventListener('input', e => {
+        if (['sku','warehouse'].includes(e.target.name)) {
+          const hasBinding=!!readFormBinding();
+          if(hasBinding && (form.elements.sku.value.trim()!==form.elements.jky_bound_sku.value || form.elements.warehouse.value.trim()!==form.elements.jky_bound_wh.value)) {
+            clearFormBinding();
+            manualCleared=true;
+          } else if(!hasBinding) {
+            manualCleared=false;
+          }
+          syncRef();
+        } else if (['brand','kind'].includes(e.target.name)) {
+          syncRef();
+        }
+      });
       syncRef();
     }
     draw();
@@ -670,6 +777,7 @@ export async function renderTrade(page,ui) {
       '<label class="tr-add-item"><input type="checkbox" name="with_item">同时添加首个商品</label>'+
       '<fieldset hidden disabled>'+stockPanel+'<div class="form-grid">'+itemFields()+'</div></fieldset>',{
         onOpen:dlg=>{
+          initItemForm(dlg);
           const extra=dlg.querySelector('fieldset');
           let mounted=false;
           dlg.querySelector('[name=with_item]').onchange=e=>{
@@ -707,11 +815,14 @@ export async function renderTrade(page,ui) {
     detail.querySelector('[data-action=window]').onclick=()=>{detail.close();
       modal('调整团期 · '+g.code,'<div class="form-grid">'+field('开团时间（北京时间）',timeInput('starts_at',g.starts_at))+
         field('截团时间（北京时间）',timeInput('ends_at',g.ends_at))+'</div>',{onSubmit:async v=>{
-          await post('/window',{group_code:g.code,...v});await saved('团期已更新');
+          await post('/window',{group_code:g.code,...v});
+          state.month=v.starts_at.slice(0,7);
+          state.selectedDay=v.starts_at.slice(0,10);
+          await saved('团期已更新');
         }});
     };
     detail.querySelector('[data-action=item]').onclick=()=>{detail.close();modal('添加团商品',stockPanel+'<div class="form-grid">'+itemFields()+'</div>',{
-      onOpen:dlg=>mountStockPicker(dlg,dlg.querySelector('.tr-jky'),g.brand),onSubmit:async v=>{
+      onOpen:dlg=>{initItemForm(dlg);mountStockPicker(dlg,dlg.querySelector('.tr-jky'),g.brand);},onSubmit:async v=>{
       await post('/items',{group_code:g.code,...itemFrom(v)}); await saved('商品已加入本团');
     }});};
   }

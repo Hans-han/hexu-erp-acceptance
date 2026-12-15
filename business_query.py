@@ -73,11 +73,18 @@ def run(db, who, demo, agent, query):
     elif tool == 'get_ad_report' and agent_read.allowed(who, demo):
         feed = _snapshot('advertising', os.environ['ERP_AGENT_FILE'].strip(),
                          lambda: query_feeds.validate_feed(agent_read.load()))
+        agent_read._check_agent_scope(feed)
         answer, card = query_feeds.advertising(feed, args, offset)
         detail.update(date=card['query']['args']['date'], card=card)
     else:
         if tool == 'get_settlement' and args.get('side') not in ('ar', 'ap'):
             raise ValueError('请选择应收或应付')
         answer = assistant.render(db, tool, args, detail, offset=offset)
+        if (agent == 'distribution' and tool in ('get_overview', 'find_order') and not demo
+                and (who['role'] == 'admin' or agent_read.allowed(who, demo))):
+            path = os.getenv('ERP_JKY_ORDERS_FILE', '').strip()
+            if path:
+                import sales_cards
+                answer = sales_cards.extend(db, path, answer, detail['card'])
     detail['card']['version'] = 1
     return answer, detail

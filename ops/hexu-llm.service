@@ -1,0 +1,39 @@
+# Install as hexu-llm@.service for Accept=yes. Replace every __RELEASE__ with
+# the absolute path of a root-owned, read-only code directory under /opt.
+[Unit]
+Description=Hexu single-use BYOK model relay
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=__RELEASE__
+ExecStart=/usr/bin/python3 -B -m llm_relay
+Environment=PYTHONNOUSERSITE=1
+UnsetEnvironment=ERP_LLM_SOCKET ERP_DB PYTHONPATH PYTHONHOME
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=35s
+TimeoutStopSec=2s
+Restart=no
+LimitCORE=0
+MemoryMax=96M
+TasksMax=4
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+TemporaryFileSystem=/opt:ro
+BindReadOnlyPaths=__RELEASE__/llm_relay.py __RELEASE__/llm_provider.py
+InaccessiblePaths=-/data -/var/lib -/srv -/etc/hexu
+CapabilityBoundingSet=
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes

@@ -8,6 +8,7 @@ import re
 import stat
 import sys
 import tempfile
+import threading
 
 import ads
 import rebate_source
@@ -217,6 +218,42 @@ def publish(raw, task, reference, *, day=None):
         os.close(lock_fd)
 
 
+# One validated file per worker. Retain compact account-day batches, not
+# hundreds of thousands of Python row objects or any customer's query result.
+_index_lock = threading.Lock()
+_index = None
+
+
+def _verified_index(path):
+    global _index
+    def stamp():
+        meta = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(meta.st_mode) or not 0 < meta.st_size <= MAX_SNAPSHOT_BYTES:
+            raise ValueError("素材快照不是有效文件")
+        return (path, meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+
+    with _index_lock:
+        key = stamp()
+        if _index and _index[0] == key:
+            return _index[1:]
+        _index = None
+        snapshot = _load_snapshot(path)
+        groups = _group(snapshot["rows"])
+        del snapshot["rows"]
+        packed = {}
+        for pair, rows in groups.items():
+            # Store only the varying columns. The IDs are strings, cents and
+            # flags keep their original JSON types. Unpack only requested days.
+            values = [(mid, r["cost_cents"], r["quality"], r["first"]) for mid, r in rows.items()]
+            packed[pair] = (len(values), sum(v[1] for v in values),
+                            json.dumps(values, separators=(",", ":")).encode("ascii"))
+        if stamp() != key:
+            raise ValueError("素材快照已更新，请重试")
+        if len(packed) <= 50000 and sum(len(b) for _, _, b in packed.values()) <= 24 * 1024 * 1024:
+            _index = (key, snapshot["agent"], packed)
+        return snapshot["agent"], packed
+
+
 def resolve(db, base):
     """Require an explicit file row even for each zero-spend account day."""
     path = os.environ.get("ERP_MATERIAL_FILE", "").strip()
@@ -225,10 +262,9 @@ def resolve(db, base):
     if base.get("product") != PRODUCT_NAME:
         return None, "当前素材来源仅支持巨量千川"
     try:
-        snapshot = _load_snapshot(_target_path())
-        if snapshot["agent"] != os.getenv("ERP_REBATE_AGENT_ID"):
+        agent, grouped = _verified_index(_target_path())
+        if agent != os.getenv("ERP_REBATE_AGENT_ID"):
             return None, "请核实素材与千川报表的代理商归属"
-        grouped = _group(snapshot["rows"])
     except FileNotFoundError:
         return None, "还未收到正式优质和首发素材明细，请检查采集进度"
     except (OSError, ValueError, RecursionError, TypeError, OverflowError):
@@ -259,11 +295,13 @@ def resolve(db, base):
         rows = grouped.get((aid,day))
         if not rows:
             return None, f"{day} 账户尾号 {aid[-4:]} 缺少优质和首发素材明细"
-        if sum(r["cost_cents"] for r in rows.values()) != amount:
+        count, total, encoded = rows
+        if total != amount:
             return None, f"{day} 账户尾号 {aid[-4:]} 素材消耗合计与千川全域日耗不符"
-        if len(matched) + len(rows) > MAX_MATCHED_ROWS:
+        if len(matched) + count > MAX_MATCHED_ROWS:
             return None, "所选素材超过 30000 行，请缩小日期或账户范围"
-        matched.extend(rows.values())
+        matched.extend(dict(account_id=aid, day=day, material_id=mid, cost_cents=cost, quality=q, first=f)
+                       for mid, cost, q, f in json.loads(encoded))
     return matched, f"巨量千川官方返点明细已核对 {len(amounts)} 个账户日、{len(matched)} 条素材消耗"
 
 

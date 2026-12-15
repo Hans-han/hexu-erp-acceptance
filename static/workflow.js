@@ -52,10 +52,15 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
       (finance&&ledger.rows.some(r=>r.remaining>0)?form('ads/deposit-adjustments',input('kind','','hidden','refund')+
         select('deposit_ref','退还未分配余额',ledger.rows.filter(r=>r.remaining>0).map(r=>[r.ref,r.ref+' · '+money(r.remaining)]))+amount()+reason,'登记已退款'):'')));
   }else{
-    const info=await api('/api/integrations');
-    parts.push(panel('平台采集','<p><a class="text-link" href="#center">打开平台连接中心 →</a></p>'+table(['来源','最近执行状态','上次成功','同步进度'],info.sources.map(r=>[r.name,r.state,r.last_success,r.watermark]))),
-      panel('飞书日报',esc(info.notifications.state)),
-      panel('机器对接','<p>'+esc(info.machine_import?'已配置机器凭证。允许类型：'+info.kinds.join('、'):'机器凭证尚未配置')+'</p><a href="/api/openapi.json" target="_blank" rel="noopener">打开 OpenAPI 接口定义</a>'));
+    const [info, assistant]=await Promise.all([api('/api/integrations'),api('/api/assistant').catch(()=>null)]);
+    const providers=(assistant?.models||[]).filter(m=>m.configured&&['deepseek','openai'].includes(m.id));
+    parts.push(panel('业务助手 · 个人 API Key',
+      '<p>内置查询无需密钥。使用个人 Key 时，只有你的提问和只读工具说明会发给所选服务商，费用由该 Key 的账户承担。</p>'+
+      (assistant?.byok&&providers.length?'<div class="actions">'+providers.map(m=>'<button type="button" class="btn '+(m.id==='deepseek'?'primary':'secondary')+'" data-personal-key="'+m.id+'">配置 '+esc(m.label)+'</button>').join('')+'</div><p class="muted">选好服务商后粘贴密钥并确认。模型已预填，关闭助手或刷新即清除。</p>':'<p class="muted">当前账号或连接未启用自带密钥。可直接使用内置查询。</p>')));
+    const active=info.sources.filter(r=>r.state!=='无运行记录');
+    parts.push(panel('平台采集','<p><a class="text-link" href="#center">打开平台连接中心 →</a></p>'+(active.length?table(['来源','最近状态','数据截至或上次成功','同步进度'],active.map(r=>[r.name,r.state,r.last_success,r.watermark])):'<p>尚无采集记录</p>')),
+      panel('手机与飞书','<a class="text-link" href="#mobile">扫码打开工作台 →</a><p>飞书日报 · '+esc(info.notifications.state)+'</p>'),
+      panel('ERP 数据导入接口','<p>'+esc(info.machine_import?'已配置机器凭证。允许类型：'+info.kinds.join('、'):'机器凭证尚未配置')+'</p><a href="/api/openapi.json" target="_blank" rel="noopener">打开 OpenAPI 接口定义</a>'));
     if(role==='admin'){
       const {rows:staff,clients=[]}=await api('/api/staff');
       const names={admin:'管理员',editor:'通用编辑',operations:'运营',finance:'财务',viewer:'只读'};
@@ -77,6 +82,7 @@ export async function renderWorkflow(page,ui,offsets={pending:0,history:0}) {
     }
   }
   root.innerHTML='<div class="stack">'+parts.join('')+'</div>';
+  for(const button of root.querySelectorAll('[data-personal-key]'))button.onclick=()=>ui.openKey?.(button.dataset.personalKey);
   for(const button of root.querySelectorAll('[data-queue]'))button.onclick=()=>renderWorkflow(page,ui,{...offsets,[button.dataset.queue]:Number(button.dataset.offset)});
   if(page==='connections'&&role==='admin')bindTrace(ui,table,beijing);
   for(const f of root.querySelectorAll('form[data-path]'))f.onsubmit=async event=>{

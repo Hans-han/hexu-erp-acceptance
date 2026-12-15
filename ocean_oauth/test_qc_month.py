@@ -61,6 +61,93 @@ class QcMonthTests(unittest.TestCase):
         self.today_patch.start()
         self.addCleanup(self.today_patch.stop)
 
+    @staticmethod
+    def _rate_case():
+        def per_day(day, d):
+            # 10,000 yuan across 30 days, preserving the original review fixture.
+            fen = 33_343 if d == 1 else 33_333
+            mf = fen * 1000
+            return ([_bid(101, 10, fen, fen, 0)],
+                    [_bill(day, "k-" + day, 101, 10, "千川竞价", mf, mf, 0, mf)])
+
+        policy = dict(company_id=10, valid_from="2026-11-01", valid_to="2026-11-30",
+                      basis="no_grant_cost", rate_bps=500, contract_no="SYNTHETIC")
+        return _full_month_snapshots(2026, 11, per_day), policy
+
+    def test_rate_limits_are_shared_by_report_and_erp_staging(self):
+        snaps, policy = self._rate_case()
+        for rate in (0, 1, 500, 9999, 10_000):
+            with self.subTest(rate=rate):
+                policies = [dict(policy, rate_bps=rate)]
+                report = qm.build_month("2026-11", snaps, policies)
+                client = report["客户汇总"][0]
+                self.assertTrue(report["月结状态"]["可否月结"])
+                self.assertIn("禁止真实自动入账", report["策略口径声明"])
+                self.assertEqual(client["计费基数_分"], 1_000_000)
+                self.assertEqual(client["结算金额_分"], rate * 100)
+                staging = qm.export_erp_staging("2026-11", snaps, policies)
+                self.assertEqual(sum(r["eligible"] for r in staging), 1_000_000)
+        for rate in (-1, 10_001, 50_000, 100_000, True, False, 500.0, 0.5, "500", None):
+            with self.subTest(rate=rate):
+                policies = [policy, dict(policy, company_id=20, rate_bps=rate)]
+                for reader in (qm.build_month, qm.export_erp_staging):
+                    with self.assertRaisesRegex(qm.MonthReportError, "整数基点"):
+                        reader("2026-11", snaps, policies)
+
+    def test_segmented_rates_do_not_stack_or_round_daily(self):
+        snaps, policy = self._rate_case()
+        first = dict(policy, valid_to="2026-11-15", rate_bps=500)
+        second = dict(policy, valid_from="2026-11-16", rate_bps=10_000)
+        report = qm.build_month("2026-11", snaps, [first, second])
+        self.assertTrue(report["月结状态"]["可否月结"])
+        # 500,005 fen at 5% plus 499,995 fen at 100%, rounded once to fen.
+        self.assertEqual(report["客户汇总"][0]["结算金额_分"], 524_995)
+        overlap = [first, dict(second, valid_from=first["valid_to"])]
+        report = qm.build_month("2026-11", snaps, overlap)
+        self.assertFalse(report["月结状态"]["可否月结"])
+        self.assertIsNone(report["客户汇总"][0]["结算金额_分"])
+        with self.assertRaisesRegex(qm.MonthReportError, "冲突"):
+            qm.export_erp_staging("2026-11", snaps, overlap)
+
+    def test_corrupt_snapshot_amounts_cannot_be_netted_to_pass_reconciliation(self):
+        for section, field, value in (("bids", "stat_cost", True), ("bids", "cash_cost", -1),
+                                      ("bills", "grant_cost", 0.0), ("bills", "cost", "33343000"),
+                                      ("bills", "company_id", 10.0), ("bids", "advertiser_id", -1)):
+            with self.subTest(section=section, field=field, value=value):
+                snaps, policy = self._rate_case()
+                snaps[0][section][0][field] = value
+                for reader in (qm.build_month, qm.export_erp_staging):
+                    with self.assertRaises(qm.MonthReportError):
+                        reader("2026-11", snaps, [policy])
+        for section, field in (("bids", "cash_cost"), ("bills", "no_grant_cost")):
+            snaps, policy = self._rate_case()
+            snaps[0][section][0][field] += 1
+            snaps[1][section][0][field] -= 1
+            for reader in (qm.build_month, qm.export_erp_staging):
+                with self.assertRaisesRegex(qm.MonthReportError, "非赠款与赠款"):
+                    reader("2026-11", snaps, [dict(policy, basis="cost")])
+
+    def test_policy_file_rejects_excess_rate_and_duplicate_fields_before_publication(self):
+        snaps, policy = self._rate_case()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mo, "_PROFILE", op.get_profile("qianchuan")):
+            root = Path(tmp)
+            (root / "days").mkdir(mode=0o700)
+            for day in snaps:
+                mo._atomic_write_json(root / "days" / (day["day"] + ".json"), day)
+            path = root / "policies.json"
+            mo._atomic_write_json(path, [policy])
+            result = qm.run_month_report("2026-11", root, path)
+            self.assertTrue(result["can_settle"])
+            reports = [root / "reports" / ("2026-11." + ext) for ext in ("json", "html")]
+            before = [f.read_bytes() for f in reports]
+            self.assertEqual(json.loads(before[0])["客户汇总"][0]["结算金额_分"], 50_000)
+            invalid = json.dumps([dict(policy, rate_bps=50_000)])
+            for body in (invalid, invalid.replace("50000", '50000, "rate_bps": 500')):
+                path.write_text(body, encoding="utf-8")
+                with self.assertRaises(qm.MonthReportError):
+                    qm.run_month_report("2026-11", root, path)
+                self.assertEqual([f.read_bytes() for f in reports], before)
+
     def test_complete_month_aggregation_brand_split_and_half_up_rounding(self):
         def per_day(day, d):
             bids = [

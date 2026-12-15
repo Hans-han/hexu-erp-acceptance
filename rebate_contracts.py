@@ -5,6 +5,7 @@ from datetime import datetime
 from ads import SHANGHAI, asday
 
 _PRODUCT = '巨量千川'
+NO_CONTRACT = '未找到覆盖该客户、产品、账户和激励期的有效返点合同'
 _COLS = (
     'id', 'client', 'company_id', 'product', 'account_id',
     'start_date', 'end_date', 'customer_bps', 'reference',
@@ -212,7 +213,7 @@ def resolve(db, client: str, company_id: str, product: str, scope_ids, start: st
     ).fetchall()
     matched = [r for r in rows if r[1] == '' or r[1] in scope]
     if not matched:
-        msg = '未找到覆盖该客户、产品、账户和激励期的有效返点合同'
+        msg = NO_CONTRACT
         return False, None, msg, msg
     if len(matched) > 1:
         msg = '匹配到多条有效对客合同，请按账户或周期拆分核算'

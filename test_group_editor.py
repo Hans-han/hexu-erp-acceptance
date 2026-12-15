@@ -57,6 +57,41 @@ class GroupEditorSuite(unittest.TestCase):
         for path in ("/api/trade/groups", "/api/trade/window", "/api/trade/items"):
             self.assertEqual(browser.call(path, {})[0], 403, path)
 
+    def test_bound_group_readback_rejects_stale_swapped_barcode(self):
+        import inventory_catalog
+        import jackyun_report
+        from test_inventory_catalog import item, START
+        path = self.agent_file.with_name("inventory.json")
+        env = patch.dict(os.environ, ERP_JKY_INVENTORY_FILE=str(path))
+        env.start()
+        self.addCleanup(env.stop)
+        def upload(first, second):
+            records = [item(1,4,skuBarcode=first), item(17,80,skuBarcode=second)]
+            snapshot = inventory_catalog.merge_snapshot(None, dict(
+                start=START, end=START, observed_at=START, rows=records))
+            jackyun_report.publish(path, snapshot)
+        upload("001", "002")
+        b = self.login("group-editor")
+        source = b.call("/api/trade/stock?include_jackyun=1")[1]["jackyun"]["rows"]
+        one = next(r for r in source if r["useQuantity"] == 4)
+        binding = {k:one[k] for k in ("ownerId","warehouseId","skuId","quantityId","unitName")}
+        payload = dict(sku="001",name="样品",warehouse=one["warehouseName"],
+                       supply_cents=200,cost_cents=100,jackyun_binding=binding)
+        group = dict(name="试用",client="客户",brand="测试货主",starts_on="2026-12-01",ends_on="2026-12-03")
+        self.assertEqual(b.call("/api/trade/groups",dict(group,code="T1",items=[payload]))[0],200)
+        self.assertEqual(b.call("/api/trade/groups",dict(group,code="T2"))[0],200)
+        for k in binding:
+            invalid = dict(binding)
+            invalid.pop(k)
+            self.assertEqual(b.call("/api/trade/items", dict(payload, group_code="T2",jackyun_binding=invalid))[0],400)
+        upload("002", "001")
+        self.assertEqual(b.call("/api/trade/items",dict(payload,group_code="T2"))[0],400)
+        self.assertEqual(b.call("/api/trade/items",dict(payload,group_code="T1",sku="002"))[0],400)
+        rows = {r["code"]:r["items"] for r in b.call("/api/trade/groups")[1]["rows"]}
+        self.assertEqual(rows["T1"][0]["jackyun_binding"],binding)
+        self.assertEqual(rows["T2"],[])
+        self.assertEqual(b.call("/api/trade/items",dict(payload,group_code="T2",sku="002"))[0],200)
+
     def test_group_editor_requires_matching_reader_agent_file_and_viewer(self):
         for path in ("/api/trade/groups", "/api/trade/window", "/api/trade/items"):
             self.assertEqual(Browser().call(path, {})[0], 401, path)

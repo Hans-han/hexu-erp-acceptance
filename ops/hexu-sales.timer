@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh sales detail every six hours
+
+[Timer]
+OnCalendar=*-*-* 05,11,17,23:20:00 Asia/Shanghai
+Persistent=false
+Unit=hexu-sales.service
+
+[Install]
+WantedBy=timers.target

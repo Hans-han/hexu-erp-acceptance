@@ -1,0 +1,21 @@
+[Unit]
+Description=Refresh the read-only sales window for ERP
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=hexu-stock
+Group=hexu-stock
+WorkingDirectory=__RELEASE__
+LoadCredential=app.json:__CREDENTIAL__
+ExecStart=/usr/bin/python3 -B -m sales_reader --cli __CLI__ --output /var/lib/hexu-inventory/orders.sqlite3 --until "__UNTIL__" --hours 24
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/hexu-inventory
+TimeoutStartSec=300
+MemoryMax=256M

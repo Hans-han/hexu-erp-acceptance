@@ -107,3 +107,10 @@ class JackyunInventory(unittest.TestCase):
                 self.assertTrue(center.stock_status(db)['last_failed'])
             self.path.write_text(json.dumps({'rows':[]}))
             self.assertTrue(b.call(url)[1]['report_error'])
+
+    def test_integral_decimal_strings_do_not_round_fractional_stock(self):
+        data = report.collect(START, END, lambda _:response(row(1,'16.00'),row(2,'-3.000'),row(3,'0.00')))
+        self.assertEqual([r['useQuantity'] for r in data['rows']], [16,-3,0])
+        for text in ('16.01','1e2','16.','NaN','-0.0000000000000001','9007199254740992.00'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                report.collect(START, END, lambda _:response(row(1,text)))

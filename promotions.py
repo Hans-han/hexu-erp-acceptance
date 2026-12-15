@@ -68,11 +68,18 @@ def init(db):
 
 
 def update_window(db, data):
+    import finance_control
     import trade
     code = trade.text_field(data, "group_code", "团号")
     start,end = window(data)
-    if not db.execute("SELECT 1 FROM tr_groups WHERE code=?", (code,)).fetchone():
+    previous = db.execute("""SELECT g.starts_on, substr(w.starts_at,1,10)
+                             FROM tr_groups g LEFT JOIN tr_windows w ON w.group_code=g.code
+                             WHERE g.code=?""", (code,)).fetchone()
+    if not previous:
         raise ValueError("团号不存在")
+    # A cutoff is inclusive. Check both schedules before running capacity
+    # checks or updating either table, including time-only adjustments.
+    finance_control.ensure_open_day(db, min(start[:10], previous[0], previous[1] or previous[0]))
     import fulfillment
     for limit in db.execute("SELECT sku,capacity FROM tr_limits WHERE group_code=?", (code,)):
         remaining = limit["capacity"] - fulfillment.used(db, code, limit["sku"])

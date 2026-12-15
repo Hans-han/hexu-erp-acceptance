@@ -47,7 +47,7 @@ const sections = [
   ['工作台',[['dashboard','经营总览'],['agency','代理经营'],['board','作业看板']]],
   ['分销业务',[['groups','开团管理'],['orders','订单明细'],['inventory','库存管理'],['settlements','应收应付'],['supplier','品牌原单对账'],['fulfillment','认领与配额']]],
   ['广告业务',[['ads','消耗与余额'],['reconcile','千川日耗核对'],['ad-check','平台文件核对'],['rebates','返点核算'],['advances','垫款回款'],['credit','客户授信'],['statements','客户月结单'],['cashdesk','客户预存']]],
-  ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位'],['staff','账号管理'],['mobile','移动速览']]],
+  ['运营工具',[['products','商品资料'],['jobs','数据与任务'],['center','平台连接中心'],['connections','接口与岗位'],['staff','账号管理'],['mobile','手机与飞书']]],
 ];
 const pageNames = Object.fromEntries(sections.flatMap(s=>s[1]));
 let session = {};
@@ -385,16 +385,16 @@ async function display(){
   const ui={root,canEditGroups:session.can_edit_groups===true,manageContracts:session.can_manage_contracts===true,agentFeed:session.agent_feed,demo:session.demo,today:session.today,signal:pageController.signal,api,esc,money,toast,tabState:displayedTab.state,role:session.role,params:new URLSearchParams(location.hash.split('?')[1]||''),refresh:()=>version===revision?display():Promise.resolve()};
   if(routeFocus){main.focus({preventScroll:true});window.scrollTo(0,0);routeFocus=false;}
   try{
-    if(ui.agentFeed&&['dashboard','agency','ads','mobile','statements','board'].includes(page)){
+    if(ui.agentFeed&&['dashboard','agency','ads','statements','board'].includes(page)){
       const {renderAgent}=await import('./agent-overview.js');
       if(version===revision)await renderAgent(ui,page);
     }else if((ui.agentFeed||ui.manageContracts)&&page==='rebates'){
-      const [mod,listing]=await Promise.all([import('./profit.js'),api(ui.agentFeed?'/api/reconcile?directory=1':'/api/rebate-contracts?directory=1',{signal:ui.signal})]);
+      const [mod,listing]=await Promise.all([import('./profit.js'),api(ui.agentFeed?'/api/reconcile?directory=profit':'/api/rebate-contracts?directory=1',{signal:ui.signal})]);
       if(version!==revision)return;
       if(listing.source!=='qianchuan_agent')throw Error('读取代理商数据失败，请重新登录。');
-      const accounts=listing.accounts.map(r=>({account_id:r.advertiser_id,client:r.customer,product:'巨量千川'}));
+      const accounts=listing.accounts.map(r=>({account_id:r.advertiser_id,client:r.customer,product:'巨量千川',is_current:r.is_current,first_day:r.first_day,latest_day:r.latest_day,company_id:r.company_id}));
       const recent=listing.accounts.map(r=>r.latest_day).sort().at(-1);
-      root.innerHTML='<section class="stack"><p class="rc-origin">按千川全域消耗试算。平台返给凯美的金额，减去凯美返给客户的金额，才是试算利润。结果不入账。</p><div data-live-profit></div></section>';
+      root.innerHTML='<section class="stack"><p class="rc-origin">按千川全域消耗试算。默认合计增速与增量两项，扣点选填。结果只供试算，不入账。</p><div data-live-profit></div></section>';
       mod.mountProfit(root.querySelector('[data-live-profit]'),{...ui,agentFeed:true},accounts,ui.params.get('date')||recent);
     }else if(ui.agentFeed&&['credit','ad-check'].includes(page)&&ui.role==='viewer'){
       root.innerHTML='<section class="panel"><h2>'+esc(pageNames[page])+'</h2><p>当前账号仅可查看千川消耗，授信和文件核对由财务人员处理。</p><a class="btn" href="#reconcile">千川日耗核对</a></section>';
@@ -407,6 +407,9 @@ async function display(){
     }else if(page==='statements'){
       const {renderStatements}=await import('./statements.js');
       if(version===revision)await renderStatements(ui);
+    }else if(page==='mobile'&&!ui.demo){
+      const {renderAccess}=await import('./mobile-access.js');
+      if(version===revision)await renderAccess({...ui,feishuSSO:!!session.feishu_sso});
     }else if(page==='mobile'){
       const {renderMobile}=await import('./mobile.js');
       if(version===revision)await renderMobile({...ui,openAssistant:(id,text)=>disposeAssistant?.open(id,text)});
@@ -463,10 +466,14 @@ async function display(){
       dashboard(data,root);
     }else if(['groups','orders','inventory','settlements'].includes(page)){
       const {renderTrade}=await import('./trade.js');await renderTrade(page,ui);
+      if(page==='orders'&&!ui.demo&&(ui.agentFeed||ui.role==='admin')&&version===revision){
+        const {mountOrderReader}=await import('./order-reader.js');
+        if(version===revision)await mountOrderReader(ui);
+      }
     }else if(['ads','rebates','advances'].includes(page)){
       const {renderAds}=await import('./ads.js');await renderAds(page,ui);
     }else if(['fulfillment','cashdesk','connections'].includes(page)){
-      const {renderWorkflow}=await import('./workflow.js');await renderWorkflow(page,ui);
+      const {renderWorkflow}=await import('./workflow.js');await renderWorkflow(page,{...ui,openKey:provider=>disposeAssistant?.openKey(provider)});
       if(page==='connections'&&['finance','admin'].includes(ui.role)){
         const {renderFinanceControl}=await import('./finance_control.js');
         await renderFinanceControl(ui);
@@ -483,7 +490,7 @@ async function display(){
       const {renderProducts}=await import('./products.js');await renderProducts(page,ui);
     }
     if(version!==revision)return;
-    if(version===revision&&ui.agentFeed&&['orders','settlements','fulfillment','products','cashdesk','supplier','advances'].includes(page)){
+    if(version===revision&&ui.agentFeed&&['settlements','fulfillment','cashdesk','supplier'].includes(page)){
       const note=document.createElement('p');
       note.className='rc-source-note';
       note.textContent=pageNames[page]+'只显示已入库的真实记录。请以业务台账和对应来源的同步记录为准。';

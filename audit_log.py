@@ -9,6 +9,7 @@ import sqlite3
 
 CN=dt.timezone(dt.timedelta(hours=8))
 FIELDS="""id customer_bps void_at ref source_id sku order_id order_no group_code status qty warehouse owner client
+starts_on ends_on starts_at ends_at
 brand name account_id wallet_id date spend eligible balance observed_at amount side paid_on
 retail_total_cents cost_total_cents supply_total_cents retail_cents cost_cents supply_cents
 restock ar_amount ap_amount retail_amount occurred_on ending delta voucher deposit_ref
@@ -48,6 +49,9 @@ def init(db):
                 a.action,'历史日志','ok','','legacy-'||a.id FROM erp_audit a LEFT JOIN erp_users u
                 ON u.id=a.user_id ORDER BY a.id""")
             db.execute("INSERT INTO erp_settings VALUES('trace_migrated','1')")
+        # IF NOT EXISTS alone would retain old field lists on upgrades. Refresh
+        # only changed journal definitions, atomically with the write lock.
+        installed = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'log_*'"))
         for table in TABLES:
             columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')') if r[1] in FIELDS]
             if not columns:
@@ -58,13 +62,18 @@ def init(db):
                 old='NULL' if op=='INSERT' else image('OLD')
                 new='NULL' if op=='DELETE' else image('NEW')
                 changed='WHEN '+' OR '.join(f'OLD.{c} IS NOT NEW.{c}' for c in columns) if op=='UPDATE' else ''
-                db.execute(f"""CREATE TRIGGER IF NOT EXISTS log_{table}_{op} AFTER {op} ON {table} {changed}
+                name = f"log_{table}_{op}"
+                definition = f"""CREATE TRIGGER {name} AFTER {op} ON {table} {changed}
                   BEGIN INSERT INTO erp_trace(name,created_at,action,object,result,details,request_id)
                   VALUES(COALESCE((SELECT name FROM erp_trace_context WHERE id=1),'后台任务'),
                   strftime('%Y-%m-%dT%H:%M:%fZ','now'),'{op} {table}','{table}','ok',
                   json_object('before',{old},'after',{new}),
                   COALESCE((SELECT request_id FROM erp_trace_context WHERE id=1),lower(hex(randomblob(16)))));
-                  END""")
+                  END"""
+                if installed.get(name) != definition:
+                    if name in installed:
+                        db.execute(f"DROP TRIGGER {name}")
+                    db.execute(definition)
 
 def identify(env,name):
     env['erp.actor']=name

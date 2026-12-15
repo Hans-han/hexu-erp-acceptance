@@ -216,3 +216,8 @@
 .hxc-bar button{flex-shrink:0}
 .jp-profit .hxc-box .hxc-radio{display:inline-flex;flex-direction:row;align-items:center;gap:5px}
 .jp-profit .hxc-box .hxc-radio input[type=radio]{margin:0;width:16px;min-height:16px}
+
+.jp-profit .ap-trial:not([hidden]) { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px; margin:14px 0; }
+.ap-trial label:not([hidden]) { display:grid; gap:5px; font-weight:600; color:var(--muted); font-size:13px; max-width:100%; }
+.ap-trial input, .ap-trial select { min-width:0; max-width:100%; min-height:36px; }
+.ap-trial [hidden], .jp-profit .ap-trial[hidden] { display:none!important; }

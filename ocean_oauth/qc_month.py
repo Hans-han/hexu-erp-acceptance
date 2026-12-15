@@ -21,6 +21,7 @@ _BEIJING_TZ = dt.timezone(dt.timedelta(hours=8))
 _MONTH_RE = re.compile(r"^[0-9]{4}-[0-9]{2}$")
 _DAY_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _VALID_BASES = frozenset({"cost", "no_grant_cost", "agent_performance_cost"})
+_BPS_PER_WHOLE = 10_000
 BRAND_BIDDING_TYPE = "千川品牌竞价"
 
 
@@ -132,10 +133,10 @@ def _validate_policies(policies):
             raise MonthReportError("策略有效期日期无效") from None
         if d_from > d_to:
             raise MonthReportError("策略有效期起止倒置")
-        if basis not in _VALID_BASES:
+        if not isinstance(basis, str) or basis not in _VALID_BASES:
             raise MonthReportError("策略生效口径无效")
-        if type(rate_bps) is not int or not 0 <= rate_bps <= 100_000:
-            raise MonthReportError("策略费率bps无效")
+        if type(rate_bps) is not int or not 0 <= rate_bps <= _BPS_PER_WHOLE:
+            raise MonthReportError("对客返点费率须为 0 至 10000 的整数基点（0% 至 100%）")
         if not isinstance(contract_no, str) or not contract_no.strip():
             raise MonthReportError("策略合同号无效")
         validated.append(
@@ -162,6 +163,17 @@ def _resolve_day_policy(policies, company_id, day):
     if len(matches) > 1:
         return "冲突", None
     return "已确认", matches[0]
+
+
+def _validate_amounts(row, total, non_grant, extra, label):
+    # Recheck the collector's guarantees when loading archived snapshots.
+    # Validate each line before any account or day totals can hide discrepancies.
+    for field in (total, non_grant, "grant_cost", extra):
+        amount = row.get(field)
+        if type(amount) is not int or amount < 0:
+            raise MonthReportError(f"{label}金额须为非负整数")
+    if row[non_grant] + row["grant_cost"] != row[total]:
+        raise MonthReportError(f"{label}非赠款与赠款之和不等于总消耗")
 
 
 def _validate_snapshots_for_month(month, snapshots):
@@ -204,20 +216,26 @@ def _validate_snapshots_for_month(month, snapshots):
 
         seen_adv = set()
         for b in bids:
-            if not isinstance(b, dict) or type(b.get("advertiser_id")) is not int:
+            if not isinstance(b, dict) or any(
+                type(b.get(k)) is not int or b[k] <= 0 for k in ("advertiser_id", "company_id", "agent_id")
+            ):
                 raise MonthReportError("快照竞价行无效")
             if b.get("agent_id") != agent_id:
                 raise MonthReportError("快照竞价行代理商不匹配")
+            _validate_amounts(b, "stat_cost", "cash_cost", "roi2_cost", "竞价")
             adv_id = b["advertiser_id"]
             if adv_id in seen_adv:
                 raise MonthReportError("同日竞价快照存在重复账户")
             seen_adv.add(adv_id)
 
         for bl in bills:
-            if not isinstance(bl, dict):
+            if not isinstance(bl, dict) or any(
+                type(bl.get(k)) is not int or bl[k] <= 0 for k in ("adv_id", "company_id", "first_agent_id")
+            ):
                 raise MonthReportError("快照流水行无效")
             if bl.get("first_agent_id") != agent_id:
                 raise MonthReportError("快照流水行代理商不匹配")
+            _validate_amounts(bl, "cost", "no_grant_cost", "agent_performance_cost", "商务流水")
             if bl.get("attribution_date") != day:
                 raise MonthReportError("快照流水归因日期不匹配")
             uk = bl.get("unique_key")
@@ -628,7 +646,9 @@ def build_month(month, snapshots, policies):
                 total_fee_num += d_base_mf * pol["rate_bps"]
             base_mf = total_base_mf
             base_fen = _milli_to_fen(total_base_mf)
-            settled_fen = _half_up_div(total_fee_num, 10_000_000)
+            settled_fen = _half_up_div(total_fee_num, 1000 * _BPS_PER_WHOLE)
+            if not 0 <= settled_fen <= base_fen <= _milli_to_fen(c["bill_cost_mf"]):
+                raise MonthReportError("对客返点金额超出计费基数或客户总消耗，暂停月结")
         else:
             has_unconfirmed_policy = True
 
@@ -943,8 +963,16 @@ def _load_optional_policies(policies_path):
         raise MonthReportError("策略配置文件权限过宽")
     if st.st_uid not in (0, os.geteuid()):
         raise MonthReportError("策略配置文件属主无效")
+    def policy_object(pairs):
+        item = dict(pairs)
+        if len(item) != len(pairs):
+            raise MonthReportError("策略存在重复字段")
+        return item
+
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=policy_object)
+    except MonthReportError:
+        raise
     except (OSError, ValueError, UnicodeDecodeError):
         raise MonthReportError("策略配置格式无效") from None
     return _validate_policies(raw)

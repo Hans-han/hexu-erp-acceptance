@@ -6,6 +6,7 @@ with a single page or interpret a missing row as a deletion.
 """
 import argparse
 import datetime as dt
+import hashlib
 import json
 from decimal import Decimal
 import os
@@ -13,7 +14,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from jackyun_report import BJ_TZ, METHOD, TIME_FORMAT, TEXT_KEYS, _parse_qty, load_report, publish
+from jackyun_report import (BJ_TZ, METHOD, TIME_FORMAT, TEXT_KEYS, MAX_FILE_BYTES,
+                            _parse_qty, _write_atomic, load_report, publish)
 
 PAGE_SIZE = 100
 MAX_PAGES = 20
@@ -113,28 +115,138 @@ def merge_snapshot(previous, batch):
                                  rows=list(merged.values()), changed=changed))
 
 
-def refresh(previous, fetch):
+class PagingError(ValueError):
+    """Only fixed messages and counts are suitable for the service log."""
+
+
+class Pending(PagingError):
+    """A complete increment is not yet available; do not publish."""
+
+
+def _encode(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+
+
+def _save_progress(path, prev, end, rows, total):
+    # A private continuation is never a publishable inventory file.
+    part = dict(base=hashlib.sha256(_encode(prev)).hexdigest(), end=end, rows=rows, total=total)
+    part['checksum'] = hashlib.sha256(_encode(part)).hexdigest()
+    payload = _encode(part)
+    if len(payload) > MAX_FILE_BYTES or path.is_symlink():
+        raise PagingError('库存续传文件超限或路径异常，已保留旧快照')
+    _write_atomic(path, payload)
+
+
+def _resume(path, prev, latest):
+    if path.is_symlink():
+        raise PagingError('库存续传文件路径异常，已保留旧快照')
+    if not path.exists():
+        return None
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(MAX_FILE_BYTES + 1)
+        if len(raw) > MAX_FILE_BYTES:
+            raise ValueError
+        state = json.loads(raw)
+        if not isinstance(state, dict) or state.pop('checksum', '') != hashlib.sha256(_encode(state)).hexdigest():
+            raise ValueError
+        if state['base'] != hashlib.sha256(_encode(prev)).hexdigest():
+            path.unlink()
+            return None
+        rows = state['rows']
+        if (not ts(prev['end']) < ts(state['end']) <= latest or not isinstance(rows, list)
+                or (state['total'] is not None and type(state['total']) is not int)
+                or not 0 < len(rows) <= MAX_ITEMS or len(rows) % PAGE_SIZE):
+            raise ValueError
+        return state
+    except (KeyError, ValueError, TypeError, RecursionError):
+        path.unlink(missing_ok=True)
+        raise PagingError('库存续传记录已失效，保留旧快照，下轮重新读取') from None
+
+
+def refresh(previous, fetch, *, progress=None):
     prev = validate_catalog(previous)
-    # Overlap the last successful interval to handle timestamp boundaries.
     last = ts(prev['end'])
     start = max(ts(prev['start']), last - dt.timedelta(minutes=2))
-    end = min(now() - dt.timedelta(seconds=60), start + dt.timedelta(hours=23))
-    if end <= last:
+    latest = min(now() - dt.timedelta(seconds=60), start + dt.timedelta(hours=23))
+    if latest <= last:
         return prev
-    batch = dict(start=start.strftime(TIME_FORMAT), end=end.strftime(TIME_FORMAT), rows=[])
-    for index in range(MAX_PAGES):
+    state = _resume(progress, prev, latest) if progress is not None else None
+    end = ts(state['end']) if state else latest
+    remaining = MAX_PAGES
+    splits = 0
+
+    def read(index):
+        nonlocal remaining, total
+        if not remaining:
+            raise PagingError('库存查询已达本轮上限，保留旧快照')
+        remaining -= 1
         reply = fetch(dict(gmtModifiedStart=batch['start'], gmtModifiedEnd=batch['end'],
                            pageIndex=index, pageSize=PAGE_SIZE))
         if not isinstance(reply, dict) or str(reply.get('code')) != '200':
-            raise ValueError('库存查询未成功')
-        rows = reply['result']['data']['goodsStockQuantity']
-        if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
-            raise ValueError('库存列表格式无效')
-        batch['rows'].extend(rows)
-        if len(rows) < PAGE_SIZE:
-            batch['observed_at'] = now().strftime(TIME_FORMAT)
-            return merge_snapshot(prev, batch)
-    raise ValueError('增量分页未完成，保留原快照')
+            raise PagingError('库存查询未成功，请检查接口授权和额度')
+        result = reply.get('result')
+        data = result.get('data') if isinstance(result, dict) else None
+        items = data.get('goodsStockQuantity') if isinstance(data, dict) else None
+        if not isinstance(items, list) or len(items) > PAGE_SIZE:
+            raise PagingError('库存列表或分页结构无效，保留旧快照')
+        for source in (result, data):
+            if len(items) < PAGE_SIZE and str(source.get('hasNext', '')).lower() in ('true', '1'):
+                raise PagingError('库存短页仍有后续记录，保留旧快照')
+            reported = source.get('totalResults')
+            if reported is None:
+                continue
+            if not re.fullmatch('[0-9]{1,8}', str(reported)) or int(reported) > MAX_ITEMS:
+                raise PagingError('库存分页总数无效或超过上限，保留旧快照')
+            if total is not None and int(reported) != total:
+                raise PagingError('库存分页总数变化，保留旧快照')
+            total = int(reported)
+        if total is not None and len(items) != min(PAGE_SIZE, max(0, total - index * PAGE_SIZE)):
+            raise PagingError('库存页长度与总数不符，保留旧快照')
+        return [normalize(r) for r in items]
+
+    while True:
+        batch = dict(start=start.strftime(TIME_FORMAT), end=end.strftime(TIME_FORMAT),
+                     rows=state['rows'] if state else [])
+        rows = batch['rows']
+        total = state['total'] if state else None
+        index = len(rows) // PAGE_SIZE
+        if state:
+            # The upstream pages are offsets, so never continue blindly after a timer gap.
+            try:
+                for anchor in sorted({0, index - 1}):
+                    if read(anchor) != rows[anchor * PAGE_SIZE:(anchor + 1) * PAGE_SIZE]:
+                        raise PagingError('库存分页在续传期间发生变化，保留旧快照，下轮重查')
+            except PagingError:
+                progress.unlink(missing_ok=True)
+                raise
+        # Only a declared total can justify shortening a fresh query up front.
+        # Without it, read strictly in order and keep the exact window for the
+        # next run. A full final page alone never proves completeness.
+        while remaining:
+            page = read(index)
+            if (not state and index == 0 and splits < 2 and remaining > 0
+                    and total is not None and total >= (remaining + 1) * PAGE_SIZE
+                    and end - last > dt.timedelta(seconds=1)):
+                end = last + dt.timedelta(seconds=int((end - last).total_seconds()) // 2)
+                splits += 1
+                break
+            rows.extend(page)
+            if len(rows) > MAX_ITEMS:
+                raise PagingError('库存增量超出目录上限，保留旧快照')
+            if len(page) < PAGE_SIZE:
+                if total is not None and len(rows) != total:
+                    raise PagingError('库存分页不一致，保留旧快照')
+                batch['observed_at'] = now().strftime(TIME_FORMAT)
+                return merge_snapshot(prev, batch)
+            index += 1
+        else:
+            if progress is None:
+                raise PagingError('库存增量分页未完成，保留原快照')
+            # Validate the prefix against ownership and identity before staging it.
+            merge_snapshot(prev, dict(batch, observed_at=now().strftime(TIME_FORMAT)))
+            _save_progress(progress, prev, batch['end'], rows, total)
+            raise Pending(f'库存分页未完成，已暂存 {len(rows)} 条，保留旧快照，下轮续查')
 
 
 def run(args):
@@ -159,9 +271,20 @@ def run(args):
             raise ValueError('响应过大')
         return json.loads(p.stdout, parse_float=Decimal)
 
-    result = refresh(prev, fetch)
+    progress = path.with_name('.' + path.name + '.pending')
+    try:
+        result = refresh(prev, fetch, progress=progress)
+    except Pending as exc:
+        print(str(exc), '当前库存截至', prev['end'], file=sys.stderr)
+        return
+    except ValueError:
+        # An invalid continuation or changed source must never replay a bad prefix.
+        if not progress.is_symlink():
+            progress.unlink(missing_ok=True)
+        raise
     if result['end'] != prev['end']:
         publish(path, result, group_read=True)
+        progress.unlink(missing_ok=True)
     print('inventory through', result['end'], 'rows', len(result['rows']), 'changed', result['changed'])
 
 
@@ -172,6 +295,9 @@ if __name__ == '__main__':
     parser.add_argument('--until', required=True)
     try:
         run(parser.parse_args())
+    except PagingError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)
     except Exception as exc:
         print('库存增量未发布，请检查调用额度、授权和数据完整性', type(exc).__name__, file=sys.stderr)
         raise SystemExit(1)

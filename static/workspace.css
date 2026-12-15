@@ -33,13 +33,13 @@
 #app .module-root .table-wrap tbody tr:hover{background:#edf7f2}
 #app .module-root .table-wrap th{background:#edf3f1;color:#39564e}
 #app .module-root .table-wrap td{font-variant-numeric:tabular-nums}
-#app[data-view=board]{--paper:#0b1424;--line:#314458;--forest:#51dfbf;--soft:#1c3547;--ink:#edf7ff;color:var(--ink)}
-#app[data-view=board] :is(.topbar,#module-nav,#workspace-tabs,.workspace-tab.selected){background:#132237;color:#cedbea}
-#app[data-view=board] :is(.crumb,.crumb strong,.top-date,.workspace-tab,.workspace-tab button,.mobile-menu,.loading-row){color:#c0d1e1}
-#app[data-view=board] .workspace-tab:hover{background:#213750}
-#app[data-view=board] #row-density{display:none}
-#app[data-view=board] .page-heading button{background:#1b3148;color:#96f2db;border-color:#345465}
-#app[data-view=board] .error-panel{color:#253a42}
+#app[data-view=board]:has(.order-board){--paper:#0b1424;--line:#314458;--forest:#51dfbf;--soft:#1c3547;--ink:#edf7ff;color:var(--ink)}
+#app[data-view=board]:has(.order-board) :is(.topbar,#module-nav,#workspace-tabs,.workspace-tab.selected){background:#132237;color:#cedbea}
+#app[data-view=board]:has(.order-board) :is(.crumb,.crumb strong,.top-date,.workspace-tab,.workspace-tab button,.mobile-menu,.loading-row){color:#c0d1e1}
+#app[data-view=board]:has(.order-board) .workspace-tab:hover{background:#213750}
+#app[data-view=board]:has(.order-board) #row-density{display:none}
+#app[data-view=board]:has(.order-board) .page-heading button{background:#1b3148;color:#96f2db;border-color:#345465}
+#app[data-view=board]:has(.order-board) .error-panel{color:#253a42}
 @media(min-width:901px){
   #app .shell-content{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto 1fr;align-content:start}
   #app .topbar{grid-area:1/2;justify-self:end;padding-left:8px}
@@ -61,7 +61,7 @@
 #app.wall-mode .order-board .ob-list{max-height:calc(100vh - 300px)}
 #app[data-view=board] .page-heading{flex-wrap:wrap;gap:8px}
 #app[data-view=board] .page-heading>div:first-child{margin-right:auto}
-#app[data-view=board] .page-heading button:hover{background:#27455e}
+#app[data-view=board]:has(.order-board) .page-heading button:hover{background:#27455e}
 /* A wide audit table must scroll inside its panel, without stretching the filters. */
 #audit-filter{grid-template-columns:minmax(0,1fr)}
 #audit-filter > *{min-width:0}

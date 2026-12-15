@@ -358,7 +358,8 @@ export async function renderAds(page, ui) {
       (page==='ads' ? input('余额截至','balance_date',balanceDay,esc,'date') : '') +
       '<button type="submit" class="btn secondary">查询</button></form><div class="actions">'+primary+'</div></div>' +
       (client?'<p>仅看 '+esc(client)+'　<a href="#advances?date='+esc(day)+'">查看全部客户</a></p>':'')+
-      (page==='ads' ? drawReport(result,ui) : page==='rebates'?drawRebates(result,ui):drawAdvances(result,ui));
+      (page==='ads' ? drawReport(result,ui) : page==='rebates'?drawRebates(result,ui):(!result.rows.length&&!ui.demo ?
+      panel('未查到垫款流水','截至 '+esc(day)+'，所选范围尚无已登记的垫款。金额未知。','<p>请核对垫款单号、实际付款日、本金、约定回款日和逐笔回款凭证。千川消耗仅作客户与账户核对，不能据此认定已垫款。</p><a class="text-link" href="#ads">查看客户与账户 →</a>') : drawAdvances(result,ui)));
     if(page==='rebates'){
       const {mountProfit}=await import('./profit.js');
       if(version!==serial || !root.contains(view))return;

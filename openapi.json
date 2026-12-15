@@ -1387,10 +1387,11 @@
             "schema": {
               "type": "string",
               "enum": [
-                "1"
+                "1",
+                "profit"
               ]
             },
-            "description": "单独传 1 读取授权范围内的千川账户目录。返回 demo 与 accounts，含 advertiser_id、customer 和 latest_day（未报为 null），不含金额。"
+            "description": "授权代理商可单独传 profit 查看分期归属目录。单独传 1 读取授权范围内的千川账户目录。返回 demo 与 accounts，含 advertiser_id、customer 和 latest_day（未报为 null），不含金额。"
           }
         ],
         "description": "closed 为真时只供核对，已关闭期间禁止更正或过账。指定代理商读者另返回 source=qianchuan_agent。cost_cents 为当日全域，bid_cents 为当日竞价，均以分计，不能相加，且不可过账。"
@@ -1784,7 +1785,7 @@
             "csrf": []
           }
         ],
-        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。参照期消耗确认为 0 时 policy_pending 为真，scenarios 提供两种七折试算，正式利润及版本为空，政策确认前不可保存。传入 algorithm=auto_2026、client、product、account_id（可为空）和 as_of 即可自动试算。自选周期需一并提供 ref_start、ref_end、start、end。仅适用于 2026 年激励期。素材和对客参数由服务端匹配，缺项以 null 和 issues 说明。自动结果始终不提供可保存版本。"
+        "description": "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。参照期消耗确认为 0 时 policy_pending 为真，scenarios 提供两种七折试算，正式利润及版本为空，政策确认前不可保存。传入 algorithm=auto_2026、client、product、account_id（可为空）和 as_of 即可自动试算。自选周期需一并提供 ref_start、ref_end、start、end。仅适用于 2026 年激励期。代理商传 rebate_basis=growth_increment 仅计增速及增量，不另加素材。对客扣点可选 supplement_customer_bps（整数基点 0 至 10000），有效合同优先。缺项以 null 和 issues 说明。自动结果不提供可保存版本。"
       }
     },
     "/api/ads/profits": {
@@ -3544,6 +3545,17 @@
             }
           },
           {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "jackyun"
+              ]
+            },
+            "description": "在获授权的内部会话只读查看吉客云销售单。只支持 q 和 offset，每页 50 条，独立于 ERP 账本。"
+          },
+          {
             "name": "snapshot",
             "in": "query",
             "schema": {
@@ -3689,7 +3701,8 @@
               }
             }
           }
-        }
+        },
+        "description": "选用库存时在商品上提交 jackyun_binding 对象，ownerId、warehouseId、skuId、quantityId、unitName 均为快照原始字符串。手工录入不自动匹配库存。"
       }
     },
     "/api/trade/stock": {
@@ -3728,8 +3741,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "include_jackyun",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
-        ]
+        ],
+        "description": "不指定 sku 时传 include_jackyun=1 可读取已配置的库存快照。"
       },
       "post": {
         "summary": "/api/trade/stock",
@@ -4903,7 +4925,8 @@
               }
             }
           }
-        }
+        },
+        "description": "选用库存时在商品上提交 jackyun_binding 对象，ownerId、warehouseId、skuId、quantityId、unitName 均为快照原始字符串。手工录入不自动匹配库存。"
       }
     },
     "/api/trade/status": {

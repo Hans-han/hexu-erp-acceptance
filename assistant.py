@@ -68,7 +68,13 @@ def secure_transport(environ):
 def byok_allowed(who, demo, environ=None):
     if demo or os.getenv('ERP_ASSISTANT_BYOK', '0') != '1':
         return False
-    if not who or who['role'] != 'admin':
+    if not who:
+        return False
+    reader = os.getenv('ERP_ASSISTANT_READER','').strip()
+    if who['role'] != 'admin' and not (
+        reader and who['role'] == 'viewer' and 'name' in who.keys() and
+        who['name'] == reader == os.getenv('ERP_AGENT_READER') and reader not in wb.AGENTS
+    ):
         return False
     if 'ad_scoped' in who.keys() and who['ad_scoped']:
         return False
@@ -82,6 +88,8 @@ def options(who, demo, environ=None):
     if demo:
         models.append(dict(id='mock', label='模拟模型（离线）', configured=True))
     for entry in llm_provider.models():
+        if os.getenv('ERP_LLM_SOCKET') and entry['id'] not in ('deepseek','openai'):
+            continue
         entry['configured'] = allowed
         models.append(entry)
     import agent_read

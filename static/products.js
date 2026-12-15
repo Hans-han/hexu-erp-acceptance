@@ -135,6 +135,139 @@ async function draw(canvas, info, ui) {
   ctx.fillStyle=accent;textBlock(ctx,skuLine,52,footerTop+41,796,21,25);
 }
 
+// Keep warehouse quantities separate. A SKU can have multiple records and units.
+function showWarehouseProducts(host,snapshot,state,e) {
+  const {rows,end,observed_at}=snapshot, size=12;
+  const text=value=>e(String(value??'') || '未提供');
+  const quantity=(value,unit)=>value==null?'未提供':text(value)+(unit?' '+e(unit):'');
+  const warehouses=new Map(rows.map(r=>[r.warehouseId,r.warehouseName || r.warehouseCode || r.warehouseId]));
+  const cutoff=Date.parse(end.replace(' ','T')+'+08:00');
+  const stale=!Number.isFinite(cutoff) || Date.now()-cutoff>4*3600000;
+  const searchable=rows.map(r=>[r.goodsName,r.goodsNo,r.skuName,r.skuBarcode,r.skuId,
+    r.warehouseName,r.warehouseCode,r.warehouseId,r.ownerName].join(' ').toLowerCase());
+  const record=r=>{
+    const test=/测试|test/i.test(r.warehouseName+' '+r.warehouseCode);
+    const fields=[['商品名称',r.goodsName],['货号',r.goodsNo],['条码',r.skuBarcode],['SKU ID',r.skuId],
+      ['规格',r.skuName],['单位',r.unitName],['仓库',r.warehouseName],['仓码',r.warehouseCode],
+      ['仓库 ID',r.warehouseId],['货主',r.ownerName],['库存记录 ID',r.quantityId],['采集时间（北京）',observed_at]];
+    return '<details class="wc-row"><summary class="wc-grid"><span><strong>'+text(r.goodsName)+
+      '</strong><small>货号 '+text(r.goodsNo)+'</small></span><span>'+text(r.skuName)+
+      '<small>条码 '+text(r.skuBarcode)+'</small><small>SKU '+text(r.skuId)+'</small></span><span>'+
+      text(r.warehouseName)+'<small>仓码 '+text(r.warehouseCode)+'</small>'+
+      (test?'<small class="wc-warn">测试仓，请复核</small>':'')+'</span>'+
+      '<span class="wc-qty"><small>当前库存</small>'+quantity(r.currentQuantity,r.unitName)+'</span>'+
+      '<span class="wc-qty'+(r.useQuantity<0?' wc-warn':'')+'"><small>正品可用</small><strong>'+
+      quantity(r.useQuantity,r.unitName)+'</strong></span><span class="wc-toggle">详情</span></summary>'+
+      '<dl>'+fields.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+text(v)+'</dd></div>').join('')+'</dl></details>';
+  };
+  host.innerHTML='<div class="prod-searchbar"><div><h2>吉客云商品</h2><small class="muted">同步至 '+
+    text(end)+'（北京） · 仅展示库存中已有的商品，按仓库分列</small>'+
+    (stale?'<small class="wc-warn">超过 4 小时未更新，请复核库存</small>':'')+'</div>'+
+    '<button type="button" class="btn secondary" data-wc-refresh>刷新</button></div>'+
+    '<form class="wc-filters"><label>搜索商品<input name="q" type="search" maxlength="150" placeholder="商品名、规格、货号、条码或 SKU"></label>'+
+    '<label>仓库<select name="warehouse"><option value="">全部仓库</option>'+
+    [...warehouses].map(([id,name])=>'<option value="'+e(id)+'">'+e(name)+' · '+e(id)+'</option>').join('')+
+    '</select></label><button class="btn primary">查询</button><button type="reset" class="btn secondary">重置</button></form>'+
+    '<div class="wc-pages"><span role="status"></span><button type="button" class="btn secondary" data-prev>上一页</button>'+
+    '<button type="button" class="btn secondary" data-next>下一页</button></div><div class="wc-results"></div>'+
+    '<div class="wc-pages wc-bottom"><span></span><button type="button" class="btn secondary">上一页</button>'+
+    '<button type="button" class="btn secondary">下一页</button></div>';
+  const form=host.querySelector('form'), {q,warehouse}=form.elements;
+  const prev=host.querySelector('[data-prev]'),next=host.querySelector('[data-next]');
+  const bottom=host.querySelector('.wc-bottom'), [back,forward]=bottom.querySelectorAll('button');
+  q.value=state.query||'';
+  warehouse.value=warehouses.has(state.warehouse)?state.warehouse:'';
+  let matches=[];
+  function render(index) {
+    const pages=Math.max(1,Math.ceil(matches.length/size));
+    state.page=Math.max(0,Math.min(index,pages-1));
+    host.querySelector('[role=status]').textContent=new Set(matches.map(r=>r.skuId)).size+' 个 SKU · '+
+      matches.length+' 条仓库记录 · 第 '+(state.page+1)+' / '+pages+' 页';
+    bottom.hidden=pages===1;
+    bottom.querySelector('span').textContent='第 '+(state.page+1)+' / '+pages+' 页';
+    back.disabled=prev.disabled=!state.page;
+    forward.disabled=next.disabled=state.page+1>=pages;
+    host.querySelector('.wc-results').innerHTML=matches.length?
+      '<div class="wc-grid wc-heading"><span>商品 / 货号</span><span>规格 / 条码 / SKU</span><span>仓库</span>'+
+      '<span>当前库存</span><span>正品可用</span><span></span></div>'+
+      matches.slice(state.page*size,(state.page+1)*size).map(record).join(''):
+      '<p class="empty">没有匹配商品，请调整关键词或仓库筛选。</p>';
+  }
+  function filter(index=0) {
+    state.query=q.value;
+    state.warehouse=warehouse.value;
+    const terms=q.value.toLowerCase().trim().split(/\s+/);
+    matches=rows.filter((r,i)=>(!warehouse.value || r.warehouseId===warehouse.value) &&
+      terms.every(t=>searchable[i].includes(t)));
+    render(index);
+  }
+  form.onsubmit=event=>{event.preventDefault();filter();};
+  form.onreset=event=>{event.preventDefault();q.value=warehouse.value='';filter();};
+  q.oninput=warehouse.onchange=()=>filter();
+  prev.onclick=()=>render(state.page-1);
+  next.onclick=()=>render(state.page+1);
+  bottom.onclick=event=>{
+    if(event.target!==back && event.target!==forward)return;
+    render(state.page+(event.target===back?-1:1));
+    host.querySelector('.wc-results').scrollIntoView({block:'start'});
+  };
+  filter(state.page||0);
+}
+
+async function productSources(ui,frame,loadManual) {
+  if(ui.demo)return loadManual();
+  if(!document.getElementById('warehouse-products-css')){
+    const style=document.createElement('link');
+    style.id='warehouse-products-css';style.rel='stylesheet';style.href='/static/product-catalog.css';
+    document.head.append(style);
+  }
+  const state=ui.tabState.warehouseProducts??={};
+  const tabs=document.createElement('div'),catalog=document.createElement('section');
+  tabs.className='prod-tabs';
+  tabs.innerHTML='<button type="button">吉客云商品 · 只读</button><button type="button">ERP 档案与海报</button>';
+  catalog.className='panel prod-module wc-catalog';
+  frame.before(tabs,catalog);
+  let manualLoaded=false,stockLoaded=false;
+  async function loadStock(){
+    stockLoaded=true;
+    catalog.innerHTML='<p role="status">正在读取吉客云库存…</p>';
+    let data;
+    try{data=await ui.api('/api/trade/stock?include_jackyun=1');}catch{data={report_error:true};}
+    if(!catalog.isConnected || ui.signal.aborted)return;
+    const report=data.jackyun;
+    if(report?.kind==='inventory' && report.rows?.length){
+      showWarehouseProducts(catalog,report,state,ui.esc);
+    }else{
+      const reason=data.report_error?'暂时无法读取吉客云库存，请稍后重试。':
+        '暂无完整的吉客云库存快照，请联系管理员检查同步状态。';
+      catalog.innerHTML='<p role="status">'+reason+'</p><button class="btn secondary" data-wc-refresh>重新读取</button>';
+    }
+    catalog.querySelector('[data-wc-refresh]').onclick=loadStock;
+  }
+  async function select(manual) {
+    state.manual=manual;
+    frame.hidden=!manual;
+    catalog.hidden=manual;
+    [...tabs.children].forEach((button,i)=>{
+      const active=manual===(i===1);
+      button.classList.toggle('is-active',active);
+      button.setAttribute('aria-pressed',String(active));
+    });
+    if(!manual && !stockLoaded)return loadStock();
+    if(manual && !manualLoaded){
+      manualLoaded=true;
+      frame.textContent='正在读取 ERP 商品档案…';
+      try{await loadManual();}catch{
+        manualLoaded=false;
+        frame.textContent='商品档案暂时无法读取，请重新点击「ERP 档案与海报」重试。';
+      }
+    }
+  }
+  tabs.firstElementChild.onclick=()=>select(false);
+  tabs.lastElementChild.onclick=()=>select(true);
+  await select(!!state.manual);
+}
+
 export async function renderProducts(page,ui) {
   if (!document.getElementById('product-module-css')) {
     const style=document.createElement('link');
@@ -403,6 +536,8 @@ export async function renderProducts(page,ui) {
       mode='';await fresh();status(type==='poster'?'已保存海报新版本':'已保存');
     }catch(err){status(err.message);}finally{pending=false;if(button)button.disabled=false;}
   });
-  try {groupRows=(await ui.api('/api/trade/groups')).rows;} catch { groupError=true; }
-  await fresh();
+  await productSources(ui,frame,async()=>{
+    try {groupRows=(await ui.api('/api/trade/groups')).rows;} catch { groupError=true; }
+    await fresh();
+  });
 }

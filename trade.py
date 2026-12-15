@@ -1,6 +1,7 @@
 """Distribution management. All monetary values are integer fen, all dates are Beijing business dates."""
 import csv
 import datetime as dt
+import os
 import io
 import json
 import re
@@ -139,6 +140,17 @@ def init(db):
         PRIMARY KEY(group_code,sku),
         FOREIGN KEY(sku,warehouse,owner) REFERENCES tr_stock(sku,warehouse,owner)
     );
+    CREATE TABLE IF NOT EXISTS tr_item_jackyun(
+        group_code TEXT NOT NULL,
+        sku TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        warehouse_id TEXT NOT NULL,
+        sku_id TEXT NOT NULL,
+        quantity_id TEXT NOT NULL,
+        unit_name TEXT NOT NULL,
+        PRIMARY KEY(group_code, sku),
+        FOREIGN KEY(group_code, sku) REFERENCES tr_items(group_code, sku)
+    );
     CREATE TABLE IF NOT EXISTS tr_orders(
         id INTEGER PRIMARY KEY, source_id TEXT NOT NULL UNIQUE, order_no TEXT NOT NULL, line_no TEXT NOT NULL,
         group_code TEXT NOT NULL, sku TEXT NOT NULL, warehouse TEXT NOT NULL, owner TEXT NOT NULL,
@@ -233,7 +245,80 @@ def record_recognition(db,order_id,effective_on):
                        (order_id,side,effective_on))
 
 
-def group_item(db, data, code, brand):
+def _norm_jky_str(value):
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip()
+
+
+def _jky_id(value, label):
+    text = value.strip() if isinstance(value, str) else ""
+    if not text or len(text) > 120 or any(ord(ch) < 32 for ch in text):
+        raise ValueError(f"{label}缺失或无效")
+    return text
+
+
+def _load_jackyun_snapshot(db):
+    from jackyun_report import load_report
+    path = os.getenv("ERP_JKY_INVENTORY_FILE", "").strip()
+    mode = db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()
+    if not path or not mode or mode[0] != "production":
+        raise ValueError("未配置正式吉客云库存，无法绑定")
+    try:
+        snapshot = load_report(path)
+    except (ValueError, OSError, RecursionError):
+        raise ValueError("吉客云库存快照暂不可用，请刷新后再选") from None
+    if snapshot.get("kind") != "inventory":
+        raise ValueError("吉客云库存快照类型有误")
+    return snapshot["rows"]
+
+
+def verify_jackyun_binding(db, data, sku, warehouse, jackyun_rows=None):
+    binding = data.get("jackyun_binding")
+    if binding is None:
+        return None
+    if not isinstance(binding, dict):
+        raise ValueError("吉客云绑定信息格式有误")
+    owner_id = _jky_id(binding.get("ownerId"), "吉客云货主 ID")
+    warehouse_id = _jky_id(binding.get("warehouseId"), "吉客云仓库 ID")
+    sku_id = _jky_id(binding.get("skuId"), "吉客云规格 ID")
+    req_quantity_id = _jky_id(binding.get("quantityId"), "吉客云库存标识")
+    req_unit_name = _jky_id(binding.get("unitName"), "吉客云库存单位")
+    rows_data = _load_jackyun_snapshot(db) if jackyun_rows is None else jackyun_rows
+    matches = [
+        r for r in rows_data
+        if isinstance(r, dict)
+        and _norm_jky_str(r.get("ownerId")) == owner_id
+        and _norm_jky_str(r.get("warehouseId")) == warehouse_id
+        and _norm_jky_str(r.get("skuId")) == sku_id
+    ]
+    if not matches:
+        raise ValueError("吉客云库存快照中未找到对应的货主、仓库与规格记录")
+    if len(matches) > 1:
+        raise ValueError("吉客云库存快照存在多条匹配或单位歧义，不可自动绑定")
+    snap = matches[0]
+    snap_quantity_id = _jky_id(snap.get("quantityId"), "快照库存标识")
+    snap_unit_name = _jky_id(snap.get("unitName"), "快照库存单位")
+    if req_quantity_id != snap_quantity_id:
+        raise ValueError("吉客云库存记录标识已变化，请重新选择")
+    if req_unit_name != snap_unit_name:
+        raise ValueError("吉客云库存单位已变化，请重新核对")
+    valid_skus = {v for v in (_norm_jky_str(snap.get("skuBarcode")), _norm_jky_str(snap.get("skuId"))) if v}
+    valid_whs = {v for v in (_norm_jky_str(snap.get("warehouseName")), _norm_jky_str(snap.get("warehouseCode")), _norm_jky_str(snap.get("warehouseId"))) if v}
+    if sku not in valid_skus:
+        raise ValueError("商品 SKU 与所选吉客云库存记录不一致")
+    if warehouse not in valid_whs:
+        raise ValueError("履约仓与所选吉客云库存记录不一致")
+    return {
+        "owner_id": owner_id,
+        "warehouse_id": warehouse_id,
+        "sku_id": sku_id,
+        "quantity_id": snap_quantity_id,
+        "unit_name": snap_unit_name,
+    }
+
+
+def group_item(db, data, code, brand, jackyun_rows=None):
     sku = text_field(data, "sku", "SKU")
     name = text_field(data, "name", "商品名")
     kind = data.get("kind", "代发")
@@ -249,9 +334,22 @@ def group_item(db, data, code, brand):
     stock = db.execute("SELECT kind FROM tr_stock WHERE sku=? AND warehouse=? AND owner=?", (sku,warehouse,owner)).fetchone()
     if stock and stock["kind"] != kind:
         raise ValueError("仓库货主和库存类型冲突")
+    verified = verify_jackyun_binding(db, data, sku, warehouse, jackyun_rows=jackyun_rows)
+    if verified and db.execute(
+        "SELECT 1 FROM tr_item_jackyun WHERE group_code=? AND owner_id=? AND warehouse_id=? AND sku_id=?",
+        (code, verified["owner_id"], verified["warehouse_id"], verified["sku_id"]),
+    ).fetchone():
+        raise ValueError("该团已绑定此吉客云商品，请核对原商品条码")
     db.execute("INSERT OR IGNORE INTO tr_stock(sku,warehouse,owner,kind) VALUES(?,?,?,?)", (sku,warehouse,owner,kind))
     db.execute("INSERT INTO tr_items VALUES(?,?,?,?,?,?,?,?)",
                (code,sku,name,retail,supply,cost,warehouse,owner))
+    if verified:
+        db.execute(
+            """INSERT INTO tr_item_jackyun(group_code,sku,owner_id,warehouse_id,sku_id,quantity_id,unit_name)
+               VALUES(?,?,?,?,?,?,?)""",
+            (code, sku, verified["owner_id"], verified["warehouse_id"], verified["sku_id"],
+             verified["quantity_id"], verified["unit_name"]),
+        )
     return {"sku":sku}
 
 
@@ -276,10 +374,13 @@ def create_group(db,data):
         raise ValueError("单次最多登记 100 个商品")
     db.execute("INSERT INTO tr_groups VALUES(?,?,?,?,?,?,?,?,?)",(code,name,client,brand,start,end,mechanism,ar,ap))
     db.execute("INSERT INTO tr_windows VALUES(?,?,?)",(code,start_at,end_at))
+    jackyun_rows = None
     for item in items:
         if not isinstance(item,dict):
             raise ValueError("团商品格式有误")
-        group_item(db,item,code,brand)
+        if item.get("jackyun_binding") is not None and jackyun_rows is None:
+            jackyun_rows = _load_jackyun_snapshot(db)
+        group_item(db,item,code,brand,jackyun_rows=jackyun_rows)
     return {"code":code}
 
 
@@ -801,6 +902,18 @@ def groups(db):
         key=(rule["group_code"],rule["sku"])
         if key not in active and rule["effective_at"]<=when:
             active[key]=promotions.public(rule)
+    bindings = {
+        (r["group_code"], r["sku"]): {
+            "ownerId": r["owner_id"],
+            "warehouseId": r["warehouse_id"],
+            "skuId": r["sku_id"],
+            "quantityId": r["quantity_id"],
+            "unitName": r["unit_name"],
+        }
+        for r in db.execute(
+            "SELECT group_code,sku,owner_id,warehouse_id,sku_id,quantity_id,unit_name FROM tr_item_jackyun"
+        )
+    }
     for item in rows(db,"""SELECT i.*,COALESCE(q.orders,0) AS orders,COALESCE(q.qty,0) AS qty,
         COALESCE(q.gift_qty,0) AS gift_qty,COALESCE(q.refunded_qty,0) AS refunded_qty,
         COALESCE(q.sales,0) AS sales,COALESCE(q.missing_retail,0) AS missing_retail
@@ -813,6 +926,7 @@ def groups(db):
         FROM tr_lines o JOIN tr_promo_orders p ON p.order_id=o.id WHERE o.rank>=0 GROUP BY o.group_code,o.sku
         ) q ON q.group_code=i.group_code AND q.sku=i.sku ORDER BY i.sku"""):
         item["mechanism_rule"]=active.get((item["group_code"],item["sku"]))
+        item["jackyun_binding"]=bindings.get((item["group_code"],item["sku"]))
         by_code[item["group_code"]]["items"].append(item)
     return result
 

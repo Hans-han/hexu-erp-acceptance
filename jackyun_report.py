@@ -34,8 +34,8 @@ def _validate_window(start, end):
 
 
 def _parse_qty(value):
-    if isinstance(value, str) and re.fullmatch(r'-?[0-9]{1,16}', value):
-        value = int(value)
+    if isinstance(value, str) and re.fullmatch(r'-?[0-9]{1,16}(?:[.]0{1,16})?', value):
+        value = int(value.partition('.')[0])
     if isinstance(value, Decimal) and value.is_finite() and abs(value) < 2**53 and value == value.to_integral_value():
         value = int(value)
     if value is None or (type(value) is int and abs(value) < 2**53):
@@ -130,13 +130,19 @@ def load_report(path):
 
 def publish(path, report, *, group_read=False):
     clean = _validate_report(report)
-    payload = json.dumps(clean, ensure_ascii=False, indent=2).encode('utf-8')
+    formatting = {'separators': (',', ':')} if clean.get('kind') == 'inventory' else {'indent': 2}
+    payload = json.dumps(clean, ensure_ascii=False, **formatting).encode('utf-8')
     target = Path(path)
     if len(payload) > MAX_FILE_BYTES or not str(path).strip() or target.is_symlink():
         raise ValueError('报告体积或路径无效')
     if not clean['rows']:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(target, payload, group_read=group_read)
+    return True
+
+
+def _write_atomic(target, payload, *, group_read=False):
     fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix='.jackyun_report_', suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as f:
@@ -145,7 +151,6 @@ def publish(path, report, *, group_read=False):
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_name, target)
-        return True
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
