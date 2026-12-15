@@ -1,0 +1,75 @@
+.fx-root,.fx-sheet{font-variant-numeric:tabular-nums}
+.fx-root .fx-totals{display:grid;grid-template-columns:1.2fr 1.1fr 1fr 1fr auto;align-items:center;padding:22px 18px;gap:0}
+.fx-totals>div{display:grid;gap:8px;min-width:0;padding-inline:18px;border-left:1px solid #e4ece8}
+.fx-totals>div:first-child{padding-left:4px;border:0}
+.fx-totals>div>span,.fx-unknown,.fx-filters h2 span,.fx-lock{color:#637872;font-size:12px;font-weight:400}
+.fx-totals strong{color:#163d35;font-weight:650;font-size:clamp(17px,1.45vw,22px);line-height:1.2;white-space:nowrap}
+.fx-totals strong.fx-unread{display:flex;align-items:center;gap:5px;color:#996015;font-weight:550;font-size:15px;line-height:1.55}
+.fx-root .fx-overdue,.fx-root .fx-overdue b{color:#ac493b}
+.fx-root .fx-filters,.fx-root .fx-actions,.fx-lock,.fx-lookup{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.fx-root .fx-filters{justify-content:space-between}
+.fx-root .fx-filters h2{display:flex;align-items:center;gap:10px;margin:0}
+.fx-root .fx-actions{max-width:100%}
+.fx-root .fx-search{position:relative;display:flex;align-items:center;flex:1 1 175px;min-width:120px}
+.fx-root .fx-search svg{position:absolute;left:10px;color:#69807a;pointer-events:none}
+.fx-root .fx-search input{width:100%;min-width:0;padding-left:32px}
+.fx-root .fx-actions select{width:auto}
+.fx-root .fx-table td b{font-weight:550}
+.fx-root .fx-table td small{display:block;font-size:12px;color:#657b76;font-weight:400;margin-top:4px}
+.fx-root .fx-table td:last-child,.fx-root .fx-table th:last-child{text-align:right}
+.fx-root .fx-table td:last-child .btn{padding-inline:0}
+.fx-root .fx-caption{color:#607570;font-size:12px;margin:0;padding:12px 20px 15px}
+.fx-lock{gap:5px}
+.fx-sheet{display:grid;align-content:start;min-width:0;font-size:14px;line-height:1.65}
+.fx-sheet h3{margin:12px 0 8px;font-size:15px;color:#183c35}
+.fx-sheet p{margin:0 0 14px;color:#56716b;font-size:13px}
+.fx-sheet dl{margin:0 0 16px;display:grid;grid-template-columns:auto 1fr;gap:0 16px;padding-bottom:12px;border-bottom:1px solid #e4ece8}
+.fx-sheet dt,.fx-sheet dd{padding:6px 0}
+.fx-sheet dt{color:#59716b}
+.fx-sheet dd{margin:0;text-align:right;font-weight:550;overflow-wrap:anywhere}
+.fx-sheet .fx-balance,.fx-sheet .fx-note{border-radius:10px;background:#eff6f3;padding:16px;margin-bottom:18px;color:#215849}
+.fx-sheet .fx-balance strong{font-size:26px;color:#104e41}
+.fx-sheet .fx-lookup{margin:0 0 8px 0;font-size:13px;justify-content:space-between;color:#5b746f}
+.fx-sheet .fx-lookup input{min-width:0;flex:1 1 150px}
+.fx-sheet .fx-sale{display:grid;grid-template-columns:1fr auto 16px;text-align:left;align-items:center;gap:8px;padding:14px 4px;background:transparent;color:#193b34;border:0;border-bottom:1px solid #e0eae6;cursor:pointer;line-height:1.55}
+.fx-sheet .fx-sale b,.fx-sheet .fx-sale strong{font-size:14px;font-weight:550}
+.fx-sheet .fx-sale small{display:block;color:#59706b;font-size:12px}
+.fx-sheet .fx-sale:hover{background:#f3f8f5}
+@media(max-width:1120px){
+ .fx-root .fx-totals{padding:18px 14px}
+ .fx-totals>div{padding-inline:12px}
+ .fx-root .fx-table :is(th,td){padding-inline:10px}
+}
+@media(max-width:930px){
+ .fx-root .fx-totals{grid-template-columns:1fr 1fr auto;row-gap:14px}
+ .fx-totals>div:nth-child(3){border:0;padding-left:4px}
+ .fx-totals>div:nth-child(1),.fx-totals>div:nth-child(2){grid-row:1}
+ .fx-totals>div:nth-child(3),.fx-totals>div:nth-child(4){grid-row:2}
+ .fx-totals>.btn{grid-column:3;grid-row:1/3}
+ .fx-root .fx-table .fx-secondary{display:none}
+}
+@media(max-width:650px){
+ .fx-root .fx-totals{grid-template-columns:1fr 1fr;padding:16px 12px 8px;gap:12px 0}
+ .fx-root .fx-totals>.btn{grid-column:1/-1;grid-row:3;justify-self:start;padding-left:4px}
+ .fx-root .fx-actions{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto}
+ .fx-root .fx-search{grid-column:1/-1}
+ .fx-root .fx-actions select{width:100%}
+ .fx-root .fx-lock{grid-column:1/-1}
+ .fx-root .fx-table{min-width:0;width:100%;white-space:normal}
+ .fx-root .fx-table .num{white-space:nowrap}
+ .fx-root .fx-table :is(th,td){padding-inline:6px;font-size:12px}
+ .fx-root .fx-table :is(th,td):first-child{white-space:normal;padding-left:10px}
+ .fx-root .fx-table :is(th,td):last-child{padding-right:10px}
+ .fx-root .fx-table td small{font-size:11px}
+ .fx-root .fx-table .tag{padding:3px 5px;font-size:11px}
+ .fx-root .fx-funds{min-width:348px}
+ .fx-root .fx-funds th{white-space:nowrap}
+ .fx-root .fx-funds td:first-child{min-width:72px}
+}
+@media(max-width:510px){
+ .fx-root .fx-funds{min-width:0}
+ .fx-root .fx-funds :is(th,td){padding-inline:3px;font-size:11px}
+ .fx-root .fx-funds :is(th,td):first-child{padding-left:7px;min-width:60px}
+ .fx-root .fx-funds :is(th,td):last-child{padding-right:7px}
+ .fx-root .fx-funds td:last-child button{font-size:12px}
+}

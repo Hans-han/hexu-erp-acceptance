@@ -311,6 +311,40 @@ def static_asset(filename, mtime_ns, size, compressed=False):
     return content, '"' + hashlib.sha256(content).hexdigest() + '"'
 
 
+UI_PREVIEW = "/api/ui-preview/"
+
+
+def ui_preview(environ, who, path):
+    """Serve only the standalone mock UI to existing internal readers."""
+    if not who:
+        if path == UI_PREVIEW:
+            notice = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+                      '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                      '<title>禾序 ERP · 需要登录</title>'
+                      '<main style="font:16px/1.8 system-ui;max-width:32em;margin:10vh auto;padding:24px;color:#103e36">'
+                      '<h2>禾序 ERP · 精简交互预览</h2><p>请先登录正式站，再回到此页刷新。</p>'
+                      '<a href="/" target="_blank" rel="noopener noreferrer">登录禾序 ERP</a></main></html>')
+            return 401, notice.encode(), "text/html", []
+        raise ResponseError(401, "请先登录")
+    if not agent_read.allowed(who, demo_mode()):
+        raise ResponseError(403, "此预览仅供指定内部账号使用")
+    key = path[len(UI_PREVIEW):]
+    if key and not re.fullmatch(r"assets/index-[A-Za-z0-9_-]+\.(?:js|css)", key):
+        raise ResponseError(404, "预览文件不存在")
+    root = (BASE / "ui-preview" / "web").resolve()
+    file = (root / (key or "index.html")).resolve()
+    if root not in file.parents or not file.is_file():
+        raise ResponseError(404, "预览文件不存在")
+    headers = [("Cache-Control", "private, no-store"), ("X-Robots-Tag", "noindex, nofollow"),
+               ("Vary", "Cookie, Accept-Encoding")]
+    compress = bool(re.search(r"(?:^|,)\s*gzip\s*(?:,|$)", environ.get("HTTP_ACCEPT_ENCODING", ""), re.I))
+    info = file.stat()
+    body, _ = static_asset(file, info.st_mtime_ns, info.st_size, compress)
+    if compress:
+        headers.append(("Content-Encoding", "gzip"))
+    return 200, body, TRUSTED_TYPES[file.suffix], headers
+
+
 def local_demo_allowed(environ):
     if not demo_mode() or environ.get("REMOTE_ADDR") not in ("127.0.0.1", "::1"):
         return False
@@ -413,6 +447,8 @@ def route(environ):
             else:
                 audit_log.finish(db,environ,value)
         return 200,json_bytes(value),"application/json",[]
+    if path.startswith(UI_PREVIEW) and method != "GET":
+        raise ResponseError(405, "预览仅支持读取")
     if not path.startswith("/api/"):
         if method == "POST":
             raise ResponseError(405, "请求方法不支持")
@@ -488,6 +524,8 @@ def route(environ):
         else:
             db.execute("BEGIN")
         who = None if path == "/api/login" else session(db, environ)
+        if path.startswith(UI_PREVIEW):
+            return ui_preview(environ, who, path)
         headers = []
         if path == "/api/session" and method == "GET":
             value = session_info(who)
@@ -931,6 +969,9 @@ def application(environ, start_response):
     csp = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
            "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; "
            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    if environ.get("PATH_INFO", "").startswith(UI_PREVIEW):
+        csp = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+               "img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
     headers = [("Content-Type", media + ("; charset=utf-8" if media.startswith("text/") or media=="application/json" else "")),
                ("Referrer-Policy","no-referrer" if environ.get("PATH_INFO") in feishu_sso.PATHS else "same-origin"), ("X-Content-Type-Options","nosniff"),
                ("Content-Security-Policy",csp), ("X-Frame-Options","DENY")] + extras

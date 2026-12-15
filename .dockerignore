@@ -3,5 +3,9 @@
 !requirements.txt
 !static/
 !static/**
+!ui-preview/
+ui-preview/*
+!ui-preview/web/
+!ui-preview/web/**
 test*.py
 **/__pycache__/

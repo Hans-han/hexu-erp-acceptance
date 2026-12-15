@@ -1,0 +1,13 @@
+.extras p:not(.sub){color:#597169;font-size:13px;line-height:1.8;margin:6px 0 10px}
+.switch-role{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.switch-role button{padding:14px 16px;display:flex;align-items:center;justify-content:space-between;text-align:left;width:100%}
+.switch-role button+button{border-top:1px solid var(--line)}
+.switch-role button[aria-pressed=true]{background:#eaf6f0;color:#126653;font-weight:600}
+.switch-role button small{display:block;margin-top:3px;font-weight:400}
+.explore{background:#f3f7f5;padding:15px;border-radius:10px}
+.setting-info{border-bottom:1px solid var(--line);padding:14px 0 11px;font-size:13px}
+.setting-info summary{list-style:inside disclosure-closed}.setting-info[open] summary{list-style:inside disclosure-open}
+.setting-info summary::marker{color:#678478}
+.nav-mobile button.rail-btn{justify-content:center;min-height:54px;gap:1px;text-align:center;border-radius:0}
+.nav-mobile button.rail-btn svg{color:inherit}.nav-mobile button.rail-btn.on{background:var(--soft);color:var(--pine)}
+@media(max-width:470px){.query-foot{display:none}.option .name>small{font-size:11px}.option>.hint{display:none}.option>svg:last-child{margin-left:auto}}

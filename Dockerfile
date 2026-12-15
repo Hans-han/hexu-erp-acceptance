@@ -12,6 +12,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY *.py ./
 COPY static ./static
+COPY ui-preview/web ./ui-preview/web
 USER 10001:10001
 EXPOSE 8000
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "3", "--timeout", "90", "--access-logfile", "-", "--access-logformat", "%(h)s %(m)s %(U)s %(s)s %(b)s", "--error-logfile", "-", "server:application"]

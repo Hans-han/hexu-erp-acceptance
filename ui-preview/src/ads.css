@@ -1,0 +1,23 @@
+.ax-crumb,.ax-crumb button{display:flex;align-items:center;gap:6px;font-size:13px;color:#5c756b}
+.ax-crumb button:hover{color:var(--pine)}.ax-crumb{margin-bottom:-5px}
+.ax-filter{justify-content:flex-start;gap:16px}
+.ax-query,.ax-active{display:flex;align-items:center;gap:6px;color:#5c7269;font-size:13px}
+.ax-query{position:relative;width:min(350px,100%)}.ax-query svg{position:absolute;left:10px}
+.ax-query input[type=search]{width:100%;padding-left:34px}
+.ax-active input{margin:0;width:15px;height:15px}.ax-meta{font-size:13px;color:var(--muted);margin-left:auto}
+.ax-list td{padding-block:12px}.account-link{text-align:left;color:var(--pine);font-weight:550}
+.account-link:hover{text-decoration:underline}.account-link small{display:block;font-weight:400}
+.ax-expand{display:grid;place-items:center;color:#668178;width:22px;height:28px;margin-right:-5px}
+.ax-expand:hover{background:#eef5f0;border-radius:5px}
+.ads-sub td{background:#f8fbf9}.ads-sub .account-link{margin-left:45px}
+.ax-detail .client-logo{height:35px;width:35px;font-size:16px}
+.ax-client{display:flex;gap:4px;align-items:center;position:relative;margin-right:10px}
+.ax-client select{appearance:none;font-weight:650;font-size:23px;background:transparent;border:none;letter-spacing:-.6px;padding:0 23px 0 0;border-radius:0}
+.ax-client svg{position:absolute;right:0;pointer-events:none}.ax-which{min-width:188px}
+.ax-totals{display:flex;align-items:center;gap:10px;padding:20px 22px;justify-content:space-between}
+.ax-totals>div{display:grid;gap:3px}.ax-totals>div>span{font-size:13px;color:var(--muted)}
+.ax-totals strong,.ax-totals .delta{font-size:clamp(17px,1.46vw,24px);letter-spacing:-.4px;font-weight:600}.ax-totals .delta svg{width:18px;height:18px}
+@media(max-width:1080px){.ax-totals{padding:17px}.ax-list .action-pair{gap:10px}.ax-meta{margin-left:0}.ax-filter{gap:12px}.ax-query{width:270px}}
+@media(max-width:915px){.ax-list .ax-other:nth-child(4),.ax-list .ax-other:nth-child(5){display:none}.ax-totals{display:grid;grid-template-columns:repeat(4,1fr)}.ax-totals .btn{grid-column:span 4}}
+@media(max-width:700px){.ax-other{display:none}.ax-client select{font-size:20px}.ax-detail>.row{width:100%}.ax-detail .ax-which{margin-left:auto}.ax-filter{gap:10px}.ax-query{width:100%}.ax-totals{grid-template-columns:1fr 1fr}.ax-totals .btn{grid-column:span 2}.ads-sub .account-link{margin-left:10px}}
+@media(max-width:520px){.ax-list td,.ax-list th,.ax-records td,.ax-records th{padding:10px 5px;font-size:12px}.ax-list td:first-child,.ax-list th:first-child,.ax-records td:first-child,.ax-records th:first-child{padding-left:10px}.ax-list td:last-child,.ax-list th:last-child,.ax-records td:last-child,.ax-records th:last-child{padding-right:10px}.ax-list .row{gap:6px}.ax-list .action-pair{display:grid;gap:1px;justify-items:end}.ax-list .client-logo{display:none}.ax-list .btn,.ax-records .btn{font-size:12px}.ax-list .account-link small{font-size:11px}.ax-detail{display:grid;grid-template-columns:1fr auto}.ax-detail>.row{display:contents}.ax-detail .client-logo{display:none}.ax-detail .ax-which{grid-column:1/-1;grid-row:2;width:100%}.ax-client{width:max-content;margin-right:0}.ax-client select{font-size:19px}.ax-client svg{right:3px}.ax-meta{font-size:12px}.ax-detail .date-step{justify-self:end}}

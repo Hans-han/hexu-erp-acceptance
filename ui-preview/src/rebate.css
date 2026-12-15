@@ -1,0 +1,60 @@
+.rb {container-type:inline-size}
+.rb-body {padding:0 21px 15px}
+.rb-result {display:grid;grid-template-columns: 1.1fr 1fr 1fr;align-items:center;background:#eaf5ef;border-radius:10px;padding:19px 0;margin-bottom:6px;color:#2a5b4b;font-size:13px}
+.rb-result>div {min-width:0;display:grid;gap:5px;padding:0 20px}
+.rb-result>div+div {border-left:1px solid #cddfd5}
+.rb-result strong {color:#115848;font-size:clamp(21px,3cqw,31px);line-height:36px;letter-spacing:-.65px;overflow-wrap:anywhere}
+.rb-profit strong {font-size:clamp(19px,2.5cqw,26px)}
+.rb-result small,.rb-field label span {color:#4f7165}
+.rb-pct {position:relative;width:115px;max-width:100%}
+.rb-pct input[type=text]:not([type=checkbox]) {width:100%;padding-right:29px;font-size:15px;color:var(--ink)}
+.rb-pct>span {position:absolute;right:11px;top:8px;pointer-events:none}
+.rb-field .row {gap:7px}
+.rb-warn,.rb-result small.rb-warn {font-size:13px;color:var(--amber)}
+.rb-line {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 4px}
+.rb-line+.rb-line {border-top:1px solid var(--line)}
+.rb-line small {margin-left:22px}
+.rb-line strong {font-size:16px}
+.rb-compare {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:4px}
+.rb-compare>div {background:#f6f8f7;border-radius:8px;padding:13px 16px;font-size:13px}
+.rb-compare .between+.between {margin-top:7px}
+.rb-compare .between {gap:3px 10px}
+.rb-rules {margin-top:15px;font-size:13px;color:var(--muted)}
+.rb-rules summary {display:flex;align-items:center;gap:6px;width:max-content;list-style:none;padding:5px 0;color:var(--pine)}
+.rb-rules summary::-webkit-details-marker {display:none}
+.rb-rules[open] svg:last-child {transform:rotate(180deg)}
+.rb-rules p,.rb-scenarios p {margin:6px 0}
+.rb-scenarios {margin:17px 0}
+.rb-alert {color:var(--amber);padding:10px 0;font-size:13px}
+.rb-alert button {margin-left:5px}
+.rb-inputs {display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0 10px}
+.rb-inputs label {min-width:0;display:grid;gap:6px;font-size:13px}
+.rb-inputs input {width:100%}
+.rb-actions {margin-top:24px}
+@container (max-width:755px) {
+ .rb-line small {display:block;margin:3px 0 0}
+ .rb-result>div {padding:0 12px}
+ .rb-pct {width:96px}
+}
+@container (max-width:605px) {
+ .rb .panel-head {padding:14px}
+ .rb-body {padding:0 13px 10px}
+ .rb-result,.rb-compare {grid-template-columns:1fr;gap:0}
+ .rb-compare {gap:7px}
+ .rb-result {padding:5px 14px}
+ .rb-result>div {padding:11px 0;gap:1px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;column-gap:8px}
+ .rb-result>div+div {border-left:none;border-top:1px solid #cddfd5}
+ .rb-result small {width:100%}
+ .rb-field label {font-size:12px}
+ .rb-line {padding:12px 0;gap:5px}
+ .rb-line strong {font-size:14px;white-space:nowrap}
+}
+@media(max-width:440px){
+ .rb-modal .panel-body {padding:15px 12px}
+ .rb-modal .rb-inputs {gap:12px 6px}
+ .rb-modal .rb-inputs input[type=date]:not([type=checkbox]) {padding:6px 3px;font-size:12px}
+ .rb-actions .btn {padding:5px 8px}
+}
+.manual-block{font-size:13px;padding:14px 16px;background:#fff8e9;color:#72521e;border-radius:9px;margin-bottom:12px}
+.manual-block .rb-inputs{margin:8px 0 4px}
+@container (max-width:500px){.manual-block .rb-inputs{grid-template-columns:1fr}}
