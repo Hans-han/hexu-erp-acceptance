@@ -4,6 +4,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import getpass
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -302,8 +303,10 @@ def login_peer(environ):
 
 
 @lru_cache(maxsize=48)
-def static_asset(filename, mtime_ns, size):
+def static_asset(filename, mtime_ns, size, compressed=False):
     content = filename.read_bytes()
+    if compressed:
+        content = gzip.compress(content, compresslevel=4, mtime=0)
     return content, '"' + hashlib.sha256(content).hexdigest() + '"'
 
 
@@ -423,9 +426,18 @@ def route(environ):
             raise ResponseError(404, "文件不存在")
         if path.startswith("/static/") and filename.suffix != ".html":
             info = filename.stat()
-            body, tag = static_asset(filename, info.st_mtime_ns, info.st_size)
+            compressible = filename.suffix in (".css", ".js") and info.st_size >= 1024
+            encodings = environ.get("HTTP_ACCEPT_ENCODING", "").lower().split(",")
+            compressed = compressible and any(
+                re.fullmatch(r"gzip(?:\s*;\s*q=(?:1(?:\.0{0,3})?|0\.(?!0{1,3}$)\d{1,3}))?", e.strip())
+                for e in encodings)
+            body, tag = static_asset(filename, info.st_mtime_ns, info.st_size, compressed)
             tags = [v.strip().removeprefix("W/") for v in environ.get("HTTP_IF_NONE_MATCH","").split(",")]
             headers = [("ETag",tag),("Cache-Control","public, no-cache")]
+            if compressible:
+                headers.append(("Vary", "Accept-Encoding"))
+            if compressed:
+                headers.append(("Content-Encoding", "gzip"))
             if tag in tags or "*" in tags:
                 return 304, b"", content_type, headers
             return 200, body, content_type, headers
@@ -529,31 +541,35 @@ def route(environ):
                     value=assistant.options(who,demo_mode(),environ)
                     environ["erp.info"]=dict(outcome="ok")
                 else:
-                    # No transaction during provider I/O. Recheck identity before any ERP read.
-                    db.commit()
-                    tool,args=assistant.plan(data,who,demo_mode(),environ)
-                    db.execute("BEGIN")
-                    current=session(db,environ)
-                    if not current or current["id"]!=who["id"] or current["role"]!=who["role"] or current["ad_scoped"]:
-                        raise ResponseError(403,"会话或权限已变化，请重新登录")
-                    detail={}
-                    report = os.environ.get("ERP_JKY_INVENTORY_FILE")
-                    if tool=="get_stock" and report and not demo_mode():
-                        from jackyun_report import load_report
-                        snapshot = load_report(report)
-                        if snapshot.get("kind") == "inventory":
-                            answer=assistant.stock_answer(snapshot,args)
-                        else:
-                            answer=assistant.render(db,tool,args,detail)
-                    elif agent and tool in ("get_ad_report","get_overview"):
-                        answer=agent_read.assistant_answer(agent_read.load(),args)
+                    import business_query
+                    if "query" in data:
+                        if data.keys() - {"agent","query","_actor"}:
+                            raise ValueError("直接查询不接受模型、密钥或额外字段")
+                        query = data["query"]
+                        agent_name = data.get("agent")
+                        tool, _, _ = business_query.validate(who, agent_name, query)
+                        environ["erp.info"] = dict(agent=agent_name, provider="builtin", tool=tool)
+                        model = "builtin"
                     else:
-                        answer=assistant.render(db,tool,args,detail)
+                        # No transaction during provider I/O. Recheck identity before ERP reads.
+                        db.commit()
+                        tool,args=assistant.plan(data,who,demo_mode(),environ)
+                        db.execute("BEGIN")
+                        current=session(db,environ)
+                        if not current or current["id"]!=who["id"] or current["role"]!=who["role"] or current["ad_scoped"]:
+                            raise ResponseError(403,"会话或权限已变化，请重新登录")
+                        who = current
+                        agent_name, model = data["agent"], data["model"]
+                        query = dict(tool=tool, args=args)
+                    if tool:
+                        answer,detail=business_query.run(db,who,demo_mode(),agent_name,query)
+                    else:
+                        answer,detail=args,{}
                     db.commit()
                     db.execute("BEGIN IMMEDIATE")
                     audit_log.begin(db,environ)
                     environ["erp.info"]["outcome"]="ok"
-                    value=dict(answer=answer,detail=detail,model=data["model"],tools=[tool] if tool else [])
+                    value=dict(answer=answer,detail=detail,model=model,tools=[tool] if tool else [])
             elif path=="/api/agency-overview" and method=="GET":
                 if who["role"] not in ("admin","finance") and not demo_mode():
                     raise ResponseError(403,"仅管理员和财务可查经营数据")

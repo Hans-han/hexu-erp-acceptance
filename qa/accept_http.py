@@ -141,6 +141,14 @@ def run_cases(http, password, token, day, mcp_token):
         get("/api/trade/stock",dict(ref="COUNT-A",sku="ACCEPT-T",warehouse="测试仓",owner="本公司",occurred_on=day,quantity=100))
         return stock()
     case("O01","登记仓库实存 100 件，核对实存、占用、可用",[100,0,100],receive,"O1")
+    def read_cards():
+        choices=get("/api/assistant")
+        body=dict(agent="distribution",query=dict(tool="get_stock",args=dict(sku="ACCEPT-T")))
+        data=get("/api/assistant",body)
+        card=data["detail"]["card"]
+        return [choices["card_version"],"get_stock" in choices["queries"]["distribution"],
+                data["model"],card["rows"][0]["available"],stock()]
+    case("QC01","无模型库存查询与原台账一致且不影响占用",[1,True,"builtin",100,[100,0,100]],read_cards)
     def reserve():
         rec=get("/api/trade/orders",dict(source_id="SO-A",order_no="SO-A",line_no="1",group_code="ACCEPT",sku="ACCEPT-T",qty=100,ordered_on=day,status="待发货"))
         context["oid"]=rec["id"]
@@ -171,7 +179,7 @@ def run_cases(http, password, token, day, mcp_token):
         active=get("/api/openapi.json")
         packaged=json.loads((ROOT/"openapi.json").read_text())
         return [active==packaged,len(active["paths"]),sum(len(ops) for ops in active["paths"].values())]
-    case("H07","运行时接口契约与发行包一致",[True,95,119],docs)
+    case("H07","运行时接口契约与发行包一致",[True,96,121],docs)
     sku="ACCEPT-T"
     get("/api/trade/groups",dict(code="M-G",name="导入验收",client="机器客户",brand="机器品牌",starts_on=day,ends_on=day,
         items=[dict(sku=sku,name="测试品",warehouse="代发仓",kind="代发",cost_cents=1500,supply_cents=2500)]))
@@ -376,7 +384,7 @@ def main():
     declared=json.loads((ROOT/"openapi.json").read_text())["paths"]
     coverage=sorted(f"{method} {name}" for method,name in paths if method.lower() in declared.get(name,{}))
     result={"executed_at":dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds"),
-        "app_release":"2026-12-14 广告客户权限、授信与月结","os":platform.platform(),"python":platform.python_version(),
+        "app_release":"2026-12-15 业务助手结构化只读查询","os":platform.platform(),"python":platform.python_version(),
         "sqlite":sqlite3.sqlite_version,"cloud_status":"NOT_RUN" if args.transport=="pair" else "VERIFY_HOST_SEPARATELY","transport":args.transport,"server":"wsgiref","database":"独立空库，正式模式",
         "regression":regression,"http_summary":{"cases":len(suite),"passed":sum(c["status"]=="PASS" for c in suite),
         "requests":len(http.log),"documented_operations_exercised":len(coverage),"documented_total":sum(len(x) for x in declared.values())},

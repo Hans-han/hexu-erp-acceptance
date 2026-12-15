@@ -122,6 +122,24 @@ try {
     await page.locator('.hx-assistant').waitFor();
     assert.match(await page.locator('.hx-assistant').innerText(), /123\.00/);
 
+    // A re-query within a BYOK conversation is still a local-only operation.
+    const card = page.locator('.hx-qc');
+    await card.locator('[name=balance_date]').fill('2026-12-11');
+    await card.locator('.hx-qc-btn').click();
+    assert.match(await card.locator('.hx-qc-err').innerText(), /不能早于/);
+    await card.locator('[name=balance_date]').fill('2026-12-13');
+    const refreshed = page.waitForResponse(r=>r.url().endsWith('/api/assistant') && r.request().method()==='POST');
+    await card.locator('.hx-qc-btn').click();
+    const receipt = await refreshed;
+    const body = receipt.request().postDataJSON();
+    assert.deepEqual(Object.keys(body).sort(), ['agent','query']);
+    assert.equal(body.query.args.date, '2026-12-12');
+    assert.equal(body.query.args.balance_date, '2026-12-13');
+    assert.ok(!JSON.stringify(body).includes(fakeKey));
+    const payload = await receipt.json();
+    assert.equal(payload.model, 'builtin');
+    assert.equal(payload.detail.card.query.args.balance_date, '2026-12-13');
+
     // Verify key is never stored in browser storage or DOM
     const leaked = await page.evaluate(k => {
       return JSON.stringify(localStorage).includes(k)

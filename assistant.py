@@ -84,14 +84,39 @@ def options(who, demo, environ=None):
     for entry in llm_provider.models():
         entry['configured'] = allowed
         models.append(entry)
-    return dict(agents=agents, models=models, demo=demo, byok=allowed)
+    import agent_read
+    tools = {a: sorted(wb.AGENTS['agent-' + a][1]) for a in agents}
+    return dict(agents=agents, models=models, demo=demo, byok=allowed, queries=tools, card_version=1,
+                ad_range='ads' in agents and agent_read.allowed(who, demo))
 
 
-def local(agent, text, today):
+def local(agent, text, today, *, feed=False):
     if re.search('修改|删除|更新|写入|入账|核销|撤销|打款|转账', text):
         return {'answer': '助手仅支持查询，没有执行任何修改。'}
     if agent == 'ads':
         explicit = re.findall(r'\d{4}-\d{2}-\d{2}', text)
+        if feed and re.search('消耗|余额|花费|花了|可投', text) and not re.search('返点|返利|垫款|回款|逾期', text):
+            if len(explicit)>2 or re.search('上周|本周|季度|上月|上个月', text):
+                return {'answer': '请用两个具体日期查询消耗，最多连续 31 天。'}
+            span = re.search(r'(?:近|过去)\s*(\d{1,3}|七)\s*[天日]', text)
+            if explicit:
+                end = dt.date.fromisoformat(trade.date_value(explicit[-1], '截止日期'))
+            else:
+                end = today - dt.timedelta(days=2 if '前天' in text else int('昨' in text or bool(span)))
+            args = dict(date=end.isoformat(), balance_date=end.isoformat())
+            if len(explicit)==2:
+                args['start'] = explicit[0]
+            elif span:
+                n = 7 if span[1]=='七' else int(span[1])
+                if not 1 <= n <= 31 or end.toordinal() < n:
+                    return {'answer': '请选择 1 至 31 天。'}
+                args['start'] = (end - dt.timedelta(days=n-1)).isoformat()
+            match = re.search(r'(?:账户|账号|客户)\s*[:：]?\s*([^，,\s？?]+)',text)
+            if match:
+                keyword = re.sub('(?:的)?(?:广告|千川|全域|竞价)?(?:消耗|花费|余额).*$','',match[1])
+                if keyword:
+                    args['q'] = keyword
+            return dict(tool='get_ad_report', args=args)
         if len(explicit) > 1 or re.search('上周|本周|季度|过去|最近|近[0-9一二三七]', text):
             return {'answer': '请指定单个查询日。返点按该日期所属的政策周期核算。'}
         if explicit:
@@ -109,15 +134,21 @@ def local(agent, text, today):
         if re.search('消耗|余额|花费|花了|可投', text):
             return dict(tool='get_ad_report', args=dict(args, balance_date=day))
     else:
+        review = re.search(r'(?:误发复核|发货复核)\s*[:：]?\s*([0-9]{1,16})', text)
+        if review:
+            return dict(tool='get_dispatch_review', args={'order_id':int(review[1])})
         if '待认领' in text or '未认领' in text:
             return dict(tool='list_pending_claims', args={})
         if re.search('经营|概览|汇总|总览', text):
             return dict(tool='get_overview', args={})
-        match = re.search(r'(库存|订单号?|应收|应付|品牌原单)\s*[:：]?\s*([\w.-]{1,128})', text)
+        stock = re.search(r'(?:库存\s*(?:条码|货号)?|条码|货号)\s*[:：]?\s*([^\s，,？?]+)', text)
+        if stock:
+            code = re.sub(r'(?:还有多少|有多少|还剩多少|剩多少|是多少|多少)(?:件|个|箱)?$', '', stock[1])
+            if code and code.upper() != 'SKU':
+                return dict(tool='get_stock', args={'sku':code})
+        match = re.search(r'(订单号?|应收|应付|品牌原单)\s*[:：]?\s*([\w.-]{1,128})', text)
         if match:
             cmd, key = match.groups()
-            if cmd == '库存' and key.upper() != 'SKU':
-                return dict(tool='get_stock', args={'sku': key})
             if cmd.startswith('订单'):
                 return dict(tool='find_order', args={'order_no': key})
             if cmd in ('应收', '应付'):
@@ -166,9 +197,10 @@ def plan(data, who, demo, env):
     question = questions[-1]
     allowed = wb.AGENTS['agent-' + agent][1]
     if model in ('builtin', 'mock'):
-        if model == 'mock' and len(questions) > 1 and re.fullmatch(r'(那)?(前天|昨天|今天|上月|上个月)(呢)?[？?]?', question):
+        if len(questions) > 1 and re.fullmatch(r'(那)?(前天|昨天|今天|上月|上个月)(呢)?[？?]?', question):
             question += re.sub(r'前天|昨天|今天|上月|上个月|\d{4}-\d{2}-\d{2}', '', questions[-2])
-        result = local(agent, question, today)
+        import agent_read
+        result = local(agent, question, today, feed=agent_read.allowed(who,demo))
     else:
         tools = {k: [wb.CATALOG[k][0], wb.CATALOG[k][3]] for k in sorted(allowed)}
         system = (wb.AGENTS['agent-' + agent][2] + ' 北京日期 ' + today.isoformat() +
@@ -205,86 +237,53 @@ def plan(data, who, demo, env):
     return tool, tool_args
 
 
-def stock_answer(snapshot, args):
-    if not isinstance(snapshot, dict) or snapshot.get("kind") != "inventory":
-        return "库存快照无效，无法查询。"
-    if not isinstance(args, dict) or set(args) != {"sku"} or not isinstance(args["sku"], str):
-        return "参数无效：仅允许提供非空字符串 sku。"
-    raw_q = args["sku"]
-    if len(raw_q) > 128 or any(ord(c) < 32 or ord(c) == 127 for c in raw_q):
-        return "参数无效：sku 长度不能超过128且禁止包含控制字符。"
-    q = raw_q.strip()
-    if not q:
-        return "参数无效：sku 不能为空。"
-    end = str(snapshot.get("end") or "")
-    try:
-        end_dt = dt.datetime.strptime(end, "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone(dt.timedelta(hours=8)))
-        stale = (dt.datetime.now(dt.timezone(dt.timedelta(hours=8))) - end_dt).total_seconds() > 14400
-    except ValueError:
-        stale = True
-    rows = snapshot.get("rows") or []
-    hits = [r for r in rows if any(r.get(k) is not None and str(r.get(k)).strip() == q for k in ("skuBarcode", "skuId", "goodsNo"))]
-    if not hits and any("\u4e00" <= c <= "\u9fff" for c in q):
-        hits = [r for r in rows if q in str(r.get("goodsName") or "")]
-    if not hits:
-        tip = "（提示：快照已超过4小时，数据可能滞后）" if stale else ""
-        return f"吉客云库存同步至（北京）{end}{tip}\n未找到与“{q}”匹配的库存记录。"
-    def fmt_qty(v):
-        if v is None or v == "" or isinstance(v, bool):
-            return "未知", False
-        try:
-            n = float(v)
-            return str(v), n < 0
-        except (TypeError, ValueError):
-            return str(v), False
-    lines = [f"吉客云库存同步至（北京）{end}" + ("（提示：已超过4小时，数据可能滞后）" if stale else "")]
-    for r in hits[:5]:
-        name = str(r.get("goodsName") or "未知商品").strip()
-        short_name = name[:18] + "…" if len(name) > 18 else name
-        barcode = str(r.get("skuBarcode") or "无")
-        wh = str(r.get("warehouseName") or r.get("warehouseCode") or "未知仓库")
-        unit = str(r.get("unitName") or "")
-        cur_s, cur_neg = fmt_qty(r.get("currentQuantity"))
-        use_s, use_neg = fmt_qty(r.get("useQuantity"))
-        flags = (["测试仓"] if "测试" in wh else []) + (["负数库存异常"] if (cur_neg or use_neg) else [])
-        flag_txt = f" [{'、'.join(flags)}]" if flags else ""
-        cur_txt = cur_s if cur_s == "未知" else f"{cur_s}{unit}"
-        use_txt = use_s if use_s == "未知" else f"{use_s}{unit}"
-        lines.append(f"- {short_name} | 条码 {barcode} | 仓库 {wh} | 当前库存 {cur_txt} | 正品可用 {use_txt}{flag_txt}")
-    if len(hits) > 5:
-        lines.append(f"共匹配{len(hits)}条，仅显示前5条，请前往库存页查看完整结果。")
-    return "\n".join(lines)
-
-
-def render(db, tool, args, detail):
+def render(db, tool, args, detail, *, offset=0):
     if not tool:
         return args
-    result = wb.read_tool(db, tool, args)
+    import query_cards
+    if tool in ('find_order', 'list_pending_claims', 'get_supplier_bills'):
+        wb.validate_args(wb.CATALOG[tool][3], args)
+        if 'offset' in args and offset and offset != args['offset']:
+            raise ValueError('分页参数不一致')
+        offset = offset or args.get('offset', 0)
+        if offset > 10_000_000:
+            raise ValueError('分页位置无效')
+        args = dict(args, offset=offset)
+        if tool == 'find_order':
+            result = trade.api(db, 'GET', '/orders', {}, dict(args, limit=query_cards.PAGE_SIZE))
+        else:
+            result = wb.read_tool(db, tool, args)
+        if len(result['rows']) > query_cards.PAGE_SIZE:
+            result = dict(result, rows=result['rows'][:query_cards.PAGE_SIZE],
+                          next_offset=offset + query_cards.PAGE_SIZE)
+    else:
+        result = wb.read_tool(db, tool, args)
+    detail['card'] = query_cards.build(tool, args, result, offset)
     if tool in ('get_ad_report', 'get_rebates', 'get_advances'):
         detail['date'] = result['date']
     amount = bot.amount
-    rows = result.get('rows', [])
+    card = detail['card']
+    rows = card['rows']
     if tool == 'get_overview':
         return bot.report_text('经营汇总', result)
     if tool == 'list_pending_claims':
         return bot.report_text('待认领', result)
     if tool in ('find_order', 'get_stock'):
         cmd = '订单 ' + args['order_no'] if tool == 'find_order' else '库存 ' + args['sku']
-        return bot.answer(cmd, lambda *_: result)
+        return bot.answer(cmd, lambda *_: dict(rows=rows, next_offset=offset+len(rows) if card['has_more'] else None))
     if tool == 'get_ad_report':
         totals = result['totals']
         lines = [f"{result['date']} 广告日报", f"当日消耗 {amount(totals['spend'])} · 当月累计 {amount(totals['month_spend'])}",
                  f"截至 {result['balance_date']} 钱包余额 {amount(totals['balance'])}"]
-        rows = result['clients']
         if not rows:
             return result['date'] + ' 暂无广告账户记录。'
         detail.update(balance_date=result['balance_date'],
                       metrics=[['当日消耗', amount(totals['spend'])], ['当月累计', amount(totals['month_spend'])],
                                ['钱包余额', amount(totals['balance'])]],
                       clients=[dict(name=r['client'], state=r['status'], spend=amount(r['spend']),
-                                    balance=amount(r['balance']), as_of=r['balance_date']) for r in rows[:6]],
-                      count=len(rows))
-        for r in rows[:6]:
+                                    balance=amount(r['balance']), as_of=r['balance_date']) for r in rows],
+                      count=card["total"])
+        for r in rows:
             lines.append(f"{r['client']} · 消耗 {amount(r['spend'])} · 余额 {amount(r['balance'])} · {r['status']}")
     elif tool == 'get_dispatch_review':
         return f"订单行 {args['order_id']} · 售后 {len(result['refunds'])} 条 · 核销 {len(result['payments'])} 条。请在订单页复核。"
@@ -292,7 +291,7 @@ def render(db, tool, args, detail):
         lines = [wb.CATALOG[tool][0].split('，')[0] + ' ' + str(args.get('date', args.get('as_of', '')))]
         if not rows:
             return lines[0] + ' 暂无匹配记录。'
-        for r in rows[:6]:
+        for r in rows:
             if tool == 'get_rebates':
                 lines.append(f"{r['client']} · {r['period']} · 预估 {amount(r['estimated'])} · 实结 {amount(r['actual'])} · {r['decision']}")
             elif tool == 'get_advances':
@@ -301,6 +300,6 @@ def render(db, tool, args, detail):
                 lines.append(f"{r['party']} · {'应收' if args['side'] == 'ar' else '应付'}余额 {amount(r['balance'])}")
             elif tool == 'get_supplier_bills':
                 lines.append(f"{r['brand']} · {r['bill']} · {r['kind']}")
-    if len(rows) > 6 or result.get('next_offset') is not None:
-        lines.append('仅展示前 6 条，更多记录请查看明细。')
+    if card['has_more']:
+        lines.append('还有更多记录，请翻页查看。')
     return '\n'.join(lines)[:3900]

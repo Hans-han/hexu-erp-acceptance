@@ -1,7 +1,18 @@
 const endpoint='/api/assistant';
+let cards;
+function loadCards(){
+  if(!cards){
+    const css=document.createElement('link');
+    css.rel='stylesheet';
+    css.href=new URL('./query-card.css',import.meta.url);
+    document.head.append(css);
+    cards=import('./query-card.js').catch(()=>{cards=null;css.remove();return null;});
+  }
+  return cards;
+}
 const domains={
   ads:{label:'广告',examples:['查询昨天的广告消耗','查询返点','查询垫款']},
-  distribution:{label:'分销',examples:['分销经营汇总','待认领订单','查询库存 SKU']}
+  distribution:{label:'分销',examples:['分销经营汇总','待认领订单','查询库存 SKU','订单 订单号','应收 客户名','应付 品牌名','品牌原单 品牌名','误发复核 订单行ID']}
 };
 const localModel=id=>id==='builtin'||id==='mock';
 const sources={
@@ -11,7 +22,7 @@ const sources={
   get_supplier_bills:['品牌原单对账','supplier'],get_dispatch_review:['误发复核','orders']
 };
 function pageAgent(view){
-  if(['ads','rebates','advances','cashdesk'].includes(view))return 'ads';
+  if(['ads','rebates','advances','cashdesk','reconcile','agency'].includes(view))return 'ads';
   if(['orders','inventory','groups','settlements','supplier','fulfillment'].includes(view))return 'distribution';
 }
 const spark='<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4ZM19 1V9M15 5H23"/></svg>';
@@ -95,7 +106,7 @@ export function mountAssistant({api,host}){
   const byokErr=q('.hx-byok-err'),byokApply=q('.hx-byok-apply'),byokCancel=q('.hx-byok-cancel');
   const life=new AbortController(),threads=new Map();
   const app=document.getElementById('app');
-  let agent,models,agents,loading=false,lastPage,demo=false,byokAllowed=false;
+  let agent,models,agents,loading=false,lastPage,demo=false,byokAllowed=false,view;
   let byokState=null,byokEpoch=0,externalAbort=null;
 
   function isSecureContextHost(){
@@ -134,6 +145,9 @@ export function mountAssistant({api,host}){
     byokEpoch++;
     dropExternalThreads();
     input.value='';
+    view?.abort();
+    view=new AbortController();
+    const signal=view.signal, scope=agent;
     log.replaceChildren();
     q('.hx-note').textContent='';
     byokKey.value='';
@@ -199,34 +213,59 @@ export function mountAssistant({api,host}){
     q('.hx-note').textContent=local?
       (select.value==='mock'?'离线模拟，不调用外部模型，不产生模型费用。':'内置查询仅使用 ERP 数据。')+(demo?'演示环境禁用外部模型。':''):
       '自带 Key 模式：仅向 '+(providerInfo(select.value)?.label||select.value)+'（'+(byokState?.modelId||'')+'）发送近期提问，不发送 ERP 回执，费用由该 Key 对应账户承担。';
+    view?.abort();
+    view=new AbortController();
+    const signal=view.signal, scope=agent;
     log.replaceChildren();
     if(!t.messages.length&&!t.busy){
       add(log,'h3','',domain.label+'助手可以帮你查什么？');
-      add(log,'p','hx-guide','选择示例填写问题。切换助手或模型后，对话各自保留，刷新或退出后清空。');
+      add(log,'p','hx-guide','选择示例或直接提问。可在结果中改条件、翻页或展开图表。每个对话保留最近 12 次查询，刷新后清空。');
       for(const example of domain.examples){
         const btn=add(log,'button','hx-example',example);
         btn.onclick=()=>{
           input.value=t.draft=example;
           controls();
           input.focus();
-          if(example.endsWith('SKU'))input.setSelectionRange(example.length-3,example.length);
+          if(example.includes(' '))input.setSelectionRange(example.indexOf(' ')+1,example.length);
         };
       }
     }
     for(const m of t.messages){
-      if(m.detail?.metrics)reportCard(log,m.detail);
+      let source;
+      const updateLink=()=>{
+        const filters=new URLSearchParams();
+        for(const field of ['date','balance_date']){
+          const v=m.detail?.[field];
+          if(/^\d{4}-\d{2}-\d{2}$/.test(v))filters.set(field,v);
+        }
+        if(source)source.href='#'+sources[m.tools[0]][1]+(filters.toString()?'?'+filters:'');
+      };
+      if(m.detail?.card?.version===1){
+        const slot=add(log,'div','hx-query-slot','');
+        loadCards().then(mod=>{
+          if(signal.aborted||!slot.isConnected)return;
+          if(!mod){add(slot,'p','hx-assistant',m.content);return;}
+          const card=mod.mountQueryCard(slot,m.detail.card,{signal,refresh:async(query,requestSignal)=>{
+            if(Object.values(query.args).some(v=>typeof v==='string'&&containsSecret(v)))throw Error('请勿在查询条件中粘贴密钥');
+            const res=await api(endpoint,{method:'POST',body:{agent:scope,query},signal:requestSignal,redirect:'error'});
+            if(signal.aborted||requestSignal?.aborted)return;
+            if(res.detail?.card?.version!==1||res.tools?.[0]!==query.tool)throw Error('未能更新报表，请重试');
+            m.detail=res.detail;
+            m.content=res.answer;
+            updateLink();
+            return m.detail.card;
+          }});
+          card?.classList.add('hx-assistant');
+          if(m===t.messages.at(-1)&&!t.busy)log.scrollTop+=slot.getBoundingClientRect().top-log.getBoundingClientRect().top-44;
+        });
+      }else if(m.detail?.metrics)reportCard(log,m.detail);
       else add(log,'p','hx-'+m.role,m.content);
       if(Array.isArray(m.tools)){
         for(const key of new Set(m.tools)){
           if(typeof key!=='string'||!Object.hasOwn(sources,key))continue;
           const [label,route]=sources[key];
           const link=add(log,'a','hx-source',label+' · 查看明细 →');
-          const filters=new URLSearchParams();
-          for(const field of ['date','balance_date']){
-            const v=m.detail?.[field];
-            if(/^\d{4}-\d{2}-\d{2}$/.test(v))filters.set(field,v);
-          }
-          link.href='#'+route+(filters.toString()?'?'+filters:'');
+          source=link;updateLink();
           link.onclick=()=>{
             if(!window.matchMedia('(min-width:1280px)').matches)q('.hx-close').click();
           };
@@ -251,6 +290,7 @@ export function mountAssistant({api,host}){
       if(life.signal.aborted)return;
       agents=data.agents.filter(a=>Object.hasOwn(domains,a));
       demo=Boolean(data.demo);
+      if(data.ad_range&&!domains.ads.examples.includes('近7天千川消耗'))domains.ads.examples.splice(1,0,'近7天千川消耗');
       byokAllowed=Boolean(data.byok)&&!demo&&isSecureContextHost();
       if(demo)data.models=data.models.map(m=>localModel(m.id)?m:{...m,configured:false});
       if(!agents.length||!data.models.some(m=>localModel(m.id)&&m.configured))throw Error('当前账号没有可用助手或模型，请联系管理员。');
@@ -374,6 +414,7 @@ export function mountAssistant({api,host}){
     input.focus();
   };
   launch.onclick=()=>{
+    loadCards();
     launch.hidden=true;
     launch.setAttribute('aria-expanded','true');
     panel.hidden=false;
@@ -388,6 +429,7 @@ export function mountAssistant({api,host}){
       clearByok({switchBuiltin:true});
       if(models)render();
     }
+    view?.abort();
     panel.hidden=true;
     app?.classList.remove('hx-docked');
     launch.hidden=false;
@@ -441,7 +483,7 @@ export function mountAssistant({api,host}){
     if(local&&!models.some(m=>m.id===model&&m.configured))return;
     if(!local&&(!byokAllowed||!byokState||byokState.provider!==model||!byokState.confirmed||!byokState.apiKey))return;
     const question={role:'user',content};
-    const messages=t.messages.slice(-10).map(m=>({role:m.role,content:m.content.slice(0,4000)}));
+    const messages=t.messages.slice(-10).map(m=>({role:m.role,content:m.role==='assistant'?'已响应':m.content}));
     messages.push(question);
     const body=local?{agent,model,messages}:{
       agent,model,model_id:byokState.modelId,api_key:byokState.apiKey,confirm_self_pay:true,messages
@@ -459,6 +501,7 @@ export function mountAssistant({api,host}){
       const result=await api(endpoint,{method:'POST',body,signal:reqCtrl?reqCtrl.signal:life.signal,redirect:'error'});
       if(life.signal.aborted||reqCtrl?.signal.aborted)return;
       if(result.model!==model||typeof result.answer!=='string'||!result.answer.trim())throw Error('返回的模型或内容异常，请重新提问。');
+      if(t.messages.length>=24)t.messages.splice(0,2);
       t.messages.push(question,{role:'assistant',content:result.answer,tools:result.tools,detail:result.detail});
       t.draft='';
     }catch(err){
@@ -470,7 +513,7 @@ export function mountAssistant({api,host}){
       if(!life.signal.aborted&&!reqCtrl?.signal.aborted&&thread()===t)render();
     }
   };
-  const dispose=()=>{clearByok({switchBuiltin:true});life.abort();observer.disconnect();app?.classList.remove('hx-docked');threads.clear();root.remove();};
+  const dispose=()=>{clearByok({switchBuiltin:true});life.abort();view?.abort();observer.disconnect();app?.classList.remove('hx-docked');threads.clear();root.remove();};
   dispose.open=(id,text='')=>{pendingOpen={id,text};launch.onclick();};
   return dispose;
 }

@@ -110,10 +110,68 @@ def tool_allowed(who, name, scopes):
     return allowed(who['role'], method, path, scopes)
 
 
+def _card_domain(name, scopes):
+    # A legacy bearer has no explicit OAuth grant. It keeps its existing tools only.
+    if (os.getenv("ERP_MCP_CARDS") != "1" or os.getenv("ERP_MCP_EXTENDED") != "1"
+            or not scopes or "mcp:read" not in scopes or "mcp:extended" not in scopes
+            or CATALOG[name][1] != "GET"):
+        return None
+    for principal, (_, tools, _) in AGENTS.items():
+        if name in tools:
+            return principal.removeprefix("agent-")
+    return None
+
+
+def _card_filters(who, name):
+    from server import demo_mode
+    if name == "get_ad_report":
+        import agent_read
+        if agent_read.allowed(who, demo_mode()):
+            return ("start", "q")
+    if name == "get_stock" and not demo_mode() and os.getenv("ERP_JKY_INVENTORY_FILE", "").strip():
+        return ("warehouse",)
+    return ()
+
+
+def _input_schema(who, name, scopes):
+    result = schema(CATALOG[name][3])
+    if not _card_domain(name, scopes):
+        return result
+    props = result["properties"]
+    props["format"] = dict(type="string", enum=["card"], description="只读表格和图表，返回 answer 与 detail.card")
+    props["page_offset"] = dict(type="integer", minimum=0, maximum=10_000_000, description="卡片起始行，从 0 计")
+    filters = _card_filters(who, name)
+    for key in filters:
+        props[key] = (dict(type="string", format="date", description="含起止日，最长 31 天")
+                      if key == "start" else dict(type="string", minLength=1, maxLength=128))
+    result["dependentRequired"] = {key: ["format"] for key in ("page_offset", *filters)}
+    if "start" in filters:
+        # Agent feeds have no wallet balances. Only legacy calls require this field.
+        result["required"].remove("balance_date")
+        result["anyOf"] = [{"required": ["format"]}, {"required": ["balance_date"]}]
+    return result
+
+
 def execute(db, who, name, args, scopes=None):
     _, method, endpoint, fields = CATALOG[name]
     if not tool_allowed(who, name, scopes):
         raise ValueError("当前岗位或 MCP 配置不允许此操作")
+    if isinstance(args, dict) and "format" in args:
+        domain = _card_domain(name, scopes)
+        if not domain or args["format"] != "card":
+            raise ValueError("该工具未获结构化查询授权或格式不支持")
+        from server import demo_mode
+        import business_query
+        values = dict(args)
+        del values["format"]
+        offset = values.pop("page_offset", 0)
+        filters = _card_filters(who, name)
+        if "start" in filters and "date" in values:
+            values.setdefault("balance_date", values["date"])
+        validate_args({**fields, **{k: "string" for k in filters if k in values}}, values)
+        answer, detail = business_query.run(db, who, demo_mode(), domain,
+                                             dict(tool=name, args=values, offset=offset))
+        return dict(answer=answer, detail=detail)
     validate_args(fields,args)
     if method == "POST":
         result = trade.api(db, method, "/" + endpoint, dict(args, _actor=who["name"]), {})
@@ -202,10 +260,14 @@ def endpoint(environ):
     if not isinstance(params, dict):
         return reply(error=(-32602, "params 须为对象"))
     call = params.get("name")
+    arguments = params.get("arguments", {})
+    card = isinstance(arguments, dict) and arguments.get("format") == "card"
     if scopes is not None:
         needed = "mcp:read"
         if "mcp:read" in scopes and method == "tools/call" and isinstance(call,str) and call in CATALOG:
             needed = required_scope(*CATALOG[call][1:3])
+            if card and needed == "mcp:read":
+                needed = "mcp:extended"
         if needed not in scopes:
             challenge += ', error="insufficient_scope", scope="' + needed + '"'
             return 403, json_bytes({"error":"MCP 授权范围不足"}), "application/json", [("WWW-Authenticate", challenge)]
@@ -240,8 +302,8 @@ def endpoint(environ):
         if method == "ping":
             return reply({})
         if method == "tools/list":
-            return reply({"tools":[{"name":name,"description":desc,"inputSchema":schema(fields),
-                "annotations":{"readOnlyHint":verb=="GET"}} for name,(desc,verb,path,fields) in CATALOG.items()
+            return reply({"tools":[{"name":name,"description":desc,"inputSchema":_input_schema(who, name, scopes),
+                "annotations":{"readOnlyHint":verb=="GET"}} for name,(desc,verb,_,_) in CATALOG.items()
                 if tool_allowed(who, name, scopes)]})
         if method != "tools/call":
             return reply(error=(-32601, "未知方法"))
@@ -250,12 +312,12 @@ def endpoint(environ):
         import audit_log
         audit_log.identify(environ,who['name'])
         environ['erp.action']='MCP '+call
-        if isinstance(params.get('arguments'),dict):
-            environ['erp.info']=audit_log.safe(params['arguments'])
+        # Record read operation, principal and outcome, never raw search terms.
+        environ['erp.info'] = audit_log.safe(arguments) if writing and isinstance(arguments, dict) else {}
         if writing:
             audit_log.begin(db,environ)
         try:
-            result = execute(db, who, call, params.get("arguments", {}), scopes)
+            result = execute(db, who, call, arguments, scopes)
         except (ValueError, LookupError, sqlite3.IntegrityError) as exc:
             db.rollback()
             audit_log.event(db,environ,'rejected')
@@ -263,7 +325,8 @@ def endpoint(environ):
         if not writing:
             db.commit()
         audit_log.finish(db,environ,result)
-        return reply({"structuredContent":result,"content":[{"type":"text","text":json.dumps(result,ensure_ascii=False)}]})
+        summary = result["answer"] if card else json.dumps(result,ensure_ascii=False)
+        return reply({"structuredContent":result,"content":[{"type":"text","text":summary}]})
 
 
 def stdio(source, output):

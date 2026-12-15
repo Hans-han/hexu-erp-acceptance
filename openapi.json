@@ -6394,6 +6394,296 @@
           }
         }
       }
+    },
+    "/api/assistant": {
+      "get": {
+        "summary": "列出会话可用的助手和只读查询",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "业务助手 · 查询条件与结构化结果",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "answer": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "object",
+                      "properties": {
+                        "card": {
+                          "type": "object",
+                          "description": "分值列为整数分。图表单位为元时数值亦为分。未知值为 null。",
+                          "properties": {
+                            "version": {
+                              "type": "integer",
+                              "enum": [
+                                1
+                              ]
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "source": {
+                              "type": "string"
+                            },
+                            "query": {
+                              "type": "object",
+                              "required": [
+                                "tool",
+                                "args"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "tool": {
+                                  "type": "string",
+                                  "enum": [
+                                    "find_order",
+                                    "get_ad_report",
+                                    "get_advances",
+                                    "get_dispatch_review",
+                                    "get_overview",
+                                    "get_rebates",
+                                    "get_settlement",
+                                    "get_stock",
+                                    "get_supplier_bills",
+                                    "list_pending_claims"
+                                  ]
+                                },
+                                "args": {
+                                  "type": "object",
+                                  "additionalProperties": true,
+                                  "description": "按工具校验。千川 date、start、q，吉客云 sku、warehouse。"
+                                },
+                                "offset": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 10000000,
+                                  "default": 0
+                                }
+                              }
+                            },
+                            "total": {
+                              "type": "integer",
+                              "nullable": true
+                            },
+                            "limit": {
+                              "type": "integer"
+                            },
+                            "has_more": {
+                              "type": "boolean"
+                            },
+                            "chart": {
+                              "type": "object"
+                            },
+                            "filters": {
+                              "type": "array",
+                              "items": {
+                                "type": "object"
+                              }
+                            },
+                            "columns": {
+                              "type": "array",
+                              "items": {
+                                "type": "object"
+                              }
+                            },
+                            "rows": {
+                              "type": "array",
+                              "items": {
+                                "type": "object"
+                              }
+                            },
+                            "metrics": {
+                              "type": "array",
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "字段或业务规则不符"
+          },
+          "401": {
+            "description": "身份无效"
+          },
+          "403": {
+            "description": "权限不足"
+          },
+          "409": {
+            "description": "记录冲突"
+          },
+          "503": {
+            "description": "服务未就绪"
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ],
+        "description": "使用 agent 和 query 直接重查，无需模型和密钥。也兼容既有对话请求。每次按当前会话、业务范围和已配置数据源鉴权。千川按北京时间含首尾两日，最多 31 天。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "agent",
+                      "query"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "agent": {
+                        "type": "string",
+                        "enum": [
+                          "ads",
+                          "distribution"
+                        ]
+                      },
+                      "query": {
+                        "type": "object",
+                        "required": [
+                          "tool",
+                          "args"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "tool": {
+                            "type": "string",
+                            "enum": [
+                              "find_order",
+                              "get_ad_report",
+                              "get_advances",
+                              "get_dispatch_review",
+                              "get_overview",
+                              "get_rebates",
+                              "get_settlement",
+                              "get_stock",
+                              "get_supplier_bills",
+                              "list_pending_claims"
+                            ]
+                          },
+                          "args": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "description": "按工具校验。千川 date、start、q，吉客云 sku、warehouse。"
+                          },
+                          "offset": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10000000,
+                            "default": 0
+                          }
+                        }
+                      }
+                    },
+                    "example": {
+                      "agent": "ads",
+                      "query": {
+                        "tool": "get_ad_report",
+                        "args": {
+                          "date": "2026-12-14",
+                          "balance_date": "2026-12-14"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "agent",
+                      "model",
+                      "messages"
+                    ],
+                    "properties": {
+                      "agent": {
+                        "type": "string",
+                        "enum": [
+                          "ads",
+                          "distribution"
+                        ]
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "messages": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "role",
+                            "content"
+                          ],
+                          "properties": {
+                            "role": {
+                              "type": "string",
+                              "enum": [
+                                "user",
+                                "assistant"
+                              ]
+                            },
+                            "content": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

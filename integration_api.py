@@ -341,6 +341,36 @@ def spec():
         if name in ("dashboard", "logout"):
             op["security"] = [{"session": [], "csrf": []} if method == "post" else {"session": []}]
         paths["/api/" + name] = {method: op}
+    import workbench_mcp as wb
+    catalog = sorted(set().union(*(entry[1] for entry in wb.AGENTS.values())))
+    domain = {"type":"string","enum":["ads","distribution"]}
+    read = operation("业务助手 · 查询条件与结构化结果")
+    read["security"] = [{"session":[],"csrf":[]}]
+    read["description"] = ("使用 agent 和 query 直接重查，无需模型和密钥。也兼容既有对话请求。"
+        "每次按当前会话、业务范围和已配置数据源鉴权。千川按北京时间含首尾两日，最多 31 天。")
+    query = {"type":"object","required":["tool","args"],"additionalProperties":False,
+             "properties":{"tool":{"type":"string","enum":catalog},
+                           "args":{"type":"object","additionalProperties":True,
+                                   "description":"按工具校验。千川 date、start、q，吉客云 sku、warehouse。"},
+                           "offset":{"type":"integer","minimum":0,"maximum":10000000,"default":0}}}
+    direct = {"type":"object","required":["agent","query"],"additionalProperties":False,
+              "properties":{"agent":domain,"query":query},
+              "example":{"agent":"ads","query":{"tool":"get_ad_report","args":{"date":"2026-12-14","balance_date":"2026-12-14"}}}}
+    chat = {"type":"object","required":["agent","model","messages"],
+            "properties":{"agent":domain,"model":{"type":"string"},
+                          "messages":{"type":"array","items":{"type":"object","required":["role","content"],
+                              "properties":{"role":{"type":"string","enum":["user","assistant"]},"content":{"type":"string"}}}}}}
+    read["requestBody"] = {"required":True,"content":{"application/json":{"schema":{"oneOf":[direct,chat]}}}}
+    card = {"type":"object","description":"分值列为整数分。图表单位为元时数值亦为分。未知值为 null。",
+            "properties":{"version":{"type":"integer","enum":[1]},"title":{"type":"string"},"source":{"type":"string"},
+                          "query":query,"total":{"type":"integer","nullable":True},"limit":{"type":"integer"},
+                          "has_more":{"type":"boolean"},"chart":{"type":"object"},
+                          **{key:{"type":"array","items":{"type":"object"}} for key in ("filters","columns","rows")},
+                          "metrics":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}}
+    read["responses"]["200"]["content"] = {"application/json":{"schema":{"type":"object","properties":{
+        "answer":{"type":"string"},"model":{"type":"string"},"detail":{"type":"object","properties":{"card":card}}}}}}
+    paths["/api/assistant"] = {"get":{**operation("列出会话可用的助手和只读查询"),"security":[{"session":[]}]},
+                               "post":read}
     manual=paths["/api/jobs/import"]["post"]
     manual["requestBody"]["content"]["application/json"]["schema"]={
         "type":"object","required":["kind","text"],"properties":{

@@ -44,6 +44,20 @@
 
 内置查询支持“昨天的广告消耗”“查询返点”“查询垫款”“分销经营汇总”“待认领订单”“库存 SKU-001”“订单 DD-001”等。演示库还提供离线模拟选项用于测试日期追问和切换。它使用规则，不调用模型。演示环境禁用所有外部请求至模型服务。
 
+### 交互报表和只读接口
+
+选择内置查询，输入“近7天千川消耗”或“库存 条码”。有权限的千川用户可在卡片上调整起止日期、客户名或账户 ID，日期按北京时间，最多 31 天。可点图上的数据或使用左右方向键。未报、未匹配显示为未知。仓库查询只显示吉客云最近一次快照的同步时间，不能回查历史库存。展开后可以直接改筛选条件，查询只刷新该卡片。
+
+登录后 GET /api/assistant 的 queries 按业务列出工具。POST 同一地址需带会话和 X-CSRF-Token，请求示例如下。
+
+```json
+{"agent":"distribution","query":{"tool":"get_stock","args":{"sku":"SKU-001","warehouse":"仓库名称"},"offset":0}}
+```
+
+正式千川使用 ads 的 get_ad_report，参数 date 必填，start 和 q 可选。ERP 广告台账使用 date 和 balance_date。吉客云 get_stock 必填 sku，可选 warehouse。其余工具沿用 workbench_mcp.CATALOG 字段。直接查询拒绝聊天内容、模型和密钥。detail.card.version 为 1，query 可原样重放，filters 描述可编辑条件，rows 每页最多 8 行。total 为空时根据 has_more 翻页。cents 列及单位为元的图表点使用整数分，缺失值为 null。仅加载两份经过校验的最新源快照，每份文件大于 4 MiB 时跳过缓存，不缓存用户请求和结果。
+
+外部 AI 可选 MCP 的 format=card 和 page_offset，结果位于 structuredContent.detail.card。默认关闭，需同时配置 ERP_MCP_EXTENDED=1 和 ERP_MCP_CARDS=1，并通过 OAuth 显式授予 mcp:read 和 mcp:extended。岗位、工具和数据源授权仍单独检查。旧静态令牌无法开启卡片。无需改变写权限。
+
 ### 客户自带 API Key
 
 外部模型默认关闭。内置查询、平台数据同步、利润计算和月结可以独立运行，所需业务平台授权仍须单独配置。ERP 不提供共享模型密钥。模型用量和费用归所填 Key 对应的服务商账户。
