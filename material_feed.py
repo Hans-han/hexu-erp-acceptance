@@ -17,8 +17,9 @@ MAX_RAW_BYTES = rebate_source.LIMIT
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_SNAPSHOT_ROWS = 300_000
 MAX_MATCHED_ROWS = 30_000
-NO_DATA_MSG = ("千川账户消耗报表没有优质和首发素材明细。请提供官方返点明细文件，"
-               "或为官方任务下载开通「工具-【代理】返点明点化素材」并配置任务。")
+NO_DATA_MSG = ("现有千川日报缺少优质和首发素材消耗。请提供含账户、日期、素材、消耗及两类认定标签的官方返点明细。"
+               "未取得独立只读授权前，不自动下载。")
+
 PRODUCT_NAME = "巨量千川"
 
 TASK_RE = re.compile(r"[A-Za-z0-9_-]{1,160}")

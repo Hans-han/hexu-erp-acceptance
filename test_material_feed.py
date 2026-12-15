@@ -157,7 +157,8 @@ class MaterialFeedTest(unittest.TestCase):
         with patch.dict(os.environ, ERP_MATERIAL_FILE=""):
             rows, reason = mf.resolve(self.db, BASE)
             self.assertIsNone(rows)
-            self.assertIn("返点明点化素材", reason)
+            self.assertIn("官方返点明细", reason)
+            self.assertIn("独立只读授权", reason)
         self.ticket(source="official")
         with patch.object(rebate_source, "_download", return_value=RAW.replace(b",Y",b",?")):
             self.assertEqual((0,1), mq.run_batch(self.inbox, download=True))
