@@ -1,3 +1,18 @@
+.stock-card{display:flex;flex-direction:column;min-width:0}
+.stock-card .metric{border-right:0;width:100%;flex:1}
+.stock-card .stock-alert-link{font-size:13px;font-weight:600;color:#914316;background:#fff4e3;min-height:32px;align-self:flex-start;border-radius:7px;padding:4px 10px;margin:6px 0 0 clamp(16px,1.7vw,30px)}
+.stock-card .stock-alert-link:hover{color:#79330c;background:#fbe5bf}
+.lt-trade .so-list-start{scroll-margin-top:74px}
+.so-other{margin-top:8px;font-size:13px;color:var(--muted)}
+.so-other summary{color:var(--pine);width:fit-content}
+.so-other[open] summary{margin-bottom:6px}
+@media(max-width:1140px){.stock-card .stock-alert-link{margin-left:15px}}
+@media(max-width:740px){
+ .stock-card .metric:first-child{border-bottom:0;padding-bottom:5px}
+ .stock-card .stock-alert-link{margin-block:0 10px;min-height:36px}
+}
+@media(max-width:520px){.stock-card .stock-alert-link{margin-left:12px}}
+@media(max-width:379px){.stock-card .stock-alert-link{margin-left:8px}}
 .so-scope,.so-modes,.so-rules{margin:0 21px 14px}
 .so-scope .between{font-size:13px;margin-bottom:7px;gap:3px 8px}
 .so-modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}

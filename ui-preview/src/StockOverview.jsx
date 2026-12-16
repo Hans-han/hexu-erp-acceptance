@@ -1,4 +1,4 @@
-import React, {useMemo, useState} from 'react'
+import React, {useMemo, useRef, useState} from 'react'
 import {Button, Tag, number} from './ui.jsx'
 import {StockTotals, formatQty} from './StockTotals.jsx'
 import {stockSummary} from './stockSummary.js'
@@ -19,10 +19,10 @@ function Quantity({value}) {
   return f ? <span className={f.neg?'so-neg':''}>{f.text}</span> : <span title="数据不完整">—</span>
 }
 
-function Sku({group:g, select}) {
-  const [open,setOpen] = useState(false)
+function Sku({group:g, select, expanded, toggle}) {
   const [label,tone] = badges[g.status]
   const detail = g.rows.length > 1
+  const open = detail && expanded
   return <>
     <tr>
       <td className="so-product">
@@ -39,7 +39,7 @@ function Sku({group:g, select}) {
       <td className="num so-available"><Quantity value={g.useQuantity}/> {g.unitName || '单位待核'}</td>
       <td className="so-status"><span title={g.reason}><Tag tone={tone}>{label}</Tag></span></td>
       <td className="so-action">{detail
-        ? <Button kind="link" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'收起分仓':'查看分仓'}</Button>
+        ? <Button kind="link" aria-expanded={open} onClick={()=>toggle(g.key)}>{open?'收起分仓':'查看分仓'}</Button>
         : <Button kind="link" onClick={()=>select(g.rows[0])}>核库存</Button>}</td>
     </tr>
     {open && <tr className="so-expanded"><td colSpan={7}>
@@ -55,15 +55,21 @@ function Sku({group:g, select}) {
   </>
 }
 
-export function StockOverview({rows, threshold, setThreshold, select, mode, setMode, page, setPage}) {
+export function StockOverview({rows, threshold, setThreshold, select, mode, setMode, page, setPage, expanded, setExpanded}) {
   const [draft, edit] = useState(String(threshold))
-  const {groups,stats,units,warehouses} = useMemo(()=>stockSummary(rows,threshold),[rows,threshold])
+  const list = useRef(null)
+  const {groups,stats,units,warehouses,scoped} = useMemo(()=>stockSummary(rows,threshold,mode),[rows,threshold,mode])
   const valid = /^\d{1,9}$/.test(draft)
-  const matches = mode==='total' ? groups : groups.filter(g=>mode==='alerts' ? alerts.includes(g.status)
-    : mode==='positive' ? g.useQuantity>0 : mode===g.status)
+  const matches = scoped.groups
   const pages = Math.max(1,Math.ceil(matches.length/pageSize))
   const current = Math.min(page,pages)
   const choose = key => {setMode(key);setPage(1)}
+  const toggle = key => setExpanded(open=>open.includes(key) ? open.filter(value=>value!==key) : [...open,key])
+  function jump(next) {
+    setPage(next)
+    list.current.focus({preventScroll:true})
+    list.current.scrollIntoView({block:'start'})
+  }
   return <>
     <div className="so-modes" role="group" aria-label="库存总表筛选">
       {modes.map(([key,label])=><button key={key} type="button" aria-pressed={mode===key}
@@ -72,11 +78,18 @@ export function StockOverview({rows, threshold, setThreshold, select, mode, setM
     </div>
     <div className="so-scope">
       <div className="between">
-        <strong>搜索范围合计 · {number(warehouses)} 仓 · {number(rows.length)} 条分仓明细</strong>
+        <strong>{mode==='total'?'搜索范围合计':'当前筛选小计'} · {number(scoped.warehouses)} 仓 · {number(scoped.totalRows)} 条分仓明细</strong>
         <span className="sub">同货主、同规格、同单位合并。正品可用已扣锁定。</span>
       </div>
-      <StockTotals units={units}/>
-      {groups.some(g=>!g.unitName) && <div className="sub">单位缺失的规格未计入合计，请核实明细。</div>}
+      <StockTotals units={scoped.units}/>
+      {matches.some(g=>!g.unitName) && <div className="sub">单位缺失的规格未计入合计，请核实明细。</div>}
+      {mode!=='total' && <details className="so-other">
+        <summary>查看筛选状态前的搜索范围合计 · {number(warehouses)} 仓 · {number(rows.length)} 条分仓明细</summary>
+        <StockTotals units={units}/>
+        {groups.some(g=>!g.unitName) && <div>未计入单位缺失的规格。</div>}
+      </details>}
+      {matches.some(g=>g.status==='negative' && g.useQuantity>0) &&
+        <div className="sub">合计可用为正的规格也可能有分仓为负，请展开分仓核对。</div>}
     </div>
     <div className="so-rules">
       <div className="row" role="group" aria-label="按预警类型筛选">
@@ -96,7 +109,11 @@ export function StockOverview({rows, threshold, setThreshold, select, mode, setM
         <p>按各规格自己的计量单位判断。合计可用量大于 0 且不超过 {threshold} 时提示低可用，填 0 关闭。阈值会随本次操作保留，刷新页面后恢复默认值 10。数量缺失显示“—”，请先核对分仓。</p>
       </details>
     </div>
-    <div className="lt-window sub" aria-live="polite">下方列表 · {badges[mode]?.[0] || modes.find(([key])=>key===mode)?.[1]} · {number(matches.length)} 个规格</div>
+    {page>pages&&<p className="lt-window live-warn" role="status">规格页数已减少，已定位到最后一页。</p>}
+    <div className="lt-window sub so-list-start" tabIndex={-1} ref={list} aria-live="polite">
+      下方列表 · {badges[mode]?.[0] || modes.find(([key])=>key===mode)?.[1]} · {number(matches.length)} 个规格
+      {pages>1 && <span>第 {current} 页</span>}
+    </div>
     {matches.length===0 ? <div className="empty">{rows.length?'当前筛选下没有对应规格。':'未找到库存明细，请检查搜索词或仓库。'}</div>
       : <>
         <div className="table-wrap">
@@ -104,13 +121,13 @@ export function StockOverview({rows, threshold, setThreshold, select, mode, setM
             <thead><tr><th>商品 / 规格</th><th>仓库 / 货主</th><th className="num">当前库存</th>
               <th className="num">锁定</th><th className="num">正品可用</th><th>状态</th><th>操作</th></tr></thead>
             <tbody>{matches.slice((current-1)*pageSize,current*pageSize).map(g=>
-              <Sku key={g.key} group={g} select={select}/>)}</tbody>
+              <Sku key={g.key} group={g} select={select} expanded={expanded.includes(g.key)} toggle={toggle}/>)}</tbody>
           </table>
         </div>
         {pages>1 && <div className="hx-pager">
-          <Button disabled={current<=1} onClick={()=>setPage(current-1)}>上一页</Button>
+          <Button disabled={current<=1} onClick={()=>jump(current-1)}>上一页</Button>
           <span className="sub">第 {current} / {pages} 页</span>
-          <Button disabled={current>=pages} onClick={()=>setPage(current+1)}>下一页</Button>
+          <Button disabled={current>=pages} onClick={()=>jump(current+1)}>下一页</Button>
         </div>}
       </>}
   </>

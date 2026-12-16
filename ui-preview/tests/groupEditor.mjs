@@ -40,9 +40,10 @@ after(async()=>await browser?.close())
 
 const binding={quantityId:'100',ownerId:'123',warehouseId:'321',skuId:'9007199254740993',unitName:'包'}
 const row={...binding,warehouseName:'东仓',ownerName:'品牌甲',goodsNo:'00219',skuBarcode:'00235',goodsName:'纸巾',useQuantity:12}
+const alternative={...row,skuBarcode:'00236',goodsName:'皂液',goodsNo:'00220',skuId:'201',quantityId:'101'}
 const today='2026-12-17'
 
-async function open(t,session,route={}){
+async function open(t,session,route={},stock=[row]){
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'zh-CN',timezoneId:'Asia/Shanghai'})
   const errors=[],posts=[],groups=[]
   t.after(async()=>{await page.close();assert.deepEqual(errors,[])})
@@ -60,7 +61,7 @@ async function open(t,session,route={}){
     }
     if(req.method()==='GET'){
       if(pathname==='/api/trade/groups')return request.fulfill({json:{rows:groups}})
-      if(pathname==='/api/trade/stock')return request.fulfill({json:{jackyun:{kind:'inventory',rows:[row]}}})
+      if(pathname==='/api/trade/stock')return request.fulfill({json:{jackyun:{kind:'inventory',rows:stock}}})
       if(pathname==='/api/trade/orders'&&session.agent_feed)return request.fulfill({json:{state:'ready',rows:[]}})
     }
     if(req.method()==='POST'){
@@ -137,6 +138,9 @@ test('获授权账号在本页取消、新建、绑定库存、添加手工 SKU�
   await fill('supply','1')
   await fill('cost','0')
   await click('保存')
+  await page.getByText(/仅登记到 ERP/).first().waitFor()
+  assert.equal(posts.length,1)
+  await click('仅登记 ERP')
   await verified()
   assert.equal(posts[1].data.group_code,'GR1')
   assert.ok(!('jackyun_binding' in posts[1].data))
@@ -150,4 +154,88 @@ test('获授权账号在本页取消、新建、绑定库存、添加手工 SKU�
   assert.equal(posts.length,4)
   assert.equal(posts[3].data.starts_at,'2026-12-17T09:30:00')
   assert.equal(page.url(),origin+prefix+'index.html')
+})
+
+test('换品先清空报价，首件切换保留完整库存关联，主动沿用才带旧价',async t=>{
+  const {page,posts,button,click,fill}=await open(t,{role:'operations'},{},[row,alternative])
+  await click('新建团次')
+  for(const [k,v] of Object.entries({name:'换品团',client:'客户甲',brand:'品牌甲'}))await fill(k,v)
+  const first=page.getByLabel('同时添加首个商品')
+  await first.check()
+  await button('选用').first().click()
+  const amounts={supply:'298',cost:'150',retail:'600'}
+  for(const [k,v] of Object.entries(amounts))await fill(k,v)
+  await click('重新选择')
+  await button('选用').last().click()
+  const field=k=>page.locator('dialog [name="'+k+'"]').inputValue()
+  for(const k of Object.keys(amounts))assert.equal(await field(k),'')
+  await click('保存')
+  assert.equal(posts.length,0)
+  await click('沿用上一商品价格')
+  for(const [k,v] of Object.entries(amounts))assert.equal(await field(k),v)
+  await first.uncheck()
+  await first.check()
+  await page.getByText(/库存 ID 101/).waitFor()
+  assert.equal(await field('sku'),'00236')
+  await fill('supply','299')
+  await click('保存')
+  await page.getByText(/保存成功，已重新核对/).waitFor()
+  const saved=posts[0].data.items[0]
+  assert.equal(saved.jackyun_binding.quantityId,'101')
+  assert.equal(saved.supply_cents,29900)
+  await click('返回列表')
+  await click('换品团')
+  await click('调整团期')
+  await fill('starts_at','2026-12-17T11:00')
+  await click('取消')
+  await click('放弃更改')
+  assert.equal(await page.getByText(/保存成功/).count(),0)
+  await page.getByText(/2026-12-17 00:00 至/).waitFor()
+  assert.equal(posts.length,1)
+  await click('返回列表')
+  assert.equal(await page.evaluate(()=>document.body.style.overflow),'')
+})
+
+test('翻周后要求选日，试算、新建与持久化使用同一天',async t=>{
+  const {page,posts,button,click,fill}=await open(t,{role:'editor'})
+  await click('下周')
+  for(const action of ['新建团次','开团前查库存'])assert.ok(await button(action).isDisabled())
+  await click('2026-12-23 · 0 个团次')
+  await click('开团前查库存')
+  await page.getByText(/2026-12-23 · 仅按最近库存/).waitFor()
+  await click('返回排期')
+  await click('新建团次')
+  for(const k of ['starts_at','ends_at'])assert.ok((await page.locator('[name='+k+']').inputValue()).startsWith('2026-12-23T'))
+  for(const [k,v] of Object.entries({name:'下周团',client:'客户甲',brand:'品牌甲'}))await fill(k,v)
+  await click('保存')
+  await page.getByText(/保存成功，已重新核对/).waitFor()
+  assert.equal(posts[0].data.starts_at,'2026-12-23T00:00:00')
+  assert.equal(posts[0].data.ends_at,'2026-12-23T23:59:59')
+})
+
+test('关闭、Esc 和历史后退不会丢失草稿，放弃不写入、不制造多余历史条目',async t=>{
+  const {page,posts,click,fill}=await open(t,{role:'editor'})
+  const count=await page.evaluate(()=>{
+    history.replaceState({compact:1},'')
+    history.pushState({compact:4},'')
+    return history.length
+  })
+  await click('新建团次')
+  await fill('name','未保存的草稿')
+  await page.keyboard.press('Escape')
+  await click('继续填写')
+  await page.waitForFunction(()=>document.activeElement?.name==='name')
+  await click('关闭')
+  await click('继续填写')
+  await page.goBack()
+  await page.waitForFunction(()=>history.state?.compact===4)
+  await click('继续填写')
+  assert.equal(await page.locator('[name=name]').inputValue(),'未保存的草稿')
+  assert.equal(await page.evaluate(()=>history.length),count)
+  await click('取消')
+  await click('放弃更改')
+  assert.equal(posts.length,0)
+  assert.equal(await page.locator('dialog').count(),0)
+  await page.goBack()
+  await page.waitForFunction(()=>history.state?.compact===1)
 })

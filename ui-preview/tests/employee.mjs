@@ -319,6 +319,8 @@ test('跨客户不继承扣点，返回后顶部搜索、周期页签和七天�
   await visible(main,'激励期 · 1 天')
   await click(main,'月度核对')
   await click(main,'试算返点')
+  await visible(main,'激励期 · 1 天')
+  await click(main,'恢复近 7 天')
   await visible(main,'激励期 · 7 天')
   await visible(main.locator('.rb-total'),'¥3,091.67')
   const client=page.getByLabel('选择客户',{exact:true})

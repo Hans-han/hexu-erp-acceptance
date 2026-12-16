@@ -268,6 +268,40 @@ class FinanceSnapshotTest(unittest.TestCase):
         self.now.return_value+=dt.timedelta(hours=25)
         self.assertEqual(self.read('sales')['state'],'stale')
 
+    def test_exact_unit_before_paging_and_bill_search(self):
+        config=dict(self.config,sources={'sales':self.sources['sales']})
+        def fetch(method,query):
+            start=query['pageIndex']*50
+            return payload([dict(self.sales,billId=str(i+1),billNum=f'XS{i+1:03}',
+                                 unitName='客户甲' if i==50 else f'{i}客户甲')
+                            for i in range(start,min(start+50,51))],totalResults=51)
+        finance.refresh(self.file,config,fetch)
+        fuzzy=self.read('sales',q='客户甲')
+        self.assertEqual((fuzzy['total'],fuzzy['next_offset']),(51,50))
+        self.assertNotIn('客户甲',[r['unit'] for r in fuzzy['rows']])
+        page=self.read('sales',exact_unit='客户甲')
+        self.assertEqual((page['exact_unit'],page['source_total'],page['total'],page['next_offset']),
+                         ('客户甲',51,1,None))
+        self.assertEqual([r['bill_no'] for r in page['rows']],['XS051'])
+        self.assertEqual(self.read('sales',exact_unit='客户甲',q='ｘｓ０５１')['total'],1)
+        for term in ('XS001','客户甲','甲公司'):
+            empty=self.read('sales',exact_unit='客户甲',q=term)
+            self.assertEqual((empty['source_total'],empty['total'],empty['rows']),(51,0,[]))
+        self.assertEqual(self.read('sales',exact_unit='客户甲',offset=50)['rows'],[])
+
+    def test_exact_unit_balance_scope_and_input_validation(self):
+        finance.refresh(self.file,self.config,self.fetch)
+        for kind in self.sources:
+            self.assertEqual(self.read(kind,exact_unit='乙单位')['total'],1)
+            self.assertEqual(self.read(kind,exact_unit='乙')['total'],0)
+            self.assertEqual(self.read(kind,exact_unit='甲公司')['total'],0)
+        for name in ('','  ','\n',None,11,'a'*101):
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                self.read('sales',exact_unit=name)
+        for kind in finance.DIMENSIONS:
+            with self.assertRaises(ValueError):
+                self.read(kind,exact_unit='乙单位',q='XS01')
+
     def test_cli_payload(self):
         import subprocess
 

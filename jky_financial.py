@@ -576,17 +576,23 @@ def read(path, query):
 
 def _read_page(path,query):
     """Page through a previously normalized local file. The caller enforces identity and roles."""
-    if (type(query) is not dict or set(query)-{'source','view','kind','q','offset'} or
+    if (type(query) is not dict or set(query)-{'source','view','kind','q','offset','exact_unit'} or
         query.get('source','jackyun')!='jackyun' or query.get('view','finance')!='finance' or
         type(query.get('kind')) is not str or query['kind'] not in KINDS):
         raise ValueError('财务查询参数无效')
     kind,q,offset=query['kind'],query.get('q',''),query.get('offset',0)
+    exact_unit=query.get('exact_unit')
+    if 'exact_unit' in query and (type(exact_unit) is not str or not exact_unit.strip() or
+                                  len(exact_unit)>100 or not exact_unit.isprintable()):
+        raise ValueError('请提供完整往来单位名称')
     if (type(q) is not str or len(q)>100 or (q and not q.isprintable()) or
         type(offset) not in (int,str) or not re.fullmatch('[0-9]{1,6}',str(offset)) or int(offset)>MAX_SOURCE_ROWS):
         raise ValueError('财务关键词或分页超限')
+    if exact_unit is not None and kind in DIMENSIONS and q.strip():
+        raise ValueError('限定往来单位时余额不支持单号查询')
     offset=int(offset)
-    out=dict(source='jackyun',kind=kind,state='unconfigured',available_kinds=[],start=None,end=None,observed_at=None,
-             total=None,offset=offset,limit=PAGE,next_offset=None,rows=[])
+    out=dict(source='jackyun',kind=kind,exact_unit=exact_unit,state='unconfigured',available_kinds=[],start=None,end=None,
+             observed_at=None,total=None,source_total=None,offset=offset,limit=PAGE,next_offset=None,rows=[])
     if not path:
         return out
     try:
@@ -611,15 +617,20 @@ def _read_page(path,query):
         if kind not in doc['sources']:
             return out
         source=doc['sources'][kind]
+        rows=source['rows']
         term=_fold(q)
-        matches=[row for row in source['rows'] if not term or
-                 any(term in _fold(row[k]) for k in ('company','unit','bill_no') if row[k])]
+        if exact_unit is not None:
+            matches=[row for row in rows if row['unit']==exact_unit and
+                     (not term or (row['bill_no'] and term in _fold(row['bill_no'])))]
+        else:
+            matches=[row for row in rows if not term or
+                     any(term in _fold(row[k]) for k in ('company','unit','bill_no') if row[k])]
         now=_now()
         observed=source.get('observed_at') or doc['observed_at']
         stamp=_time(observed)
         total=len(matches)
         out.update(state='stale' if now-stamp>dt.timedelta(hours=24) else 'ready',start=source['start'],end=source['end'],
-                   observed_at=observed,total=total,rows=matches[offset:offset+PAGE],
+                   observed_at=observed,total=total,source_total=len(rows),rows=matches[offset:offset+PAGE],
                    next_offset=offset+PAGE if offset+PAGE<total else None)
     except (OSError,ValueError,TypeError,RecursionError,OverflowError):
         out['state']='error'

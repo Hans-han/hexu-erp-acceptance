@@ -909,6 +909,11 @@ def route(environ):
                     raise ValueError("不支持的数据源")
                 if finance_view:
                     import jky_financial
+                    # The general parser omits blanks. Never let an empty or repeated
+                    # customer filter silently turn into an unscoped finance request.
+                    raw = parse_qs(environ.get("QUERY_STRING",""), keep_blank_values=True, max_num_fields=80)
+                    if "exact_unit" in raw and ("exact_unit" not in query or any(len(v)!=1 for v in raw.values())):
+                        raise ValueError("财务筛选条件为空或重复")
                     value = jky_financial.read(os.getenv("ERP_JKY_FINANCE_FILE"), query)
                 elif query.get("view") == "evidence":
                     import sales_evidence

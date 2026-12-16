@@ -64,6 +64,7 @@ export function Rebate({ids,day,setDay,pct,setPct,range,setRange}) {
     <div className="panel-head">
       <div className="row"><Tag tone="green">2026 年算法</Tag><small>试算不入账</small>{!custom&&<Button kind="link" onClick={enterManual}>手动试算</Button>}</div>
       <div className="row"><small>{range?'自选周期':'近 7 天对比前 7 天'}</small>
+        {range&&<Button kind="link" onClick={()=>{setRange(null);choose(null)}}>恢复近 7 天</Button>}
         <Button onClick={()=>setEditing(true)}><IconCalendarEvent size={16}/>调整周期</Button>
       </div>
     </div>

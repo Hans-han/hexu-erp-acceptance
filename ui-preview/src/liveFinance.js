@@ -51,9 +51,9 @@ export function evidenceStatus(data, filtered=false, scoped=false) {
   }
   const time=stamp(attempted_at)||stamp(observed_at)
   if (state==='stale') return {label:'历史数据',tone:'amber',stamp:time}
-  if (total===0) return {label:filtered||scoped?'无匹配':'本期无记录',tone:'gray',stamp:time}
-  // The server matches substrings, scoped pages additionally require an exact unit name.
-  return {label:scoped?'已同步':(filtered?'匹配 ':'')+total+' 条',tone:'green',stamp:time}
+  if (total===0) return {label:data.source_total!==0&&(filtered||scoped)?'无匹配':'本期无记录',tone:'gray',stamp:time}
+  if (scoped&&!data.exact_unit) return {label:'已同步',tone:'green',stamp:time}
+  return {label:(filtered||scoped?'匹配 ':'')+total+' 条',tone:'green',stamp:time}
 }
 
 export function pullPlanSummary(plan) {
@@ -84,7 +84,11 @@ export function completedSales(data) {
   return data
 }
 
-export function evidenceURL(kind, q = '', offset = 0) {
+export function validExactUnit(unit) {
+  return isNonEmptyString(unit) && unit.length <= MAX_QUERY_LENGTH && !/(?! )[\p{C}\p{Z}]/u.test(unit);
+}
+
+export function evidenceURL(kind, q = '', offset = 0, exactUnit = null) {
   assertValidKind(kind);
 
   if (typeof q !== 'string') {
@@ -106,11 +110,17 @@ export function evidenceURL(kind, q = '', offset = 0) {
     q: normalizedQ,
     offset: String(offset),
   });
+  if (exactUnit !== null) {
+    if (!validExactUnit(exactUnit) || (kind.endsWith('_balance') && normalizedQ)) {
+      throw new Error('Invalid finance scope or bill number');
+    }
+    params.set('exact_unit', exactUnit);
+  }
 
   return '/api/trade/orders?' + params.toString();
 }
 
-export function evidencePage(data, kind, offset = 0) {
+export function evidencePage(data, kind, offset = 0, exactUnit = null) {
   assertValidKind(kind);
 
   if (!isNonNegativeSafeInteger(offset)) {
@@ -123,6 +133,10 @@ export function evidencePage(data, kind, offset = 0) {
 
   if (data.kind !== kind) {
     throw new Error('Evidence page kind mismatch');
+  }
+
+  if ((data.exact_unit ?? null) !== exactUnit || (exactUnit !== null && !validExactUnit(exactUnit))) {
+    throw new Error('Evidence page exact_unit mismatch');
   }
 
   if (data.state === 'error' || data.state === 'unconfigured') {
@@ -147,6 +161,14 @@ export function evidencePage(data, kind, offset = 0) {
 
   if (!isNonNegativeSafeInteger(data.total) || data.total > MAX_OFFSET) {
     throw new Error('Total must be a non-negative safe integer');
+  }
+
+  // Older unscoped responses did not have source_total. Scoped data must
+  // prove the server actually applied the full-unit filter before paging.
+  if ((exactUnit !== null || data.source_total !== undefined) &&
+      (!isNonNegativeSafeInteger(data.source_total) ||
+       data.source_total > MAX_OFFSET || data.source_total < data.total)) {
+    throw new Error('Invalid finance source total');
   }
 
   if (data.offset !== offset) {
@@ -186,6 +208,9 @@ export function evidencePage(data, kind, offset = 0) {
 
     if (requiresBillNo && !isNonEmptyString(row.bill_no)) {
       throw new Error('Evidence row missing required bill_no');
+    }
+    if (exactUnit !== null && row.unit !== exactUnit) {
+      throw new Error('Evidence row unit mismatch');
     }
 
     for (let j = 0; j < EVIDENCE_CENTS_FIELDS.length; j += 1) {

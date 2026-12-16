@@ -75,10 +75,35 @@ function classify(group, threshold, incomplete) {
     ? ['low', '正品可用不超过预警值'] : ['normal', '正品可用高于预警值']
 }
 
+const modes = new Set(['total', 'alerts', 'negative', 'out', 'low', 'positive', 'unknown', 'empty'])
+const alertStatuses = new Set(['negative', 'out', 'low'])
+
+function matchesMode(group, mode) {
+  if (mode === 'total') return true
+  if (mode === 'alerts') return alertStatuses.has(group.status)
+  if (mode === 'positive') return group.useQuantity > 0
+  return group.status === mode
+}
+
+function addUnit(byUnit, group) {
+  if (!group.unitName) return
+  if (!byUnit.has(group.unitName)) byUnit.set(group.unitName, {unitName: group.unitName, groups: 0, partial: {}})
+  const unit = byUnit.get(group.unitName)
+  unit.groups++
+  add(unit, group)
+}
+
+function finishUnits(byUnit) {
+  const units = [...byUnit.values()].sort((a, b) => b.groups - a.groups)
+  units.forEach(finish)
+  return units
+}
+
 // Call on the entire filtered catalog before applying alert filters or pagination.
-export function stockSummary(rows, threshold = 10) {
+export function stockSummary(rows, threshold = 10, mode = 'total') {
   if (!/^\d{1,9}$/.test(String(threshold)) || !['string', 'number'].includes(typeof threshold)) threshold = 10
   threshold = Number(threshold)
+  if (!modes.has(mode)) mode = 'total'
   const bySku = new Map(), byUnit = new Map(), warehouses = new Set()
   for (const [index, row] of rows.entries()) {
     const ownerId = id(row.ownerId), skuId = id(row.skuId), unitName = id(row.unitName)
@@ -96,6 +121,8 @@ export function stockSummary(rows, threshold = 10) {
 
   const groups = [...bySku.values()]
   const stats = {total: groups.length, negative: 0, unknown: 0, out: 0, low: 0, normal: 0, empty: 0, positive: 0}
+  const scopedGroups = [], scopedByUnit = new Map(), scopedWarehouses = new Set()
+  let scopedRows = 0
   for (const group of groups) {
     const {ownerId, skuId, unitName} = group
     const [status, reason] = classify(group, threshold, !ownerId || !skuId || !unitName)
@@ -103,17 +130,29 @@ export function stockSummary(rows, threshold = 10) {
     group.reason = reason
     stats[status]++
     if (group.useQuantity > 0) stats.positive++
-    if (unitName) {
-      if (!byUnit.has(unitName)) byUnit.set(unitName, {unitName, groups: 0, partial: {}})
-      const unit = byUnit.get(unitName)
-      unit.groups++
-      add(unit, group)
+    addUnit(byUnit, group)
+    if (mode !== 'total' && matchesMode(group, mode)) {
+      scopedGroups.push(group)
+      addUnit(scopedByUnit, group)
+      scopedRows += group.rows.length
+      for (const row of group.rows) {
+        const warehouse = id(row.warehouseId)
+        if (warehouse) scopedWarehouses.add(warehouse)
+      }
     }
     finish(group)
   }
   stats.alerts = stats.negative + stats.out + stats.low
-  groups.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))
-  const units = [...byUnit.values()].sort((a, b) => b.groups - a.groups)
-  units.forEach(finish)
-  return {groups, stats, units, warehouses: warehouses.size, totalRows: rows.length, threshold}
+  const byStatus = (a, b) => order.indexOf(a.status) - order.indexOf(b.status)
+  groups.sort(byStatus)
+  const units = finishUnits(byUnit)
+  const scoped = mode === 'total'
+    ? {groups, units, warehouses: warehouses.size, totalRows: rows.length}
+    : {
+      groups: scopedGroups.sort(byStatus),
+      units: finishUnits(scopedByUnit),
+      warehouses: scopedWarehouses.size,
+      totalRows: scopedRows,
+    }
+  return {groups, stats, units, warehouses: warehouses.size, totalRows: rows.length, threshold, scoped}
 }

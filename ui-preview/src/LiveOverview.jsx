@@ -51,18 +51,18 @@ export function SummaryTable({day,go,list=clients,compact=false}){
  const ranked=list.map(c=>({c,ids:idsOf(c),today:cost(idsOf(c),day),previous:cost(idsOf(c),shift(day,-1)),week:period(idsOf(c),day)})).sort((a,b)=>(b.today??-1)-(a.today??-1))
  return <div className="table-wrap summary-table"><table><thead><tr><th>客户名称</th><th className="optional">账户数</th><th className="num">当日消耗</th><th className="num">较前日</th><th className="num optional">本月累计</th><th className="num secondary-col">近 7 天返点试算</th><th className="num">操作</th></tr></thead>
  <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'资料不全':week.zeroBase?'两种试算':money(week.bonus)}</td>
- <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go({...clientRoute(c,'rebate'),rebatePeriod:'weekly'})}>返点</Button></span></td></tr>)}</tbody></table>
+ <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go(clientRoute(c,'rebate'))}>返点</Button></span></td></tr>)}</tbody></table>
  {!ranked.length&&<p className="empty">当前日期没有可核对的客户日报。</p>}</div>
 }
 export function Metric({label,icon:Icon,tone,value,note,onClick}){
  return <button className="metric" onClick={onClick}><div><span className={'metric-icon '+tone}><Icon size={17}/></span>{label}<IconChevronRight className="mchev" size={15}/></div><strong>{value}</strong><span className="note">{note}</span></button>
 }
-export function Overview({day,setDay,tradeDay,go,last,inventory}){
+export function Overview({day,setDay,tradeDay,setTradeDay,session,go,last,inventory,range}){
  const amount=cost(allIds,day),before=cost(allIds,shift(day,-1))
  const client=clients.find(c=>c.id===last?.client)
  const current=client&&(!last.account||client.accounts.some(a=>a.id===last.account))
  const ids=current?(last.account?[last.account]:idsOf(client)):[]
- const trial=current?period(ids,day):null
+ const trial=current?period(ids,day,range):null
  const active=accountList.filter(a=>spend(a.id,day)>0).length
  const meta=coverage(day)
  const tasks=[
@@ -75,8 +75,13 @@ export function Overview({day,setDay,tradeDay,go,last,inventory}){
   {current&&<div className="resume-client">
    <strong>{client.name} · {last.account?'尾号 '+last.account.slice(-4):'全部账户'}</strong>
    <Button kind="link" onClick={()=>go({...last,view:'daily'})}>日耗 {money(cost(ids,day))}</Button>
-   <Button kind="link" onClick={()=>go({...last,view:'rebate',rebatePeriod:'weekly'})}>七天返点 {trial.missing?'资料不全':trial.zeroBase?'两种试算':money(trial.bonus)}</Button>
+   <Button kind="link" onClick={()=>go({...last,view:'rebate'})}>{range?'自选周期返点':'七天返点'} {trial.missing?'资料不全':trial.zeroBase?'两种试算':money(trial.bonus)}</Button>
    <Button kind="link" onClick={()=>go({page:'finance',view:'receive'})}>客户应收 <IconArrowRight size={16}/></Button>
+  </div>}
+  {(current||tradeDay!==session.today)&&<div className="between row">
+   <b className="sub">全部客户汇总</b>
+   {tradeDay!==session.today&&<div className="row"><span className="sub">销售截至 {tradeDay}</span>
+    <Button kind="link" onClick={()=>setTradeDay(session.today)}>销售恢复今日</Button></div>}
   </div>}
   <div className="panel metrics" aria-label="全部客户汇总">
    <Metric icon={IconChartLine} tone="green" label="当日全域消耗" value={money(amount)} note={<>较前日 <Change value={growth(amount,before)}/></>} onClick={()=>go({page:'ads',view:'accounts'})}/>

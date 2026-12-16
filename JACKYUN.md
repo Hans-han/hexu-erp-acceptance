@@ -89,6 +89,10 @@ python jackyun_sync.py --mapping /etc/erp/jackyun-map.json --db /data/erp.sqlite
 
 财务视图使用 `source=jackyun&view=finance&kind=customer_balance`，其余类型为 `supplier_balance`、`payable`、`sales`。均支持 q 和 offset。网页只查快照，不能直接指定吉客云方法、公司或凭据。只有正式站管理员、财务和已指定的内部报表查看者可读财务快照。财务岗位不能通过此入口读取销售单视图。
 
+网页按客户查财务时会附带 `exact_unit`，要求提供完整的往来单位名称（1 至 100 个可打印字符）。服务端先按原文全名匹配，财务原单可叠加 `q` 查单号片段，再计算 `total` 并按 `offset` 分页。余额没有单号，限定客户时不叠加关键词。未指定 `exact_unit` 时，`q` 仍可匹配公司、单位或单号。此筛选不改变岗位权限。
+
+成功响应中的 `source_total` 是当前类别、当前同步窗口内未筛选的行数，`total` 是全部命中行数。限定客户时响应还会回显 `exact_unit`。原单窗口空、筛选无匹配、采集异常和台账未登记应分开判断，均不能证明欠款为零。应收页的销售截至日只控制分销销售参考，不改变原单同步窗口或 ERP 累计应收。
+
 1. 在本账套核对 fin-fbs.unitbalance.get、fin-fbs.billinfo.allpayablelist 和 fin-fbs.billtranssale.listreceivablespay 的实际订阅。只启用确实可用的来源，财务单还要核对本公司的单据来源编号。未取得的字段保留为空。
 2. 为独立只读任务提供受限配置，顶层包含 companyId 和 sources。sources 以需要同步的 kind 为键。客户与供应商余额用 start、end 指定起止月 YYYY-MM，按公司与往来单位统计。两种财务单据还要指定 billSource，以北京时间 YYYY-MM-DD HH:MM:SS 传入起止时间。应付按单据日期，销售财务单按创建时间。仅保留人民币核账字段。
 3. 任务以系统凭据 app.json 运行 jky_financial.py，指定 --config、--output、--until。输出使用独立文件，ERP_JKY_FINANCE_FILE 指向此文件。每轮最多二十页，每页五十行。核对上游分页、汇率口径、公司归属、单号和金额后再启用定时采集。单对象没有完整页数证明会被拒绝。异常不得覆盖先前的有效快照。

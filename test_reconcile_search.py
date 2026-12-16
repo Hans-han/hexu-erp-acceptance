@@ -119,11 +119,16 @@ class TestReconcileSearch(unittest.TestCase):
             self.a('/api/staff',dict(username='scoped-ops',role='finance'))
             self.b('/api/login',self.login)
             self.assertEqual(self.b(root+'finance&kind=customer_balance')['state'],'unconfigured')
+            financial=root+'finance&kind=sales&exact_unit='
+            self.assertEqual(self.b(financial+'Alpha')['exact_unit'],'Alpha')
+            self.b(financial,expected=400)
+            self.b(financial+'Alpha&exact_unit=Beta',expected=400)
             self.b(root+'evidence',expected=403)
             self.b('/api/trade/orders?source=jackyun',expected=403)
             self.a('/api/staff',dict(username='scoped-ops',role='operations'))
             self.b('/api/login', self.login)
             self.b(root+'finance&kind=payable',expected=403)
+            self.b(financial+'Alpha',expected=403)
             self.b(root+'evidence',expected=403)
 
     def test_internal_viewer_feed_readonly_separate_from_ledger(self):

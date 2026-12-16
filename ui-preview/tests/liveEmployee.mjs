@@ -105,7 +105,9 @@ test('正式包 · 工作台去重单数与明细一致，修改截止日后重�
   const page=await open(t)
   await visible(page,'2 单')
   await visible(page,'31 个规格')
-  assert.match(await page.getByRole('button',{name:/^库存总表/}).innerText(),/预警 10 个.*30 条可用记录仓名含测试/)
+  assert.match(await page.getByRole('button',{name:/^库存总表/}).innerText(),/快照 12-15 10:30.*30 条可用记录仓名含测试/)
+  await page.getByRole('button',{name:/^库存预警 10 个/}).waitFor()
+  assert.match(await page.getByRole('button',{name:/^销售订单/}).innerText(),/下单截至 2026-12-15/)
   await click(page,/^销售订单/)
   await visible(page,'共 2 单 · 3 行')
   assert.equal(await page.getByLabel('订单截至日期').inputValue(),today)
@@ -348,7 +350,8 @@ for (const mobile of [false,true]) test('正式包 · '+(mobile?'手机':'桌面
   }})
   await visible(page,'6 个规格')
   const metric=page.getByRole('button',{name:/^库存总表/})
-  assert.match(await metric.innerText(),/预警 4 个.*待核 1 个/)
+  assert.match(await metric.innerText(),/待核 1 个/)
+  await page.getByRole('button',{name:/^库存预警 4 个/}).waitFor()
   await metric.click()
   const table=page.getByRole('table',{name:'库存总表'})
   await table.waitFor()
@@ -364,6 +367,11 @@ for (const mobile of [false,true]) test('正式包 · '+(mobile?'手机':'桌面
   await click(page,/^分仓为负/)
   await visible(table,'库存商品3')
   assert.match(await table.innerText(),/13 件/)
+  assert.equal(await page.locator('.so-scope > .stotal .stotal-primary dd').innerText(),'13')
+  assert.match(await page.locator('.so-scope').innerText(),/当前筛选小计 · 2 仓 · 2 条分仓明细/)
+  await page.locator('.so-other summary').click()
+  assert.equal(await page.locator('.so-other .stotal-primary dd').first().innerText(),'15')
+  await page.locator('.so-other summary').click()
   await click(table,'查看分仓')
   await fits()
   const negative=page.locator('.so-warehouse').filter({hasText:'南仓'})
@@ -402,4 +410,253 @@ test('正式包 · 变动窗口不能当全量库存或输出缺货预警',async
   await page.getByText(/仅列出变动记录/).waitFor()
   assert.equal(await page.getByRole('table',{name:'库存总表'}).count(),0)
   assert.equal(await page.getByRole('button',{name:/库存预警/}).count(),0)
+})
+
+test('正式包 · 应收先锁定同名客户再查单号，切回余额不带单号，拒绝旧接口跨客户结果',async t=>{
+  const calls=[]
+  const unit='验收客户'
+  const page=await open(t,{mobile:true,read(path,params){
+    if(params.get('view')!=='finance')return fixture(path,params)
+    const kind=params.get('kind'),scope=params.get('exact_unit'),q=params.get('q')
+    calls.push([kind,scope,q])
+    const base={...snapshot,kind,limit:50,offset:0,next_offset:null,source_total:51,exact_unit:scope}
+    const row={unit,company:'验收公司',date:today,bill_no:'XS051',amount_cents:1234}
+    if(kind==='customer_balance')return {...base,total:1,rows:[{...row,date:'2026-12',amount_cents:0,bill_no:null}]}
+    if(q==='OLD')return {...base,exact_unit:undefined,total:1,rows:[{...row,unit:'其他单位'}]}
+    const rows=q&&!row.bill_no.includes(q)?[]:[row]
+    return {...base,total:rows.length,rows}
+  }})
+  await click(page,'全局搜索')
+  const query=page.getByRole('searchbox',{name:'全局搜索'})
+  await query.fill('0421')
+  await query.press('Enter')
+  await page.getByRole('combobox',{name:'选择投放账户'}).waitFor()
+  await click(page,'财务')
+  const bills=page.getByRole('table',{name:'销售财务单'})
+  await visible(bills,'¥12.34')
+  assert.equal(await page.getByRole('button',{name:'下一页'}).count(),0)
+  const search=page.getByRole('searchbox',{name:'搜索财务单号'})
+  await search.fill('XS001')
+  await search.press('Enter')
+  await page.getByText(/当前筛选没有匹配记录/).waitFor()
+  await click(page,'客户余额')
+  await visible(page.getByRole('table',{name:'客户余额'}),'¥0.00')
+  assert.equal(await search.count(),0)
+  await click(page,'销售财务单')
+  await search.fill('051')
+  await search.press('Enter')
+  await visible(bills,'¥12.34')
+  await search.fill('OLD')
+  await search.press('Enter')
+  await page.getByText(/未能读取有效记录/).waitFor()
+  assert.equal(await page.getByText('其他单位').count(),0)
+  assert.ok(calls.every(([kind,scope,q])=>scope===unit&&(kind==='sales'||!q)))
+  assert.ok(calls.some(([kind,scope,q])=>kind==='sales'&&q==='051'))
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth))
+})
+
+test('正式包 · 从资金页带入历史日，应收销售参考可单独恢复今日',async t=>{
+  const until=[]
+  const page=await open(t,{mobile:true,read(path,params){
+    if(path==='/api/ads/advances')return {rows:[],date:params.get('date')}
+    if(params.get('view')==='evidence')until.push(params.get('until'))
+    return fixture(path,params)
+  }})
+  await click(page,'财务')
+  await click(page,'客户资金')
+  await click(page,'前一天')
+  await click(page,'客户应收')
+  const ref=page.getByRole('region',{name:'分销销售参考'})
+  await visible(ref,'销售截至 2026-12-14')
+  await visible(ref,'¥14.62')
+  assert.equal(until.at(-1),'2026-12-14')
+  await click(ref,'销售恢复今日')
+  await visible(ref,'销售截至 '+today)
+  await visible(ref,'¥14.62')
+  assert.equal(until.at(-1),today)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth))
+})
+
+for(const mobile of [false,true])test('正式包 · '+(mobile?'手机':'桌面')+'预警直达、翻页定位、重新读取、跨查订单和分仓恢复',async t=>{
+  let reads=0
+  const rows=Array.from({length:50},(_,i)=>({...stock[0],skuId:'s'+i,quantityId:'q'+i,goodsName:'规格'+i,goodsNo:'GO-'+i,useQuantity:-1}))
+  rows.push({...rows[30],warehouseId:'9',warehouseName:'九号仓',quantityId:'qextra',useQuantity:5})
+  rows.push({...stock[1],useQuantity:100})
+  const page=await open(t,{mobile,read(path,params){
+    if(path==='/api/trade/stock'){
+      reads++
+      return {jackyun:{...snapshot,kind:'inventory',rows}}
+    }
+    return fixture(path,params)
+  }})
+  await click(page,/^库存预警 50 个/)
+  const table=page.getByRole('table',{name:'库存总表'})
+  await table.waitFor()
+  const q=page.getByLabel('搜索库存')
+  const summary=page.locator('.so-scope > .stotal .stotal-primary dd')
+  assert.equal(await summary.innerText(),'-45')
+  assert.equal(await page.locator('.so-alerts').getAttribute('aria-pressed'),'true')
+  await q.fill('GO-')
+  await page.getByLabel('低可用阈值').fill('15')
+  await click(page,'下一页')
+  const first=table.locator('tbody tr').first()
+  assert.match(await first.innerText(),/规格30/)
+  const {y}=await first.boundingBox()
+  assert.ok(y>50 && y<300,'翻页后首行位置 '+y)
+  assert.equal(await page.locator('.so-list-start:focus').count(),1)
+  await click(table,'查看分仓')
+  rows[50].useQuantity=8
+  await click(page,'分仓明细')
+  await click(page,/^可用大于 0/)
+  assert.equal(await page.locator('.lt-inventory tbody tr').count(),1)
+  await click(page,'按规格汇总')
+  assert.equal(await page.locator('.so-alerts').getAttribute('aria-pressed'),'true')
+  assert.equal(await summary.innerText(),'-45')
+  assert.equal(await table.locator('.so-expanded').count(),1)
+  await click(page,'重新读取')
+  await page.getByText('第 2 / 2 页').waitFor()
+  assert.equal(await summary.innerText(),'-42')
+  assert.equal(reads,2)
+  assert.equal(await q.inputValue(),'GO-')
+  await click(page.locator('.so-warehouse').filter({hasText:'九号仓'}),'核库存')
+  await click(page,'按货号查销售明细')
+  await page.getByLabel('搜索吉客云销售单').waitFor()
+  assert.equal(await page.getByLabel('搜索吉客云销售单').inputValue(),'GO-30')
+  rows[50].useQuantity=9
+  await page.goBack()
+  const drawer=page.getByRole('dialog',{name:'核对库存'})
+  await drawer.waitFor()
+  assert.match(await drawer.innerText(),/正品可用\s+9/)
+  await click(drawer,'返回列表')
+  assert.equal(await q.inputValue(),'GO-')
+  assert.equal(await page.getByLabel('低可用阈值').inputValue(),'15')
+  assert.equal(await page.locator('.so-alerts').getAttribute('aria-pressed'),'true')
+  assert.equal(await table.locator('.so-expanded').count(),1)
+  assert.match(await first.innerText(),/规格30/)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(history.state)+location.href),/GO-|GO%2D/)
+})
+
+test('正式包 · 按订单查库存后退回原行，重新匹配最新数据，不回放原金额或替代行',async t=>{
+  let amount=731,removed=false
+  const page=await open(t,{read(path,params){
+    const base=fixture(path,params)
+    if(path==='/api/trade/orders' && params.get('q')==='A'){
+      if(removed)return {...base,order_count:0,total:0,rows:[]}
+      return {...base,rows:base.rows.map(r=>({...r,sale_cents:amount}))}
+    }
+    return base
+  }})
+  await click(page,/^销售订单/)
+  const q=page.getByLabel('搜索吉客云销售单')
+  await q.fill('A')
+  await visible(page,'共 1 单 · 1 行')
+  await click(page,'A')
+  await click(page,'按货号查库存')
+  await visible(page,'库存商品0')
+  amount=866
+  await page.goBack()
+  const drawer=page.getByRole('dialog',{name:'销售明细'})
+  await visible(drawer,'¥8.66')
+  assert.equal(await q.inputValue(),'A')
+  await click(page,'按货号查库存')
+  await visible(page,'库存商品0')
+  removed=true
+  await page.goBack()
+  await page.getByText(/无法唯一确认原订单行/).waitFor()
+  assert.equal(await drawer.count(),0)
+  assert.equal(await q.inputValue(),'A')
+})
+
+async function findBusiness(page,term) {
+  await click(page,'全局搜索')
+  const input=page.getByRole('searchbox',{name:'全局搜索'})
+  await input.fill(term)
+  await input.press('Enter')
+}
+
+test('同一账户自选试算在日报、财务、工作台和浏览器往返保持一致，主动重置才回七天',async t=>{
+  const page=await open(t)
+  await findBusiness(page,'0421')
+  const main=page.locator('main')
+  await click(main,'返点试算')
+  const pct=page.getByLabel(/对客扣点/)
+  await pct.fill('1')
+  await click(page,'调整周期')
+  await page.getByLabel('激励期开始').fill('2026-12-12')
+  await click(page,'应用周期')
+  async function trial(){
+    await visible(main.locator('.rb-total'),'¥4.50')
+    await visible(main,'激励期 · 3 天')
+    assert.equal(await pct.inputValue(),'1')
+  }
+  await trial()
+  for(const [tab,root,action] of [['日耗明细',main,'返点试算'],['日耗明细',main.locator('.ax-totals'),'试算返点'],
+      ['月度核对',main.locator('.ax-totals'),'试算返点']]){
+    await click(main,tab)
+    await visible(main.locator('.ax-totals'),'¥4.50')
+    await click(root,action)
+    await trial()
+  }
+  await click(page,'财务')
+  await click(page,'返回当前客户')
+  await trial()
+  await page.goBack()
+  await page.goBack()
+  await trial()
+  await click(page,'工作台')
+  await click(page,/自选周期返点/)
+  await trial()
+  await click(page,'恢复近 7 天')
+  await visible(main.locator('.rb-total'),'¥10.50')
+  assert.equal(await pct.inputValue(),'1')
+})
+
+test('缺失当天归属时不请求全客户财务，不让完整账户 ID 静默跨到销售单',async t=>{
+  const requests=[]
+  const once='9000000000000611'
+  const page=await open(t,{read(path,q){
+    if(q.get('view')==='finance'||path==='/api/trade/settlements')requests.push(q.toString())
+    const data=fixture(path,q)
+    if(path==='/api/ui-preview/data/ads')data.days['2026-12-14'].push([once,'新店','102','客户乙',500,false])
+    return data
+  }})
+  await findBusiness(page,once)
+  await click(page,'前一天')
+  await visible(page,'查看 2026-12-14')
+  await click(page,'财务')
+  await visible(page,'查看全部获准客户')
+  assert.deepEqual(requests,[])
+  await findBusiness(page,once)
+  await page.getByRole('dialog').waitFor()
+  await click(page.getByRole('dialog'),/客户乙 · 2026-12-14/)
+  assert.equal(await page.getByLabel('选择投放账户').inputValue(),once)
+  await click(page,'前一天')
+  await click(page,'财务')
+  await click(page,'查看 2026-12-14')
+  await page.getByLabel('清除客户范围').waitFor()
+  await page.getByText('销售财务单',{exact:true}).first().waitFor()
+  const sales=requests.filter(q=>q.includes('view=finance'))
+  assert.ok(sales.length>0)
+  assert.ok(sales.every(q=>new URLSearchParams(q).get('exact_unit')==='客户乙'))
+  await click(page,'返回当前客户')
+  await click(page,'前一天')
+  await click(page,'财务')
+  await click(page,'查看全部获准客户')
+  await page.getByLabel('搜索财务记录').waitFor()
+})
+
+test('货号回车进入库存，模糊词须选择业务，输入法确认不会跳转',async t=>{
+  const page=await open(t,{mobile:true})
+  await page.getByRole('button',{name:/^库存总表/}).waitFor()
+  await findBusiness(page,'TEST-1')
+  assert.equal(await page.getByLabel('搜索库存').inputValue(),'TEST-1')
+  await findBusiness(page,'不确定的名称')
+  const box=page.getByRole('searchbox',{name:'全局搜索'})
+  await box.dispatchEvent('keydown',{key:'Enter',isComposing:true})
+  await page.getByRole('dialog').waitFor()
+  await box.press('ArrowDown')
+  await box.press('Enter')
+  await page.getByLabel('搜索吉客云销售单').waitFor()
+  assert.equal(await page.getByLabel('搜索吉客云销售单').inputValue(),'不确定的名称')
 })

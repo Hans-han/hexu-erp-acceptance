@@ -3,6 +3,23 @@ import {parseUseQty, resolveGroupStock} from './liveTrade.js'
 export const stages = ['已发货','已签收','已确认']
 export const stageName = rank => stages[rank-1] || '未设置'
 const trim = value => String(value ?? '').trim()
+const emptyPrices={supply:'',cost:'',retail:''}
+
+// A draft can carry one prior quote for explicit reuse. Only the active prices can reach the API.
+export function selectProduct(previous,product){
+  const {sku,item_name,warehouse,supply,cost,retail}=previous
+  const hasPrices=[supply,cost,retail].some(value=>trim(value))
+  const priceCache=hasPrices&&trim(sku)
+    ? {sku,item_name,warehouse,prices:{supply,cost,retail}}
+    : previous.priceCache??null
+  return {...previous,sku:product?.sku??'',item_name:product?.item_name??'',warehouse:product?.warehouse??'',
+    ...emptyPrices,priceCache}
+}
+
+export function reusePrices(fields){
+  return fields.priceCache?{...fields,...fields.priceCache.prices,priceCache:null}:fields
+}
+
 const bindingFields = ['ownerId','warehouseId','skuId','quantityId','unitName']
 const exactBinding = (a,b) => bindingFields.every(k=>trim(a?.[k])===trim(b?.[k]))
 const clock = t => t?.replace(' ','T').replace(/T(\d\d:\d\d)$/, 'T$1:00')

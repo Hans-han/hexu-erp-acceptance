@@ -11,7 +11,15 @@ dialog.drawer.ge{width:min(596px,100vw);overflow-wrap:anywhere}
 .ge .ge-option{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:9px}
 .ge output{font-weight:600;color:var(--pine)}
 .ge-warn{font-size:13px;color:var(--amber)}
+.hx-plan tr.ge-updated td{background:#eaf6ee}
+dialog.modal.ge-confirm{width:min(430px,94vw);padding:22px;overflow-wrap:anywhere}
+.ge-confirm .row{justify-content:flex-end;flex-wrap:wrap}
+.ge-confirm .ge-discard{color:#a03520}
+.ge-prior{border:1px solid var(--line);border-radius:9px;padding:12px;overflow-wrap:anywhere}
+.ge-prior small{display:block;color:var(--ink)}
+
 @media(max-width:540px){
+  .hx-plan #ge-day{flex-basis:100%}
   .ge-grid{grid-template-columns:minmax(0,1fr);gap:10px}
   .ge .drawer-footer{padding-block:12px max(12px,env(safe-area-inset-bottom))}
 }

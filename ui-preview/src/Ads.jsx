@@ -86,9 +86,9 @@ function AdDirectory({day,setDay,go,route,directory,update}){
   </section></div>
 }
 
-function Daily({day,setDay,trialIds,c,goView,account,monthly,fixed}){
+function Daily({day,setDay,trialIds,c,goView,account,monthly,fixed,range}){
  const ids=fixed?.ids??trialIds
- const n=monthly?+day.slice(-2):7, days=dates(day,n).filter(d=>d>=FIRST_DAY), total=monthly?mtd(ids,day):cost(ids,day), report=period(trialIds,day)
+ const n=monthly?+day.slice(-2):7, days=dates(day,n).filter(d=>d>=FIRST_DAY), total=monthly?mtd(ids,day):cost(ids,day), report=period(trialIds,day,range)
  const complete=days.filter(d=>cost(ids,d)!=null).length
  const accounting=fixed?fixed.accounts:account?c.accounts.filter(a=>a.id===account):ids.companyId?companyAccounts(ids.companyId,days):c.accounts
  const columnCost=(a,date)=>fixed?ownedSpend(a.id,date,c.id):a.byDay?a.byDay.get(date)??null:spend(a.id,date)
@@ -97,8 +97,8 @@ function Daily({day,setDay,trialIds,c,goView,account,monthly,fixed}){
   <div><span>{monthly?'本月累计消耗':'当日全域消耗'}</span><strong>{money(total)}</strong></div>
   <div><span>{monthly?'已覆盖日期':'较前日'}</span><strong>{monthly?complete+' / '+n+' 天':<Change value={growth(total,cost(ids,shift(day,-1)))}/>}</strong></div>
   <div><span>{monthly?'日均消耗':'本月累计消耗'}</span><strong>{money(monthly?(total==null?null:Math.round(total/days.length)):mtd(ids,day))}</strong></div>
-  <div><span>近 7 天返点试算</span><strong>{valueLabel(report)}</strong></div>
-  <Button kind="primary" onClick={()=>goView('rebate',day,'weekly')}><IconCalculator size={16}/>试算返点</Button>
+  <div><span>{range?shortDate(range.start)+' – '+shortDate(range.end)+' 返点':'近 7 天返点试算'}{fixed&&' · 完整归属'}</span><strong>{valueLabel(report)}</strong></div>
+  <Button kind="primary" onClick={()=>goView('rebate',day)}><IconCalculator size={16}/>试算返点</Button>
  </div>
  {!monthly&&<Trend ids={ids} day={day} onDate={setDay}/>}
  <section className="panel">
@@ -107,7 +107,7 @@ function Daily({day,setDay,trialIds,c,goView,account,monthly,fixed}){
    <tbody>{[...days].reverse().map(date=>{const amount=cost(ids,date);return <tr key={date}><td>{displayDay(date)}</td>
    {accounting.length>1&&accounting.map(a=><td key={a.id} className="num ax-other">{money(columnCost(a,date))}</td>)}
    <td className="num"><b>{money(amount)}</b></td><td className="num"><Change value={growth(amount,cost(ids,shift(date,-1)))}/></td>
-   <td className="num"><Button kind="link" onClick={()=>goView(monthly?'daily':'rebate',date,monthly?undefined:'weekly')}>{monthly?'查日耗':'试算返点'}</Button></td></tr>})}</tbody></table></div>
+   <td className="num"><Button kind="link" onClick={()=>goView(monthly?'daily':'rebate',date)}>{monthly?'查日耗':'试算返点'}</Button></td></tr>})}</tbody></table></div>
  </section>
  {complete<days.length&&<p className="sub">“—” 表示缺少完整数据或当期归属不同，未按零消耗计算。</p>}
  {!fixed&&!account&&ids.companyId&&<p className="sub">按每日账户归属汇总。转户前后的消耗分别计入当日所属客户，其他客户名下的金额显示“—”。</p>}
@@ -124,7 +124,7 @@ export function Ads({route,day,setDay,go,directory,update,rates,setRates,range,s
  const {account='',view='daily'}=route
  const ids=account?[account]:idsOf(c)
  const fixed=!account&&ids.companyId&&route.fixedDay&&view!=='rebate'?fixedCompany(c.id,route.fixedDay):null
- const key=c.id+'-'+account, goView=(v,d,rebatePeriod)=>go({...route,view:v,rebatePeriod,fixedDay:v==='rebate'?undefined:fixed?.day},d)
+ const key=c.id+'-'+account, goView=(v,d)=>go({...route,view:v,fixedDay:v==='rebate'?undefined:fixed?.day},d)
  return <div className="stack ad-root">
   <div className="ax-crumb"><button onClick={()=>go({page:'ads',view:route.origin||'clients',restore:route.scroll})}><IconArrowLeft size={15}/>客户与广告</button><IconChevronRight size={14}/>{c.name}</div>
   <div className="page-heading ax-detail"><div className="row">
@@ -140,6 +140,6 @@ export function Ads({route,day,setDay,go,directory,update,rates,setRates,range,s
    </div>
    {fixed&&<span className="muted sub">固定 {fixed.day} 所属的 {fixed.accounts.length} 户。跨客户或缺报显示“—”。返点仍按完整归属校验。</span>}
   </div>}
-  {view==='rebate'?<Rebate key={key+day} ids={ids} day={day} setDay={setDay} pct={rates[key]??''} setPct={value=>setRates(old=>({...old,[key]:value}))} range={range} setRange={setRange}/>:<Daily trialIds={ids} {...{day,setDay,c,goView,account,fixed}} monthly={view==='month'}/>}
+  {view==='rebate'?<Rebate key={key+day} ids={ids} day={day} setDay={setDay} pct={rates[key]??''} setPct={value=>setRates(old=>({...old,[key]:value}))} range={range} setRange={setRange}/>:<Daily trialIds={ids} {...{day,setDay,c,goView,account,fixed,range}} monthly={view==='month'}/>}
  </div>
 }

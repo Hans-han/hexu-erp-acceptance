@@ -190,6 +190,25 @@ export function accountsOn(day) {
   }));
 }
 
+// Suggest a date only. Never apply an old owner to a different reporting day.
+export function nearestAssignment(day, client, account = '') {
+  const anchor = timestamp(day);
+  if (!Number.isFinite(anchor) || (!client && !account)) return null;
+  let best = null;
+  let distance = Infinity;
+  for (const [date, entry] of dayIndex) {
+    const delta = Math.abs(timestamp(date) - anchor);
+    if (delta > distance || (delta === distance && best && date < best.day)) continue;
+    if (client && !entry.counts.has(client)) continue;
+    const rec = account ? entry.records.get(account) :
+      Array.from(entry.records.values()).find(row => row.companyId === client);
+    if (!rec || (client && rec.companyId !== client)) continue;
+    best = {day:date, client:rec.companyId, name:customerLabel(rec), account};
+    distance = delta;
+  }
+  return best;
+}
+
 export function selectAdsDay(day) {
   const targetDay = typeof day === 'string' ? day : '';
   if (targetDay === selectedDay) return;

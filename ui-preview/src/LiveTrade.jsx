@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react'
+import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
 import {api, useRead as useEndpoint} from './liveApi.js'
 import {StockOverview} from './StockOverview.jsx'
@@ -83,13 +83,43 @@ function SalesCoverage({data}){
   </details>
 }
 
-function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
-  const [text,setText]=useState(initial)
-  const [q,setQ]=useState(initial)
-  const [page,setPage]=useState({day,offset:0})
-  const [detail,setDetail]=useState(null)
+// One in-memory object per history entry. Never cache amounts, quantities or API responses.
+function useEntry(memory,key,initial) {
+  const [value,setValue]=useState(()=>memory[key] ?? initial)
+  useLayoutEffect(()=>{memory[key]=value},[memory,key,value])
+  return [value,setValue]
+}
+
+function useLine(memory,rows,keyOf,ready) {
+  const [identity,remember]=useEntry(memory,'line',null)
+  const [clicked,setClicked]=useState(null)
+  const [lost,setLost]=useState(false)
+  // A duplicate is inspectable by clicking it, but cannot be reopened by guessing after a refresh.
+  const candidates=ready && identity ? rows.filter(row=>keyOf(row)===identity) : []
+  const selected=candidates.includes(clicked) ? clicked : candidates.length===1 ? candidates[0] : null
+  useLayoutEffect(()=>{
+    if(!ready || !identity)return
+    if(!selected){setLost(true);remember(null);setClicked(null)}
+    else if(!clicked && Number.isFinite(memory.lineY))window.scrollTo(0,memory.lineY)
+  },[ready,identity,selected,clicked,memory])
+  function select(row){
+    if(row)memory.lineY=window.scrollY
+    setLost(false)
+    setClicked(row)
+    remember(row?keyOf(row):null)
+  }
+  return [selected,select,lost]
+}
+
+const saleKey = r => JSON.stringify([r.order_no,r.line_id,r.sku,r.ordered_at])
+
+function SaleLines({initial,day,setDay,session,go,refresh,retry,memory}) {
+  const [text,setText]=useEntry(memory,'text',initial)
+  const [q,setQ]=useEntry(memory,'q',initial)
+  const [page,setPage]=useEntry(memory,'page',{day,offset:0})
+  const [pageMoved,setPageMoved]=useState(false)
   const offset=page.day===day ? page.offset : 0
-  function jump(offset){ setPage({day,offset}); setDetail(null) }
+  function jump(offset){ setPage({day,offset}); setDetail(null); setPageMoved(false) }
   function search(value){ setQ(value.trim()); jump(0) }
   const result=useRead(orderUrl(q,offset,day),refresh)
   const data=result?.data
@@ -98,6 +128,14 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
     Number.isSafeInteger(data.limit) && data.limit>0 &&
     data.rows.length===Math.max(0,Math.min(data.total-offset,data.limit)) &&
     data.next_offset===(offset+data.limit<data.total?offset+data.limit:null)
+  const [line,setDetail,lost]=useLine(memory,data?.rows,saleKey,valid)
+  const detail=line && orderRow(line)
+  useEffect(()=>{
+    if(valid && offset && offset>=data.total){
+      setPage({day,offset:Math.max(0,Math.ceil(data.total/data.limit)-1)*data.limit})
+      setPageMoved(true)
+    }
+  },[valid,offset,data,day])
   useEffect(()=>{
     if(text.trim()===q)return
     const timer=setTimeout(()=>search(text),300)
@@ -107,17 +145,19 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
   return <section className="panel">
     <div className="panel-head">
       <div><h2>吉客云销售单</h2><p className="sub">按下单日截止，限已同步的修改记录，含取消单。分摊后金额仅供核对，不能用作收款凭证。</p></div>
-      <DayPick label="订单截至日期" day={day} setDay={v=>{setDay(v);setPage({day:v,offset:0})}} min="2000-01-01" max={session.today}/>
+      <DayPick label="订单截至日期" day={day} setDay={v=>{setDay(v);jump(0)}} min="2000-01-01" max={session.today}/>
     </div>
     <form className="lt-tools row" onSubmit={e=>{e.preventDefault();search(text)}}>
       <input type="search" aria-label="搜索吉客云销售单" maxLength={100} value={text}
         placeholder="搜索订单号、商品名或货号" onChange={e=>setText(e.target.value)}/>
       <Button type="submit" kind="primary">搜索</Button>
       {(text||q)&&<Button onClick={()=>{setText('');search('')}}>清空搜索</Button>}
-      {day!==session.today&&<Button kind="link" onClick={()=>setDay(session.today)}>截至今天</Button>}
+      {day!==session.today&&<Button kind="link" onClick={()=>{setDay(session.today);jump(0)}}>截至今天</Button>}
     </form>
     {text.trim()!==q || !valid ? <Loading result={text.trim()===q?result:null} retry={retry} name="销售单"/>:<>
       <SalesWindow data={data}/>
+      {pageMoved&&<p className="lt-window live-warn" role="status">订单页数已减少，已定位到最后一页。</p>}
+      {lost&&<p className="lt-window live-warn" role="alert">当前页已无法唯一确认原订单行，请重新选择。</p>}
       <SalesCoverage data={data}/>
       <div className="between lt-tools">
         <span role="status">共 {number(data.order_count)} 单 · {number(data.total)} 行</span>
@@ -132,7 +172,7 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
         <div className="table-wrap"><table aria-label="吉客云销售单商品明细">
           <thead><tr><th>订单号 / 下单时间</th><th>商品 / 货号</th><th>状态</th><th className="num">数量</th><th className="num">商品销售金额</th><th className="num">分摊后金额</th></tr></thead>
           <tbody>{rows.map((r,i)=><tr key={data.rows[i].line_id||i}>
-            <td><Button kind="link" onClick={()=>setDetail(r)}>{r.order_no}</Button><div className="sub">{time(r.ordered_at)}</div></td>
+            <td><Button kind="link" onClick={()=>setDetail(data.rows[i])}>{r.order_no}</Button><div className="sub">{time(r.ordered_at)}</div></td>
             <td className="lt-item">{r.goods_name||'商品名未提供'} {r.gift===1&&<Tag>赠品</Tag>}<div className="sub">{r.sku||'—'}</div></td>
             <td>{statuses.get(r.status)||'状态码 '+r.status}</td><td className="num">{number(r.qty)}</td>
             <td className="num">{price(r.sale_cents)}</td><td className="num">{price(r.allocated_cents)}</td>
@@ -156,15 +196,7 @@ function SaleLines({initial,day,setDay,session,go,refresh,retry}) {
 const PAGE_SIZE = 30;
 
 function stockRowKey(r) {
-  if (r.quantityId != null && r.quantityId !== '') return String(r.quantityId);
-  return [
-    r.ownerId ?? '',
-    r.warehouseId ?? '',
-    r.skuId ?? '',
-    r.skuBarcode ?? '',
-    r.goodsNo ?? '',
-    r.unitName ?? '',
-  ].join('::');
+  return JSON.stringify([r.quantityId,r.ownerId,r.warehouseId,r.skuId,r.skuBarcode,r.goodsNo,r.unitName])
 }
 
 const STOCK_MODES = [
@@ -191,25 +223,30 @@ function StockStatusFilter({ mode, onChange, stats }) {
 
 const rawQty = value => value == null || value === '' ? '未提供' : String(value);
 
-function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold }) {
-  const [q, setQ] = useState(initial?.q || '');
-  const [warehouseId, setWarehouseId] = useState(initial?.warehouseId || '');
-  const [mode, setMode] = useState('all');
-  const [details, setDetails] = useState(false);
-  const [status, setStatus] = useState('total');
-  const [excludeTest, setExcludeTest] = useState(false);
-  const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState(null);
+function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold, memory }) {
+  const [q, setQ] = useEntry(memory,'q',initial?.q || '');
+  const [warehouseId, setWarehouseId] = useEntry(memory,'warehouseId',initial?.warehouseId || '');
+  const [mode, setMode] = useEntry(memory,'mode','all');
+  const [details, setDetails] = useEntry(memory,'details',false);
+  const [status, setStatus] = useEntry(memory,'status',initial?.status || 'total');
+  const [excludeTest, setExcludeTest] = useEntry(memory,'excludeTest',false);
+  const [summaryPage,setSummaryPage] = useEntry(memory,'summaryPage',1);
+  const [page, setPage] = useEntry(memory,'detailPage',1);
+  const [expanded,setExpanded] = useEntry(memory,'expanded',[]);
+  const list = useRef(null)
 
   const target = initial?.groupItem;
   const match = useMemo(() => target ? resolveGroupStock(data, target) : null, [data, target]);
+  // A hidden warehouse status must never remove rows before grouping by SKU.
+  const warehouseMode = details || !data?.jackyun?.kind ? mode : 'all'
   const view = useMemo(() => {
-    if (!match) return stockView(data, q, warehouseId, mode, excludeTest);
+    if (!match) return stockView(data, q, warehouseId, warehouseMode, excludeTest);
     return stockView({jackyun:{kind:'inventory',rows:match.row ? [match.row] : []}});
-  }, [match, data, q, warehouseId, mode, excludeTest]);
+  }, [match, data, q, warehouseId, warehouseMode, excludeTest]);
 
   const canSummarize = !target && view.state === 'ready' && !view.partial;
   const summary = canSummarize && !details;
+  const [selected,setSelected,lost] = useLine(memory,view.rows,stockRowKey,view.state==='ready')
   const sortedRows = useMemo(() => {
     if (summary || view.state !== 'ready') return [];
     return [...view.rows].sort((a, b) => {
@@ -224,6 +261,11 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
 
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
+  function jump(next){
+    setPage(next)
+    list.current.focus({preventScroll:true})
+    list.current.scrollIntoView({block:'start'})
+  }
   const pageRows = useMemo(
     () => sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
     [sortedRows, currentPage]
@@ -232,15 +274,21 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
   const observedAt = data?.jackyun?.observed_at || '';
   const asOf = Date.parse((data?.jackyun?.end || '').replace(' ', 'T') + '+08:00');
   const stale = !Number.isFinite(asOf) || asOf>Date.now() || Date.now()-asOf > 4*3600000;
-  const hasFilter = Boolean(q.trim() || warehouseId || excludeTest || mode !== 'all' || status !== 'total');
+  const hasFilter = Boolean(q.trim() || warehouseId || excludeTest || (summary ? status !== 'total' : mode !== 'all'));
+  function resetPages(){
+    setSummaryPage(1)
+    setPage(1)
+    if(lost)setSelected(null)
+  }
 
   const clearFilters = () => {
     setQ('');
     setWarehouseId('');
     setMode('all');
     setStatus('total');
+    setExpanded([]);
     setExcludeTest(false);
-    setPage(1);
+    resetPages();
   };
 
   const selectedQty = selected ? parseUseQty(selected.useQuantity) : null;
@@ -254,8 +302,8 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
           <div className="sub">{view.partial?'仅列出变动记录':'库存快照'} · {time(data?.jackyun?.end)}（北京）<span className="lt-synced"> · 同步于 {time(observedAt)}</span></div>
         </div>
         {canSummarize && <div className="seg" role="group" aria-label="库存视图">
-          <button type="button" aria-pressed={summary} onClick={()=>{setDetails(false);setMode('all');setPage(1)}}>按规格汇总</button>
-          <button type="button" aria-pressed={details} onClick={()=>{setDetails(true);setStatus('total');setPage(1)}}>分仓明细</button>
+          <button type="button" aria-pressed={summary} onClick={()=>setDetails(false)}>按规格汇总</button>
+          <button type="button" aria-pressed={details} onClick={()=>setDetails(true)}>分仓明细</button>
         </div>}
         {!summary && !match && view.state === 'ready' && (
           <div className="sub">
@@ -289,7 +337,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
-            setPage(1);
+            resetPages();
           }}
         />
         <select
@@ -298,10 +346,12 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
           disabled={view.state !== 'ready'}
           onChange={(e) => {
             setWarehouseId(e.target.value);
-            setPage(1);
+            resetPages();
           }}
         >
           <option value="">全部仓库</option>
+          {warehouseId && view.state==='ready' && !view.warehouses.some(w=>w.id===warehouseId)
+            && <option value={warehouseId}>所选仓库已无记录</option>}
           {view.warehouses.map((w) => (
             <option key={w.id} value={w.id}>
               {w.name}
@@ -310,7 +360,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
         </select>
         {view.state === 'ready' && (view.testRows > 0 || excludeTest) &&
           <label className="hx-bar">
-            <input type="checkbox" checked={excludeTest} onChange={e=>{setExcludeTest(e.target.checked);setPage(1)}}/>
+            <input type="checkbox" checked={excludeTest} onChange={e=>{setExcludeTest(e.target.checked);resetPages()}}/>
             排除仓名含“测试”的记录
           </label>}
         <Button kind="plain" disabled={!hasFilter} onClick={clearFilters}>
@@ -325,6 +375,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
       </div>}
       {!target && !summary && view.state === 'ready' && <StockStatusFilter mode={mode} stats={view.stats}
         onChange={(value)=>{setMode(value);setPage(1)}}/>}
+      {lost&&<p className="lt-window live-warn" role="alert">已无法唯一确认原分仓记录，请重新核对库存。</p>}
       {view.state === 'error' ? (
         <div className="empty">
           库存数据暂不可读，请重新读取。
@@ -333,12 +384,14 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
         <div className="empty">暂无已同步的吉客云库存数据。</div>
       ) : summary ? (
         <StockOverview rows={view.rows} threshold={threshold} setThreshold={setThreshold}
-          select={setSelected} mode={status} setMode={setStatus} page={page} setPage={setPage}/>
+          select={setSelected} mode={status} setMode={setStatus} page={summaryPage} setPage={setSummaryPage}
+          expanded={expanded} setExpanded={setExpanded}/>
       ) : match && !match.row ? null : pageRows.length === 0 ? (
         <div className="empty">{hasFilter ? '当前筛选条件下无匹配库存记录。' : '当前无库存记录。'}</div>
       ) : (
         <>
-          <div className="table-wrap">
+          {page>totalPages&&<p className="lt-window live-warn" role="status">分仓明细页数已减少，已定位到最后一页。</p>}
+          <div className="table-wrap so-list-start" ref={list} tabIndex={-1} role="region" aria-label="分仓明细列表">
             <table>
               <thead>
                 <tr>
@@ -399,7 +452,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
             <Button
               kind="plain"
               disabled={currentPage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              onClick={() => jump(currentPage - 1)}
             >
               上一页
             </Button>
@@ -409,7 +462,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
             <Button
               kind="plain"
               disabled={currentPage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => jump(currentPage + 1)}
             >
               下一页
             </Button>
@@ -432,7 +485,6 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
                 disabled={!orderQuery || orderQuery.length>100}
                 onClick={() => {
                   go({ page: 'trade', view: 'orders', q: orderQuery });
-                  setSelected(null);
                 }}
               >
                 按货号查销售明细
@@ -480,10 +532,10 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold 
   );
 }
 
-function Stock({route,go,inventory,canReadOrders}){
+function Stock({route,go,inventory,canReadOrders,memory}){
   if(!inventory.data)return <section className="panel"><Loading result={inventory.loading?null:inventory} retry={inventory.retry} name="库存"/></section>
   return <StockTable key={route.groupItem?'bound:'+route.groupItem.sku:'search:'+(route.q||'')}
-    data={inventory.data} go={go} initial={route} canReadOrders={canReadOrders}
+    data={inventory.data} go={go} initial={route} canReadOrders={canReadOrders} memory={memory}
     threshold={inventory.threshold} setThreshold={inventory.setThreshold}/>
 }
 
@@ -522,35 +574,48 @@ function shiftDay(day,n) {
 }
 
 function GroupPlan({rows,session,go,initial,saved,onSaved}){
-  const [updated]=useState(()=>saved ? rows.find(g=>g.code===saved.code) : null)
+  const updated=saved&&rows.find(g=>g.code===saved.code)
+  const [showReceipt,setShowReceipt]=useState(Boolean(updated))
   const [editor,setEditor]=useState('')
-  const [q,setQ]=useState(updated ? updated.code : initial)
+  const [q,setQ]=useState(updated?'':initial)
   const [company,setCompany]=useState('')
-  const [date,setDate]=useState('')
-  const [anchor,setAnchor]=useState(updated?.starts_at?.slice(0,10)||session.today)
-  const [page,setPage]=useState(0)
+  const [calendar,setCalendar]=useState(()=>{
+    const anchor=updated?.starts_at?.slice(0,10)||session.today
+    // Initially list all dates, with the initial action day displayed beside both buttons.
+    return {anchor,selected:'',actionDay:anchor}
+  })
+  const {anchor,selected:date,actionDay}=calendar
+  const [page,setPage]=useState(()=>updated?Math.floor(rows.indexOf(updated)/PAGE_SIZE):0)
   const [group,setGroup]=useState(updated)
+  function edit(mode){setShowReceipt(false);setEditor(mode)}
+  function closeDetail(){setShowReceipt(false);setGroup(null)}
   const monday=shiftDay(anchor,-((new Date(anchor+'T00:00:00Z').getUTCDay()+6)%7))
+  const dayLabel=actionDay&&actionDay+' 周'+'日一二三四五六'[new Date(actionDay+'T00:00:00Z').getUTCDay()]
   const clients=[...new Set(rows.map(g=>g.client).filter(Boolean))].sort()
   const selected=rows.filter(g=>(!company||g.client===company)&&matches(q,g.code,g.name,g.client,g.brand))
   const inDay=(g,d)=>g.starts_at?.slice(0,10)<=d && g.ends_at?.slice(0,10)>=d
   const visible=date ? selected.filter(g=>inDay(g,date)) : selected
   const canEdit=session.can_edit_groups || ['admin','operations','editor'].includes(session.role)
   function week(step){
-    setAnchor(shiftDay(anchor,step*7))
-    if(date)setDate(shiftDay(date,step*7))
+    const target=shiftDay(monday,step*7)
+    if(target<'1900-01-01'||target>'2099-12-31')return
+    setCalendar({anchor:target,selected:'',actionDay:''})
     setPage(0)
   }
-  function select(d){setDate(d);setPage(0);if(d)setAnchor(d)}
+  function select(d){
+    if(d&&(d<'1900-01-01'||d>'2099-12-31'))return
+    setCalendar({anchor:d||anchor,selected:d,actionDay:d})
+    setPage(0)
+  }
   return <section className="panel hx-plan">
     <div className="between">
       <h2>团次排期 <small>· ERP 登记</small></h2>
       <div className="row">
-        <Button onClick={()=>week(-1)} aria-label="上周" disabled={anchor<'1900-01-08'}>上周</Button>
+        <Button onClick={()=>week(-1)} aria-label="上周" disabled={monday<='1900-01-01'}>上周</Button>
         <Button onClick={()=>select(session.today)}>今天</Button>
-        <Button onClick={()=>week(1)} aria-label="下周" disabled={anchor>'2099-12-24'}>下周</Button>
+        <Button onClick={()=>week(1)} aria-label="下周" disabled={shiftDay(monday,7)>'2099-12-31'}>下周</Button>
         <input aria-label="选择开团日期" type="date" value={date} min="1900-01-01" max="2099-12-31"
-          onChange={e=>{const v=e.target.value;if(!v||v>='1900-01-01'&&v<='2099-12-31')select(v)}}/>
+          onChange={e=>select(e.target.value)}/>
       </div>
     </div>
     <div className="hx-calendar" aria-label="开团日期">
@@ -558,7 +623,7 @@ function GroupPlan({rows,session,go,initial,saved,onSaved}){
       {Array.from({length:7},(_,i)=>{
         const d=shiftDay(monday,i)
         const n=selected.filter(g=>inDay(g,d)).length
-        return <button key={d} aria-label={d+' · '+n+' 个团次'} aria-pressed={d===date}
+        return <button key={d} aria-label={d+' · '+n+' 个团次'} aria-pressed={d===date} disabled={d>'2099-12-31'}
           className={d===session.today?'is-today':''} onClick={()=>select(d===date?'':d)}>
           {d.slice(5).replace('-','/')} {n>0&&<small>{n} 团</small>}
         </button>
@@ -575,8 +640,10 @@ function GroupPlan({rows,session,go,initial,saved,onSaved}){
         {(q||date||company)&&<Button kind="link" onClick={()=>{select('');setQ('');setCompany('')}}>清空筛选</Button>}
       </div>
       <div className="row">
-        <Button onClick={()=>setEditor('trial')}>开团前查库存</Button>
-        {canEdit&&<Button kind="primary" onClick={()=>setEditor('groups')}>新建团次</Button>}
+        <span id="ge-day" className={actionDay?'sub':'ge-warn'} role="status">{dayLabel?dayLabel+'（北京）':'请先选择开团日期'}</span>
+        <Button disabled={!actionDay} aria-describedby="ge-day" onClick={()=>edit('trial')}>开团前查库存</Button>
+        {canEdit&&<Button kind="primary" disabled={!actionDay} aria-describedby="ge-day" aria-label="新建团次"
+          onClick={()=>edit('groups')}>{actionDay&&actionDay.slice(5).replace('-','/')+' '}新建团次</Button>}
       </div>
     </div>
     {saved&&!updated&&<p className="live-warn" role="alert">已提交，但当前列表未找到团号 {saved.code}。请重新读取核对，勿重复提交。</p>}
@@ -584,7 +651,7 @@ function GroupPlan({rows,session,go,initial,saved,onSaved}){
       <p className="sub">{date||'全部日期'} · {number(visible.length)} 个团次 · 北京时间</p>
       <div className="table-wrap"><table aria-label="团次列表">
         <thead><tr><th>团次 / 团号</th><th>客户 / 品牌</th><th>档期</th><th>当前状态</th><th className="num">订单数</th></tr></thead>
-        <tbody>{visible.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE).map(g=><tr key={g.code}>
+        <tbody>{visible.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE).map(g=><tr key={g.code} className={g===updated?'ge-updated':''}>
           <td><Button kind="link" onClick={()=>setGroup(g)}>{g.name||g.code}</Button><div className="sub">{g.code}</div></td>
           <td className="lt-item">{g.client}<div className="sub">{g.brand}</div></td>
           <td>{time(g.starts_at)}<div className="sub">至 {time(g.ends_at)}</div></td>
@@ -598,19 +665,19 @@ function GroupPlan({rows,session,go,initial,saved,onSaved}){
         <Button disabled={(page+1)*PAGE_SIZE>=visible.length} onClick={()=>setPage(page+1)}>下一页</Button>
       </div>}
     </>}
-    {editor==='trial'&&<StockTrial day={date||session.today} groups={rows} onClose={()=>setEditor('')}/>}
-    {canEdit&&editor&&editor!=='trial'&&<GroupEditor mode={editor} day={date||session.today} group={group}
+    {editor==='trial'&&actionDay&&<StockTrial day={actionDay} groups={rows} onClose={()=>setEditor('')}/>}
+    {canEdit&&editor&&editor!=='trial'&&<GroupEditor mode={editor} day={actionDay} group={group}
       groups={rows} onClose={()=>setEditor('')} onSaved={onSaved}/>}
-    {group&&!editor&&<Drawer title={group.name} subtitle={group.code} onClose={()=>setGroup(null)}
+    {group&&!editor&&<Drawer title={group.name} subtitle={group.code} onClose={closeDetail}
       footer={<>
-        <Button onClick={()=>setGroup(null)}>返回列表</Button>
+        <Button onClick={closeDetail}>返回列表</Button>
         {canEdit&&<>
-          <Button onClick={()=>setEditor('window')}>调整团期</Button>
-          <Button kind="primary" onClick={()=>setEditor('items')}>添加商品</Button>
+          <Button onClick={()=>edit('window')}>调整团期</Button>
+          <Button kind="primary" onClick={()=>edit('items')}>添加商品</Button>
         </>}
       </>}>
       <div className="stack lt-details">
-        {group===updated&&<p role="status">{confirmGroupChange(group,saved)
+        {showReceipt&&group===updated&&<p role="status">{confirmGroupChange(group,saved)
           ?'保存成功，已重新核对团次。':'已提交，但回读信息有差异，请核对当前团次，勿重复提交。'}</p>}
         <strong>{group.client} · {group.brand}</strong>
         <p>{time(group.starts_at)} 至 {time(group.ends_at)}（北京）</p>
@@ -632,7 +699,10 @@ function GroupPlan({rows,session,go,initial,saved,onSaved}){
 }
 
 function Groups(props) {
-  const [saved,setSaved]=useState(null)
+  // A receipt belongs to one successful submit + readback, never to a later refresh.
+  const [receipt,setReceipt]=useState(null)
+  const saved=receipt&&receipt.refresh===props.refresh?receipt.change:null
+  const setSaved=change=>setReceipt({refresh:props.refresh,change})
   const result=useRead('/api/trade/groups',saved||props.refresh)
   return <>
     {saved&&result?.error&&<p role="alert" className="live-warn">团号 {saved.code} 已提交，请重新读取核对，勿重复提交。</p>}
@@ -643,15 +713,16 @@ function Groups(props) {
   </>
 }
 
-export function LiveTrade({route,go,day,setDay,scopeClient,session,inventory:shared}) {
+export function LiveTrade({route,go,day,setDay,scopeClient,session,inventory:shared,memory}) {
   const [refresh,setRefresh]=useState(0)
+  const fallback=useRef({})
   const canReadOrders=session.agent_feed===true||session.role==='admin'
   const options=canReadOrders?views:views.filter(([key])=>key!=='orders')
   const view=options.some(([key])=>key===route.view)?route.view:'groups'
   const local=useEndpoint(!shared&&view==='stock'?stockEndpoint:'')
   const [threshold,setThreshold]=useState(10)
   const inventory=shared||{...local,threshold,setThreshold}
-  const props={route,go,day,setDay,session,canReadOrders,refresh,retry:view==='stock'?inventory.retry:()=>setRefresh(n=>n+1),initial:route.q||''}
+  const props={route,go,day,setDay,session,canReadOrders,memory:memory??fallback.current,refresh,retry:view==='stock'?inventory.retry:()=>setRefresh(n=>n+1),initial:route.q||''}
   return <div className="stack hx-trade lt-trade">
     <div className="page-heading"><h1>分销</h1>
       <div className="row">

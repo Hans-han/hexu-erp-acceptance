@@ -55,13 +55,12 @@ function stockMetric(data, threshold) {
   const {stats} = stockSummary(rows, threshold)
   const stamp = Date.parse(String(end || '').replace(' ', 'T') + '+08:00')
   const age = Date.now() - stamp
-  const notes = [`预警 ${formatInt(stats.alerts)} 个`, stats.unknown && `待核 ${formatInt(stats.unknown)} 个`]
+  const notes = [shortDateTime(end) && `快照 ${shortDateTime(end)}`, stats.unknown && `待核 ${formatInt(stats.unknown)} 个`]
   const test = rows.filter(r => String(r.warehouseName??'').includes('测试') && r?.useQuantity > 0).length
   if (test) notes.push(`${formatInt(test)} 条可用记录仓名含测试`)
   if (!Number.isFinite(age) || age < 0 || age > 4 * 3600000) notes.push('时间待核')
   else if (hot_check?.state !== 'complete') notes.push('锁定量待核')
-  notes.push(shortDateTime(end))
-  return {value:formatInt(stats.total) + ' 个规格', note:notes.filter(Boolean).join(' · ')}
+  return {value:formatInt(stats.total) + ' 个规格', alerts:stats.alerts, note:notes.filter(Boolean).join(' · ')}
 }
 
 export function LiveIndicators({ day, go, inventory }) {
@@ -79,9 +78,9 @@ export function LiveIndicators({ day, go, inventory }) {
     }
   };
 
-  const openStock = () => {
+  const openStock = (status) => {
     if (typeof go === 'function') {
-      go({ page: 'trade', view: 'stock', q: '' });
+      go({ page: 'trade', view: 'stock', q: '', status });
     }
   };
 
@@ -134,17 +133,22 @@ export function LiveIndicators({ day, go, inventory }) {
         icon={IconShoppingBag}
         tone="sand"
         value={orderValue}
-        note={orderNote}
+        note={validDay ? `下单截至 ${validDay} · ${orderNote}` : orderNote}
         onClick={orderClick}
       />
-      <Metric
-        label="库存总表"
-        icon={IconBox}
-        tone="purple"
-        value={stock?.value || '—'}
-        note={stockNote}
-        onClick={inventory.error ? inventory.retry : openStock}
-      />
+      <div className="stock-card" role="group" aria-label="库存概况">
+        <Metric
+          label="库存总表"
+          icon={IconBox}
+          tone="purple"
+          value={stock?.value || '—'}
+          note={stockNote}
+          onClick={inventory.error ? inventory.retry : ()=>openStock('total')}
+        />
+        {stock && <button type="button" className="stock-alert-link" onClick={()=>openStock('alerts')}>
+          库存预警 {formatInt(stock.alerts)} 个 <span aria-hidden="true">→</span>
+        </button>}
+      </div>
     </>
   );
 }

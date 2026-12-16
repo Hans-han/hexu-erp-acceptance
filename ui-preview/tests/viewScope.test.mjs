@@ -140,7 +140,7 @@ test('nextScope clears range on cutoff day change and inherits day when omitted'
   assert.equal(changedDay.range, null);
 });
 
-test('nextScope clears range when leaving or entering ads detail and preserves last across non-ads pages', () => {
+test('nextScope retains the same trial across a round trip to finance and other workspaces', () => {
   const adsCtx = {
     route: { page: 'ads', client: 'c1', account: 'a1', view: 'month' },
     day: '2026-05-10',
@@ -148,20 +148,23 @@ test('nextScope clears range when leaving or entering ads detail and preserves l
     last: null,
   };
 
-  const leftAds = nextScope(adsCtx, { page: 'dashboard', tab: 'summary' });
-  assert.equal(leftAds.range, null);
-  assert.deepEqual(leftAds.route, { page: 'dashboard', tab: 'summary' });
+  const leftAds = nextScope(adsCtx, { page: 'finance', tab: 'summary' });
+  assert.deepEqual(leftAds.range, adsCtx.range);
+  assert.deepEqual(leftAds.route, { page: 'finance', tab: 'summary' });
   assert.deepEqual(leftAds.last, { page: 'ads', client: 'c1', account: 'a1', view: 'month' });
 
   const otherNonAds = nextScope(leftAds, { page: 'settings', section: 'billing' });
-  assert.equal(otherNonAds.range, null);
+  assert.deepEqual(otherNonAds.range, adsCtx.range);
   assert.deepEqual(otherNonAds.last, { page: 'ads', client: 'c1', account: 'a1', view: 'month' });
 
   const enteredFromNonAds = nextScope(
     { ...leftAds, range: { days: 7, refDays: 7 } },
     { page: 'ads', client: 'c1', account: 'a1', view: 'month' },
   );
-  assert.equal(enteredFromNonAds.range, null);
+  assert.deepEqual(enteredFromNonAds.range, {days:7,refDays:7});
+  assert.equal(nextScope(leftAds, {...adsCtx.route,account:'a2'}).range, null);
+  assert.equal(nextScope(leftAds, {...adsCtx.route,client:'c2'}).range, null);
+  assert.equal(nextScope(leftAds, adsCtx.route, '2026-05-11').range, null);
   assert.deepEqual(enteredFromNonAds.last, { page: 'ads', client: 'c1', account: 'a1', view: 'month' });
 });
 

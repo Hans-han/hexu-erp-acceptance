@@ -234,6 +234,8 @@ def spec():
         ("kind",["customer_balance","supplier_balance","payable","sales"],"财务快照查询必填。财务单与销售价分开核对。")):
         order_list["parameters"].append(dict(name=name, schema={"type":"string","enum":choices},
                                              description=help_text, **{"in":"query"}))
+    order_list["parameters"].append({"name":"exact_unit","in":"query","schema":{"type":"string","minLength":1,"maxLength":100},
+        "description":"仅用于已授权的吉客云财务视图。先按往来单位全名精确匹配，再按单号 q 筛选并分页。使用此参数查询余额时请勿传入单号。"})
     order_list["parameters"].append({"name":"detail","in":"query","schema":{"type":"string","pattern":"^[a-f0-9]{64}$"},
         "description":"销售单核对返回的组 ID，按原筛选条件查看对应商品行。"})
     order_list["parameters"].append({"name":"snapshot","in":"query","schema":{"type":"string","enum":["csv","ar","ap"]},

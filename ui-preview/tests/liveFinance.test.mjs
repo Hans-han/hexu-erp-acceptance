@@ -56,6 +56,21 @@ test('财务四类记录固定同源查询并编码搜索值，拒绝未知类�
   assert.throws(()=>evidenceURL('sales','a'.repeat(101)))
 })
 
+test('同名客户必须先在服务端精确过滤，拒绝旧版本返回、错户及总数不一致',()=>{
+  const url=new URL(evidenceURL('sales',' NO.1 ',0,'甲&乙'),'https://example.invalid')
+  assert.equal(url.searchParams.get('exact_unit'),'甲&乙')
+  assert.equal(url.searchParams.get('q'),'NO.1')
+  const scoped={...source,exact_unit:'甲',source_total:51}
+  assert.equal(evidencePage(scoped,'sales',0,'甲').total,2)
+  for(const response of [source,{...scoped,exact_unit:'甲一'},{...scoped,rows:[{...row,unit:'甲一'}]},
+    {...scoped,source_total:1},{...scoped,source_total:undefined}]){
+    assert.throws(()=>evidencePage(response,'sales',0,'甲'))
+  }
+  assert.throws(()=>evidencePage(scoped,'sales'))
+  assert.equal(evidenceStatus({...scoped,total:0,source_total:0},true,true).label,'本期无记录')
+  assert.equal(evidenceStatus({...scoped,total:0},true,true).label,'无匹配')
+})
+
 test('吉客云历史、失败、未配置与成功空表不混淆，未知金额不补零',()=>{
   for (const state of ['error','unconfigured']) {
     assert.deepEqual(evidencePage({state,kind:'sales'},'sales'),{state,kind:'sales'})

@@ -120,3 +120,23 @@ test('单位的已知小计只含分仓数据齐全的规格，分别统计各�
   const invalid = stockSummary([item('5','1',0,{currentQuantity:0,lockedQuantity:-1})])
   assert.equal(invalid.stats.unknown,1)
 })
+
+test('规格状态小计覆盖所有分页，分仓为负与正可用可交叉，按单位保留精度和缺报', () => {
+  const rows=Array.from({length:41},(_,i)=>item(i,'1',1,{currentQuantity:'0.1',lockedQuantity:'0.02'}))
+  rows.push(item('a','1',8),item('a','2',-1),item('b','3',-18),item('c','3',12,{unitName:'包'}))
+  const {units,scoped}=stockSummary(rows,10,'positive')
+  assert.equal(units[0].useQuantity,30)
+  assert.equal(scoped.groups.length,43)
+  assert.equal(scoped.groups[0].status,'negative')
+  assert.equal(scoped.warehouses,3)
+  assert.equal(scoped.totalRows,44)
+  assert.equal(scoped.units[0].useQuantity,48)
+  assert.deepEqual(scoped.units[0].partial,{currentQuantity:{missing:1,sum:'4.1'},lockedQuantity:{missing:1,sum:'0.82'}})
+  assert.equal(scoped.units[1].useQuantity,12)
+  const neg=stockSummary(rows,10,'negative').scoped
+  assert.equal(neg.units[0].useQuantity,-11)
+  assert.equal(neg.totalRows,3)
+  assert.equal(neg.groups.length,2)
+  assert.equal(stockSummary(rows,10,'alerts').scoped.groups.length,43)
+  assert.deepEqual(stockSummary(rows,10,'unknown').scoped,{groups:[],units:[],warehouses:0,totalRows:0})
+})

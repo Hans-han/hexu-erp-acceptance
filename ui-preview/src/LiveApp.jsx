@@ -1,7 +1,9 @@
+import {onWorkspaceHistory} from './workspaceHistory.js'
 import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {IconLayoutDashboard,IconUsers,IconPackages,IconReceipt,IconSearch,IconSettings,IconChevronDown,IconCalendarPlus,IconCalculator,IconBuildingWarehouse,IconDeviceDesktop,IconArrowRight,IconSpeakerphone,IconFileInvoice,IconArrowUpRight,IconSparkles,IconCalendarMonth,IconChartBar} from '@tabler/icons-react'
-import {clients,LAST_DAY,spend,selectAdsDay,accountList,accountsOn} from './liveModel.js'
+import {clients,LAST_DAY,spend,selectAdsDay,accountList,accountsOn,nearestAssignment} from './liveModel.js'
 import {Overview,clientRoute} from './LiveOverview.jsx'
+import {searchChoice} from './searchChoice.js'
 import {adTarget,nextScope} from './viewScope.js'
 import {Ads} from './Ads.jsx'
 import {LiveTrade as Trade} from './LiveTrade.jsx'
@@ -27,8 +29,8 @@ const pages=[
  ['客户资金','预存 垫款回款',{page:'finance',view:'funds'}]
 ]
 const Mark=()=> <span className="brand-mark" aria-hidden="true"><i/><i/><i/></span>
-function Finder({go,close,last,day,pick,adAccess}){
- const [q,query]=useState(''),[idx,select]=useState(0)
+function Finder({go,close,last,day,pick,adAccess,stock}){
+ const [q,query]=useState(''),[cursor,select]=useState(null)
  const term=q.toLowerCase().trim().replace(/[\s，,]/g,''),options=[]
  function add(group,icon,label,detail,r,tag='',words=''){
   if(!term||[label,group==='功能页面'?'':detail,words].join('').replace(/[\s，,]/g,'').toLowerCase().includes(term))options.push({group,icon,label,detail,r,tag})
@@ -39,6 +41,13 @@ function Finder({go,close,last,day,pick,adAccess}){
  if(term||pick){
   clients.forEach(c=>add('客户合计',IconUsers,c.name,c.accounts.length+' 个账户',clientRoute(c,pick||'daily'),'全部账户',c.id))
   accountList.forEach(a=>add('投放账户',IconSpeakerphone,a.name,a.client.name+' · '+a.id,clientRoute(a.client,pick||'daily',a.id),money(spend(a.id,day))))
+ }
+ const historyMatch=adAccess&&/^\d+$/.test(term)&&!accountList.some(a=>a.id===term)
+   ?nearestAssignment(day,'',term):null
+ if(historyMatch){
+  const {name,client,account,day:recordDay}=historyMatch
+  options.unshift({group:'其他日期的投放账户',icon:IconCalendarMonth,label:name+' · '+recordDay,
+    detail:account+' · 切换到有归属的日期',r:{page:'ads',client,account,view:pick||'daily'},date:recordDay,tag:'按该日查看'})
  }
  if(!pick){
   if(adAccess){
@@ -52,20 +61,48 @@ function Finder({go,close,last,day,pick,adAccess}){
    add('吉客云查询',IconBuildingWarehouse,'搜索库存',q.trim(),{page:'trade',view:'stock',q:q.trim()},'查询')
   }
  }
- const ref=useRef()
+ const rows=stock.data?.jackyun?.rows
+ const preferred=historyMatch?-1:searchChoice(options,q,Array.isArray(rows)?rows:[],adAccess)
+ const [pending,waitForStock]=useState(false)
+ const idx=cursor??preferred
+ const ref=useRef(null)
  useEffect(()=>{ref.current?.querySelector('.chosen')?.scrollIntoView({block:'nearest'})},[idx,q])
+ function choose(i){
+  const item=options[i]
+  if(item)go(item.r,item.date)
+ }
+ useEffect(()=>{
+  if(pending&&!stock.loading){
+   waitForStock(false)
+   if(options[preferred]?.r.view==='stock')choose(preferred)
+  }
+ },[pending,stock.loading,preferred])
  function key(e){
-  if(e.nativeEvent.isComposing)return
+  if(e.nativeEvent.isComposing||e.keyCode===229)return
   if(e.key==='Escape'){e.preventDefault();close();return}
   if(!options.length)return
-  if(e.key==='Enter'){e.preventDefault();go(options[idx].r)}
-  if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();select((idx+(e.key==='ArrowUp'?-1:1)+options.length)%options.length)}
+  if(e.key==='Enter'){
+   e.preventDefault()
+   if(idx<0&&stock.loading&&!historyMatch)waitForStock(true)
+   else choose(idx)
+  }
+  if(['ArrowUp','ArrowDown'].includes(e.key)){
+   e.preventDefault()
+   waitForStock(false)
+   const step=e.key==='ArrowUp'?-1:1
+   const next=idx<0?(step===1?0:options.length-1):(idx+step+options.length)%options.length
+   select(next)
+   if(e.currentTarget===ref.current)ref.current.querySelectorAll('.option')[next]?.focus()
+  }
  }
  return <Modal onClose={close} title={pick?"选择客户或账户":"全局搜索"}>
-  <div className="query-top"><IconSearch size={21}/><input type="search" aria-label="全局搜索" value={q} onKeyDown={key} placeholder={pick?'选择客户或账户 · 输入名称或尾号':adAccess?'搜索客户、账户、订单、商品或功能':'搜索商品或功能'} onChange={e=>{query(e.target.value);select(0)}}/><Close onClick={close}/></div>
-  <div className="choices" ref={ref}>
+  <div className="query-top"><IconSearch size={21}/><input type="search" aria-label="全局搜索" value={q} aria-controls="search-results" aria-activedescendant={idx>=0?'result-'+idx:undefined} onKeyDown={key} placeholder={pick?'选择客户或账户 · 输入名称或尾号':adAccess?'搜索客户、账户、订单、商品或功能':'搜索商品或功能'} onChange={e=>{query(e.target.value);select(null);waitForStock(false)}}/><Close onClick={close}/></div>
+  {term&&preferred<0&&options.length>0&&<div role="status" className="search-guide">
+   {historyMatch?day+' 无此账户归属，请确认查询日期。':stock.loading?'正在核对库存货号，可直接选择查询方式。':'请点选查询方式，或用方向键选中后再按回车。'}
+  </div>}
+  <div id="search-results" className="choices" ref={ref} onKeyDown={key}>
    {options.map(({group,icon:Icon,label,detail,r,tag},i)=><React.Fragment key={i}>{group!==options[i-1]?.group&&<div className="option-label">{group}</div>}
-    <button className={'option '+(idx===i?'chosen':'')} onClick={()=>go(r)}><Icon size={19}/><span className="name">{label}{detail&&<small>{detail}</small>}</span><span className="hint">{tag}</span><IconArrowRight size={15}/></button>
+    <button id={'result-'+i} className={'option '+(idx===i?'chosen':'')} onFocus={()=>{select(i);waitForStock(false)}} onClick={()=>choose(i)}><Icon size={19}/><span className="name">{label}{detail&&<small>{detail}</small>}</span><span className="hint">{i===preferred&&r.view==='stock'&&q.trim()?'匹配货号或条码':tag}</span><IconArrowRight size={15}/></button>
    </React.Fragment>)}
    {!options.length&&<p className="empty">{pick?'暂无匹配的客户或账户。':'没有匹配项。试试账号尾号或商品名。'}</p>}
   </div>
@@ -126,7 +163,7 @@ function Helper({day,go,close,last,adAccess}){
     {result.rows.slice(0,20).map((r,i)=><tr key={i}><td>{r.goodsName||r.goodsNo} {r.skuName}</td><td>{r.warehouseName}</td><td>{r.useQuantity??'—'} {r.unitName}</td></tr>)}</tbody></table>
     <Button onClick={()=>go({page:'trade',view:'stock',q:query})}>查看全部库存</Button></>:<>
     <DayPick day={date} setDay={change} label="助手查询日期"/>
-    <p>{matches.length} 户 · 按 {date} 的账户归属查询，缺报显示 —</p>
+    <p>{!query.trim()&&last?'当前客户'+(last.account?' · 尾号 '+last.account.slice(-4):'')+' · ':''}{matches.length} 户 · 按 {date} 的账户归属查询，缺报显示 —</p>
     <table><thead><tr><th>投放账户</th><th>尾号</th><th className="num">当日全域</th></tr></thead>
     <tbody>{matches.map(a=><tr key={a.id}><td><Button kind="link" onClick={()=>go(clientRoute(a.client,'daily',a.id),date)}>{a.name}</Button> · {a.client.name}</td><td>{a.id.slice(-4)}</td><td className="num">{money(a.cost)}</td></tr>)}</tbody></table>
    </>}
@@ -153,17 +190,24 @@ export function App({session,adsError}){
  const customer=clients.find(c=>c.id===selected?.client)
  const last=customer&&(!selected.account||customer.accounts.some(a=>a.id===selected.account))?selected:null
  const scopeClient=last?customer.name:''
+ const missing=selected&&!last
+ const nearby=useMemo(()=>missing?nearestAssignment(day,selected.client,selected.account):null,
+   [missing,day,selected?.client,selected?.account])
  const [overlay,open]=useState(['center','connections'].includes(key)?'settings':''),[directory,setDirectory]=useState(directoryDefault)
  const [rates,setRates]=useState({}),[message,say]=useState('')
  const timer=useRef(),close=()=>open('')
  function toast(msg){clearTimeout(timer.current);say(msg);timer.current=setTimeout(()=>say(''),2800)}
  function setDay(d){setScope(old=>nextScope(old,old.route,d))}
  function setRange(value){setScope(old=>({...old,range:value}))}
- function clearClient(){setScope(old=>({...old,last:null,range:null}))}
+ function clearClient(){
+  if(route.client)go({page:'ads'})
+  setScope(old=>({...old,last:null,range:null}))
+ }
 
  // Keep search text, identifiers and business dates out of persisted history.
  const entries=useRef(new Map()),index=useRef(0),counter=useRef(0)
- function save(){entries.current.set(index.current,{scope,tradeDay,y:scrollY})}
+ const memory=useRef({})
+ function save(){entries.current.set(index.current,{scope,tradeDay,y:scrollY,memory:memory.current})}
  useLayoutEffect(()=>{save();history.replaceState({compact:index.current},'', '/')},[scope,tradeDay])
  useEffect(()=>{
   history.scrollRestoration='manual'
@@ -172,17 +216,23 @@ export function App({session,adsError}){
    const prev=entries.current.get(e.state?.compact)
    if(!prev)return
    index.current=e.state.compact
+   memory.current=prev.memory
    close();setScope(prev.scope);setTradeDay(prev.tradeDay)
    requestAnimationFrame(()=>window.scrollTo(0,prev.y))
   }
-  window.addEventListener('keydown',keys);window.addEventListener('popstate',pop)
-  return ()=>{window.removeEventListener('keydown',keys);window.removeEventListener('popstate',pop);clearTimeout(timer.current)}
+  window.addEventListener('keydown',keys)
+  const unsubscribe=onWorkspaceHistory(pop)
+  return ()=>{window.removeEventListener('keydown',keys);unsubscribe();clearTimeout(timer.current)}
  },[])
  function go(r,d){
   if(r.pick){open('pick-'+r.pick);return}
   if(r.page==='ads'&&!r.client && page!=='ads')setDirectory(directoryDefault)
-  const next=nextScope({...scope,last},r,d)
-  close();save();index.current=++counter.current
+  const next=nextScope(scope,r,d)
+  close();save()
+  // Discard abandoned forward entries. Customer data stays in this tab only.
+  for(const id of entries.current.keys())if(id>index.current)entries.current.delete(id)
+  index.current=++counter.current
+  memory.current={}
   history.pushState({compact:index.current},'')
   setScope(next);window.scrollTo(0,0)
  }
@@ -190,7 +240,7 @@ export function App({session,adsError}){
  function primary(r){if(r.page==='ads')setDirectory(directoryDefault);go(r)}
  // Share one in-memory read between the dashboard and its inventory drill-down.
  // Leaving both screens releases the snapshot. No business data is persisted.
- const needsStock=(page==='home'&&adAccess)||(page==='trade'&&route.view==='stock')
+ const needsStock=(page==='home'&&adAccess)||(page==='trade'&&route.view==='stock')||overlay==='find'
  const stock=useRead(needsStock?'/api/trade/stock?include_jackyun=1':'')
  const [threshold,setThreshold]=useState(10)
  const received=useRef(0)
@@ -199,7 +249,20 @@ export function App({session,adsError}){
    if(stock.data&&Date.now()-received.current>60000)stock.retry()
  },[page])
  const inventory={...stock,threshold,setThreshold}
- const props={route,go,day,setDay,tradeDay,toast,last,scopeClient,clearClient,session,inventory}
+ const props={route,go,day,setDay,tradeDay,setTradeDay,toast,last,scopeClient,clearClient,session,inventory}
+ const scopeWarning=missing&&<section className="stack" aria-label="客户范围待选择">
+   <div className="page-heading"><h1>{page==='finance'?'财务':'客户与广告'}</h1><DayPick day={day} setDay={setDay} label="核对截止日"/></div>
+   <div className="panel stack scope-warning">
+    <strong>{nearby?.name||customer?.name||'已选客户'}{selected.account&&' · 账户尾号 '+selected.account.slice(-4)}</strong>
+    <p role="status">{day} 没有该客户或账户的归属记录。请重新选择日期或客户，当前不会自动查询全部客户。</p>
+    <div className="row">
+     {nearby&&<Button kind="primary" onClick={()=>setDay(nearby.day)}>查看 {nearby.day}</Button>}
+     {customer&&<Button onClick={()=>go(clientRoute(customer))}>查看该客户当天全部账户</Button>}
+     <Button onClick={()=>open('pick-daily')}>更换客户</Button>
+     <Button kind="link" onClick={clearClient}>{page==='finance'?'查看全部获准客户':'返回客户清单'}</Button>
+    </div>
+   </div>
+ </section>
  const business={...props,day:tradeDay,setDay:setTradeDay}
  const menu=nav.filter(([page])=>page!=='ads'||adAccess).map(([key,label,Icon])=><button key={key} aria-current={page===key?'page':undefined} className={'rail-btn '+(page===key?'on':'')} onClick={()=>primary({page:key})}><Icon size={19}/>{label}</button>)
  return <>
@@ -228,16 +291,18 @@ export function App({session,adsError}){
     <div className="bar-tools"><button className="mode-info" onClick={()=>open('settings')}><IconDeviceDesktop size={15}/>正式账套<span className="wide"> · 同步记录</span></button>
     <button className="only-mobile icon-btn" aria-label="设置" onClick={()=>open('settings')}><IconSettings size={19}/></button></div>
    </header>
-   <main>{adsError&&<div className="panel live-warn" role="alert">{adsError} <Button onClick={()=>location.reload()}>重新读取</Button></div>}{page==='home'?(adAccess?<Overview {...props}/>:<div className="stack">
+   <main>{missing&&page!=='ads'&&page!=='finance'&&<aside className="live-warn" role="status">
+    {nearby?.name||'已选客户'}在 {day} 无对应归属。<Button kind="link" onClick={()=>go(selected)}>重新选择日期或客户</Button>
+   </aside>}{adsError&&<div className="panel live-warn" role="alert">{adsError} <Button onClick={()=>location.reload()}>重新读取</Button></div>}{page==='home'?(adAccess?<Overview {...props} range={range}/>:<div className="stack">
     <h1>经营工作台</h1><section className="panel stack"><h2>常用业务</h2>
     <div className="row"><Button kind="primary" onClick={()=>go(shortcuts.groups)}>查看开团排期</Button>
     <Button onClick={()=>go(shortcuts.stock)}>查看库存</Button>
     <Button onClick={()=>go(shortcuts.settlements)}>核对应收应付</Button></div>
     <p className="sub">当前岗位未授权查看千川日报和吉客云销售明细。</p></section>
-   </div>):page==='ads'?<Ads {...props} directory={directory} update={vals=>setDirectory(old=>({...old,...vals}))} rates={rates} setRates={setRates} range={range} setRange={setRange}/>:page==='trade'?<Trade {...business}/>:<Finance {...business} openSettings={()=>open('settings')}/>}</main>
+   </div>):scopeWarning&&(page==='ads'||page==='finance')?scopeWarning:page==='ads'?<Ads {...props} directory={directory} update={vals=>setDirectory(old=>({...old,...vals}))} rates={rates} setRates={setRates} range={range} setRange={setRange}/>:page==='trade'?<Trade key={index.current} {...business} memory={memory.current}/>:<Finance {...business} openSettings={()=>open('settings')}/>}</main>
   </div>
   <nav className="nav-mobile" aria-label="主导航">{menu}</nav>
-  {(overlay==='find'||overlay.startsWith('pick-'))&&<Finder key={overlay} pick={overlay.startsWith('pick-')?overlay.slice(5):''} {...{go,close,last,day,adAccess}}/>}
+  {(overlay==='find'||overlay.startsWith('pick-'))&&<Finder key={overlay} pick={overlay.startsWith('pick-')?overlay.slice(5):''} {...{go,close,last,day,adAccess,stock}}/>}
   {overlay==='contracts'&&session.can_manage_contracts&&<ContractPanel close={()=>open('settings')}/>}
   {overlay==='settings'&&<Preferences {...{close,session,open}}/>}
   {overlay==='helper'&&<Helper {...{day,go,close,last,adAccess}}/>}

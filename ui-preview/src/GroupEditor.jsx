@@ -1,8 +1,9 @@
-import React,{useMemo,useRef,useState} from 'react'
-import {Button,Drawer,Tag,number} from './ui.jsx'
+import {onWorkspaceHistory} from './workspaceHistory.js'
+import React,{useEffect,useMemo,useRef,useState} from 'react'
+import {Button,Drawer,Modal,Tag,number} from './ui.jsx'
 import {post,useRead} from './liveApi.js'
 import {parseUseQty,stockView,stockRowCheck,hotCheckText} from './liveTrade.js'
-import {selectedItem,conflicts,groupChange,stages,stockGap} from './groupChange.js'
+import {selectedItem,conflicts,groupChange,stages,stockGap,selectProduct,reusePrices} from './groupChange.js'
 import './groupEditor.css'
 
 const labels={groups:'新建团次',window:'调整团期',items:'添加商品'}
@@ -105,20 +106,70 @@ function initialFields(group,day,mode){
     with_item:mode==='items',sku:'',item_name:'',warehouse:'品牌代发仓',kind:'代发',supply:'',cost:'',retail:''}
 }
 
+function useGuard(dirty,busy,onClose){
+  const [prompt,setPrompt]=useState('')
+  const field=useRef(null)
+  function remember(e){
+    if(e.target.matches('input,textarea,select'))field.current=e.target
+  }
+  function requestClose(){
+    if(!busy)dirty?setPrompt('leave'):onClose()
+  }
+  function resume(){
+    setPrompt('')
+    const el=field.current
+    if(el?.isConnected){
+      const {selectionStart,selectionEnd}=el
+      requestAnimationFrame(()=>{
+        if(!el.isConnected)return
+        el.focus({preventScroll:true})
+        if(selectionStart!=null)el.setSelectionRange(selectionStart,selectionEnd)
+      })
+    }
+  }
+  React.useLayoutEffect(()=>{
+    if(!dirty&&!busy)return
+    const index=window.navigation?.currentEntry?.index
+    const marker=history.state?.compact
+    function protect(e){e.preventDefault();e.returnValue=true}
+    function pop(e){
+      // History entry ids are monotonic, but not contiguous after a back + branch.
+      // Restore the real entry. Never add a dummy step or replace a forward entry.
+      if(e.state?.compact===marker)return
+      const delta=index-window.navigation?.currentEntry?.index
+      history.go(delta||Math.sign(marker-e.state?.compact)||1)
+      if(!busy)setPrompt(current=>current||'leave')
+    }
+    window.addEventListener('beforeunload',protect)
+    const unsubscribe=onWorkspaceHistory(pop,{draft:true})
+    return ()=>{
+      window.removeEventListener('beforeunload',protect)
+      unsubscribe()
+    }
+  },[busy,dirty])
+  return {prompt,setPrompt,requestClose,remember,resume}
+}
+
 export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
   const [fields,setFields]=useState(()=>initialFields(group,day,mode))
+  const initial=useRef(fields)
   const [selection,setSelection]=useState(null)
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const form=useRef(null)
   const creating=mode==='groups'
+  const dirty=!!selection||Object.keys(initial.current).some(k=>fields[k]!==initial.current[k])
+  const {prompt,setPrompt,requestClose,remember,resume}=useGuard(dirty,busy,onClose)
+  const manual=prompt==='manual'
+  const prior=fields.priceCache
   function change(name,value){
-    if(name==='sku'||name==='warehouse'||name==='with_item')setSelection(null)
-    setFields(f=>({...f,[name]:value}))
+    const identity=name==='sku'||name==='warehouse'
+    if(identity)setSelection(null)
+    setFields(f=>identity?selectProduct(f,{...f,[name]:value}):{...f,[name]:value})
     setError('')
   }
   function choose(item){
-    setFields(f=>({...f,sku:item?.sku||'',item_name:item?.item_name||'',warehouse:item?.warehouse||''}))
+    setFields(f=>selectProduct(f,item))
     setError('')
   }
   function input(name,label,props={}){
@@ -130,12 +181,17 @@ export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
       {values.map(v=><option key={v} value={v}>{v==='代发'?'品牌代发':v==='自有'?'自有库存':v}</option>)}
     </select></label>
   }
-  async function save(){
+  async function save(allowManual=false){
     if(busy||!form.current.reportValidity())return
     setError('')
-    setBusy(true)
     try{
       const change=groupChange(mode,fields,selection?.item)
+      if(fields.with_item&&!selection&&!allowManual){
+        setPrompt('manual')
+        return
+      }
+      setPrompt('')
+      setBusy(true)
       await post('/api/trade/'+mode,change.body)
       onSaved(change)
     }catch(e){
@@ -143,15 +199,28 @@ export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
       setBusy(false)
     }
   }
-  return <Drawer title={labels[mode]} subtitle={group?group.code+' · '+group.name:'按北京时间登记'} className="ge"
-    onClose={()=>{if(!busy)onClose()}}
+  return <>
+    {prompt&&<Modal className="ge-confirm" onClose={resume} title={manual?'确认手工商品':'尚未保存'}>
+      <section className="stack">
+        <h2>{manual?'商品未关联吉客云库存':'要放弃尚未保存的更改吗？'}</h2>
+        <p>{manual?<>「{fields.item_name}」 · {fields.sku} · {fields.warehouse}<br/>
+          仅登记到 ERP 将无法按库存 ID 核对。需要关联时，请返回选用吉客云库存。</>:'放弃后，本次填写的内容无法恢复。'}</p>
+        <div className="row">
+          <Button data-focus onClick={resume}>{manual?'返回选库存':'继续填写'}</Button>
+          {manual?<Button kind="primary" onClick={()=>save(true)}>仅登记 ERP</Button>:
+            <Button className="ge-discard" onClick={onClose}>放弃更改</Button>}
+        </div>
+      </section>
+    </Modal>}
+    <Drawer title={labels[mode]} subtitle={group?group.code+' · '+group.name:'按北京时间登记'} className="ge"
+    onClose={requestClose}
     footer={<>
       {error&&<p className="ge-warn" role="alert">{error}</p>}
       <small>保存将更新正式账套</small>
-      <Button disabled={busy} onClick={onClose}>取消</Button>
-      <Button kind="primary" disabled={busy} onClick={save}>{busy?'正在保存…':'保存'}</Button>
+      <Button disabled={busy} onClick={requestClose}>取消</Button>
+      <Button kind="primary" disabled={busy} onClick={()=>save()}>{busy?'正在保存…':'保存'}</Button>
     </>}>
-    <form ref={form} onSubmit={e=>e.preventDefault()}>
+    <form ref={form} onSubmit={e=>e.preventDefault()} onFocusCapture={remember}>
       <fieldset className="stack" disabled={busy}>
         {mode!=='items'&&<div className="ge-grid">
           {creating&&<>
@@ -175,6 +244,12 @@ export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
         </>}
         {fields.with_item&&<>
           <InventoryPicker groups={groups} fields={fields} selection={selection} setSelection={setSelection} choose={choose}/>
+          {prior&&fields.sku&&!fields.supply&&!fields.cost&&!fields.retail&&<div className="ge-prior">
+            <b>商品或履约仓已变更，价格已清空</b>
+            <small>上次报价 · {prior.item_name} · {prior.sku} · {prior.warehouse}</small>
+            <small>供货 {prior.prices.supply||'—'} · 结算 {prior.prices.cost||'—'} · 标价 {prior.prices.retail||'—'}（元）</small>
+            <Button kind="link" onClick={()=>setFields(reusePrices)}>沿用上一商品价格</Button>
+          </div>}
           <div className="ge-grid">
             {input('sku','商品 SKU')}
             {input('item_name','商品名称')}
@@ -185,10 +260,10 @@ export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
             {input('retail','开团标价（元，选填）',{inputMode:'decimal',required:false})}
           </div>
           {fields.item_name.trim().length>120&&<p className="ge-warn">商品名称与规格合计超过 120 字，请精简。</p>}
-          <p className={selection?'sub':'ge-warn'}>{selection?'当前已选吉客云商品。手改 SKU 或履约仓会解除绑定。':
+          <p className={selection?'sub':'ge-warn'}>{selection?'已绑定吉客云库存。手改 SKU 或履约仓会解除绑定并清空报价。':
             '当前未绑定库存。手填商品仅登记到 ERP，如需绑定请从吉客云库存选用。'}</p>
         </>}
       </fieldset>
     </form>
-  </Drawer>
+  </Drawer></>
 }
