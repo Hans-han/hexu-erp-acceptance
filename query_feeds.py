@@ -341,7 +341,7 @@ def inventory(
     for index, item in enumerate(hits):
         wh = _wh_label(item)
         warehouses.add(wh)
-        unit = item.get("unitName") or ""
+        unit = item.get("displayUnit") or item.get("unitName") or ""
         units.add(unit)
         warnings = []
         if "测试" in wh or "test" in wh.lower():
@@ -351,6 +351,8 @@ def inventory(
         flags.update(warnings)
         if off <= index < off + PAGE_SIZE:
             row = {c["key"]: item.get(c["key"]) for c in _INV_COLUMNS}
+            if item.get("displayUnit"):
+                row.update(unitName=unit, skuName=item["displaySpec"])
             row.update(warehouse=wh, warnings="、".join(warnings), skuId=str(item.get("skuId") or ""))
             rows_out.append(row)
 

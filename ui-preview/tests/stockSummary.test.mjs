@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {stockSummary} from '../src/stockSummary.js'
 import {stockView} from '../src/liveTrade.js'
+import {stockName, stockSpec, stockUnit} from '../src/stockDisplay.js'
 
 function item(skuId, warehouseId, useQuantity, extra = {}) {
   return {ownerId: '01', ownerName: '货主甲', skuId, warehouseId,
@@ -72,6 +73,41 @@ test('相同货号和条码不跨货主、规格或单位合并，正品可用�
   assert.equal(result.units.find(u => u.unitName === '箱').useQuantity, 7)
   const g = result.groups.find(g => g.warehouseCount === 2)
   assert.deepEqual([g.currentQuantity,g.lockedQuantity,g.useQuantity,g.status], [15,4,11,'normal'])
+})
+
+test('按件展示只改变计量标签与单位小计，规格保留容量，原分组与数量均不变', () => {
+  const source = {unitName:'ml', goodsName:'精华120ml（正装）', skuName:'默认规格'}
+  const confirmed = {...source, displayUnit:'个', displaySpec:'120 ml'}
+  const rows = [
+    item('1','1',11,{...confirmed,currentQuantity:12,lockedQuantity:1}),
+    item('1','2',-1,{...confirmed,currentQuantity:0,lockedQuantity:1}),
+    item('1','3',2),
+    item('1','4',20,{...source,ownerId:'02'})
+  ]
+  const before = structuredClone(rows)
+  const {groups,units,scoped} = stockSummary(rows,10,'negative')
+  assert.equal(groups.length,3)
+  const [group] = scoped.groups
+  assert.equal(group.unitName,'ml')
+  assert.equal(group.key,JSON.stringify(['01','1','ml']))
+  assert.deepEqual([stockName(group),stockSpec(group),stockUnit(group)],['精华（正装）','120 ml','个'])
+  assert.deepEqual(units.map(u=>[u.unitName,u.useQuantity]),[['个',12],['ml',20]])
+  assert.deepEqual(scoped.units.map(u=>[u.unitName,u.currentQuantity,u.lockedQuantity,u.useQuantity]),[['个',12,2,10]])
+  assert.equal(stockView({jackyun:{kind:'inventory',rows}},'精华120ml').rows.length,3)
+  assert.deepEqual(rows,before)
+})
+
+test('单位或规格缺失、同组分仓标注不一致时保留原计量，不从名称推测', () => {
+  const raw = {unitName:'ml',goodsName:'小样10ml',skuName:'默认规格'}
+  const confirmed = {...raw,displaySpec:'10 ml',displayUnit:'个'}
+  for (const second of [raw,{...raw,displayUnit:'个'},{...raw,displaySpec:'10 ml'},
+    {...confirmed,displaySpec:'120 ml'},{...confirmed,skuBarcode:'002'},{...confirmed,goodsNo:'XYZ'}]) {
+    const result=stockSummary([item('1','1',10,confirmed),item('1','2',2,second)])
+    const [group]=result.groups
+    assert.deepEqual([stockName(group),stockSpec(group),stockUnit(group)],['小样10ml','默认规格','ml'])
+    assert.deepEqual(result.units.map(u=>[u.unitName,u.useQuantity]),[['ml',12]])
+  }
+  assert.equal(stockUnit({...confirmed,unitName:'箱'}),'箱')
 })
 
 test('全零与信息不足的零可用单列，仅现存或锁定有量且零可用才算预警', () => {

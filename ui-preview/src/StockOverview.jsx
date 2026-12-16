@@ -2,6 +2,7 @@ import React, {useMemo, useRef, useState} from 'react'
 import {Button, Tag, number} from './ui.jsx'
 import {StockTotals, formatQty} from './StockTotals.jsx'
 import {stockSummary} from './stockSummary.js'
+import {stockName, stockSpec, stockUnit} from './stockDisplay.js'
 import './stockOverview.css'
 
 const badges = {
@@ -26,8 +27,8 @@ function Sku({group:g, select, expanded, toggle}) {
   return <>
     <tr>
       <td className="so-product">
-        <div className="lt-item">{g.goodsName || g.skuName || '商品名称待核'}</div>
-        <div className="sub lt-item">{[g.goodsName && g.skuName,g.goodsNo && '货号 '+g.goodsNo,g.skuBarcode && '条码 '+g.skuBarcode]
+        <div className="lt-item">{stockName(g) || stockSpec(g) || '商品名称待核'}</div>
+        <div className="sub lt-item">{[g.goodsName && stockSpec(g),g.goodsNo && '货号 '+g.goodsNo,g.skuBarcode && '条码 '+g.skuBarcode]
           .filter(Boolean).join(' · ') || (g.skuId ? 'SKU '+g.skuId : '规格待核')}</div>
       </td>
       <td className="so-owner">
@@ -36,14 +37,14 @@ function Sku({group:g, select, expanded, toggle}) {
       </td>
       <td className="num so-current" data-label="当前"><Quantity value={g.currentQuantity}/></td>
       <td className="num so-locked" data-label="锁定"><Quantity value={g.lockedQuantity}/></td>
-      <td className="num so-available"><Quantity value={g.useQuantity}/> {g.unitName || '单位待核'}</td>
+      <td className="num so-available"><Quantity value={g.useQuantity}/> {stockUnit(g) || '单位待核'}</td>
       <td className="so-status"><span title={g.reason}><Tag tone={tone}>{label}</Tag></span></td>
       <td className="so-action">{detail
         ? <Button kind="link" aria-expanded={open} onClick={()=>toggle(g.key)}>{open?'收起分仓':'查看分仓'}</Button>
         : <Button kind="link" onClick={()=>select(g.rows[0])}>核库存</Button>}</td>
     </tr>
     {open && <tr className="so-expanded"><td colSpan={7}>
-      <div className="sub">{g.reason} · {g.unitName || '单位待核'}</div>
+      <div className="sub">{g.reason} · {stockUnit(g) || '单位待核'}</div>
       {g.rows.map((r,i)=><div key={i} className="so-warehouse">
         <strong>{warehouse(r)}</strong>
         <span>当前 <Quantity value={r.currentQuantity}/></span>

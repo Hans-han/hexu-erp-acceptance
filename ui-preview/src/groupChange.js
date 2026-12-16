@@ -1,4 +1,5 @@
 import {parseUseQty, resolveGroupStock} from './liveTrade.js'
+import {countedByPiece, stockName, stockSpec, stockUnit} from './stockDisplay.js'
 
 export const stages = ['已发货','已签收','已确认']
 export const stageName = rank => stages[rank-1] || '未设置'
@@ -29,9 +30,20 @@ export function selectedItem(data,row){
   const sku = trim(row.skuBarcode) || binding.skuId
   const match = resolveGroupStock(data,{sku,jackyun_binding:binding})
   if(match.row!==row || match.warning)throw new Error(match.warning||'请重新选择库存记录。')
-  return {sku, item_name:[row.goodsName,row.skuName].filter(Boolean).join(' '),
+  return {sku, item_name:[stockName(row),stockSpec(row)].filter(Boolean).join(' '),
     warehouse:trim(row.warehouseName)||trim(row.warehouseCode)||binding.warehouseId,
     jackyun_binding:binding}
+}
+
+// Historical bindings do not store a display unit. Recheck the original identity
+// including the barcode before using today's presentation for a saved item.
+export function boundMeasure(data,item){
+  const binding=item.jackyun_binding
+  if(binding.unitName!=='ml')return binding.unitName
+  const {row,warning}=resolveGroupStock(data,item)
+  if(!warning&&countedByPiece(row)&&row.skuBarcode&&row.skuBarcode===item.sku)
+    return stockUnit(row)+' · 规格 '+stockSpec(row)
+  return '绑定原单位 '+binding.unitName
 }
 
 export function conflicts(groups,row,start,end,code){
@@ -102,5 +114,5 @@ export function stockGap(raw,row){
   const avail=parseUseQty(row?.useQuantity)
   if(avail==null||avail<0||!trim(row.unitName))return '请先核实可用库存和单位'
   const diff=avail-plan
-  return (diff>=0?'预计余 '+diff:'缺 '+(-diff))+' '+row.unitName
+  return (diff>=0?'预计余 '+diff:'缺 '+(-diff))+' '+stockUnit(row)
 }

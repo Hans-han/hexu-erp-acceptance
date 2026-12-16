@@ -933,7 +933,11 @@ def route(environ):
                 if report and not demo_mode():
                     from jackyun_report import load_report
                     try:
-                        value["jackyun"] = load_report(report)
+                        snapshot = load_report(report)
+                        if not machine:
+                            from inventory_display import with_display_units
+                            snapshot = with_display_units(snapshot)
+                        value["jackyun"] = snapshot
                     except (ValueError, OSError, RecursionError):
                         value["report_error"] = True
             elif path=="/api/integrations" and method=="GET":

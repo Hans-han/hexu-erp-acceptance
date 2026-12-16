@@ -3,6 +3,7 @@ import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {Button,Drawer,Modal,Tag,number} from './ui.jsx'
 import {post,useRead} from './liveApi.js'
 import {parseUseQty,stockView,stockRowCheck,hotCheckText} from './liveTrade.js'
+import {stockName,stockSpec,stockUnit} from './stockDisplay.js'
 import {selectedItem,conflicts,groupChange,stages,stockGap,selectProduct,reusePrices} from './groupChange.js'
 import './groupEditor.css'
 
@@ -10,7 +11,7 @@ const labels={groups:'新建团次',window:'调整团期',items:'添加商品'}
 const kinds=['代发','自有']
 const pageSize=5
 const testRow=r=>/测试|test/i.test([r.warehouseName,r.warehouseCode].join(' '))
-const available=r=>number(parseUseQty(r.useQuantity))+' '+(r.unitName||'单位未提供')
+const available=r=>number(parseUseQty(r.useQuantity))+' '+(stockUnit(r)||'单位未提供')
 
 function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
   const {data,error,loading,retry}=useRead('/api/trade/stock?include_jackyun=1')
@@ -57,7 +58,7 @@ function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
       </select>
     </div>
     {view.rows.slice(page*pageSize,(page+1)*pageSize).map((r,i)=><div className="ge-option" key={i}>
-      <div><b>{r.goodsName} {r.skuName}</b> {testRow(r)&&<Tag tone="amber">测试仓</Tag>}
+      <div><b>{stockName(r)} {stockSpec(r)}</b> {testRow(r)&&<Tag tone="amber">测试仓</Tag>}
         <div className="sub">{r.goodsNo} · {r.skuBarcode||r.skuId} · {r.ownerName} · {r.warehouseName||r.warehouseCode}</div>
         <div>正品可用 {available(r)}</div>
       </div>
@@ -71,7 +72,7 @@ function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
     </div>}
     {warn&&<p className="ge-warn" role="alert">{warn}</p>}
     </>:<>
-      <div className="between"><strong>{row.goodsName} {row.skuName}</strong>
+      <div className="between"><strong>{stockName(row)} {stockSpec(row)}</strong>
         <Button kind="link" onClick={()=>{setSelection(null);choose?.(null)}}>重新选择</Button>
       </div>
       <p>{row.ownerName} · {selection.item.warehouse} · {selection.item.sku}<br/>
@@ -80,7 +81,7 @@ function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
       {!trial&&row.ownerName&&row.ownerName!==(fields.kind==='自有'?'本公司':fields.brand)&&
         <p className="ge-warn">库存货主与当前归属名称不同，请确认。</p>}
       {others.length>0&&<p className="ge-warn" role="status">同一库存还关联了同期团次 {others.map(g=>g.code).join('、')}，请核对计划量。</p>}
-      <div className="row"><label>计划量（{row.unitName}）
+      <div className="row"><label>计划量（{stockUnit(row)}）
         <input type="text" inputMode="numeric" maxLength="15" value={plan} placeholder="仅供试算"
           onChange={e=>setPlan(e.target.value)}/>
       </label><output>{stockGap(plan,row)}</output></div>

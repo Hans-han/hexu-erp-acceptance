@@ -1,4 +1,5 @@
 import {parseUseQty} from './liveTrade.js'
+import {countedByPiece, stockUnit} from './stockDisplay.js'
 
 const order = ['negative', 'unknown', 'out', 'low', 'normal', 'empty']
 const quantities = ['useQuantity', 'currentQuantity', 'lockedQuantity']
@@ -86,9 +87,10 @@ function matchesMode(group, mode) {
 }
 
 function addUnit(byUnit, group) {
-  if (!group.unitName) return
-  if (!byUnit.has(group.unitName)) byUnit.set(group.unitName, {unitName: group.unitName, groups: 0, partial: {}})
-  const unit = byUnit.get(group.unitName)
+  const unitName = stockUnit(group)
+  if (!unitName) return
+  if (!byUnit.has(unitName)) byUnit.set(unitName, {unitName, groups: 0, partial: {}})
+  const unit = byUnit.get(unitName)
   unit.groups++
   add(unit, group)
 }
@@ -125,6 +127,15 @@ export function stockSummary(rows, threshold = 10, mode = 'total') {
   let scopedRows = 0
   for (const group of groups) {
     const {ownerId, skuId, unitName} = group
+    // Leave identity and binding rows unchanged. Never project a single
+    // warehouse's verified unit onto unverified or conflicting rows.
+    const first = group.rows[0]
+    if (ownerId && skuId && countedByPiece(first) && group.rows.every(r =>
+      countedByPiece(r) && r.displaySpec === first.displaySpec &&
+      r.goodsNo === first.goodsNo && r.skuBarcode === first.skuBarcode)) {
+      group.displayUnit = first.displayUnit
+      group.displaySpec = first.displaySpec
+    }
     const [status, reason] = classify(group, threshold, !ownerId || !skuId || !unitName)
     group.status = status
     group.reason = reason

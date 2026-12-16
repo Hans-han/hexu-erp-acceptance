@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {cents,selectedItem,groupChange,stockGap,conflicts,confirmGroupChange} from '../src/groupChange.js'
+import {cents,selectedItem,groupChange,stockGap,conflicts,confirmGroupChange,boundMeasure} from '../src/groupChange.js'
 
 const binding={ownerId:'1234',warehouseId:'5',skuId:'9007199254740993',quantityId:'11',unitName:'件'}
 const stock={...binding,skuBarcode:'000123',warehouseName:'华东',goodsName:'已选商品',skuName:'90 抽',useQuantity:8}
@@ -39,6 +39,23 @@ test('库存有歧义或修改绑定字段时不沿用原记录，手动商品�
   assert.throws(()=>groupChange('items',{...form,warehouse:'另一仓'},choice),/变更/)
   assert.throws(()=>groupChange('items',{...form,sku:'新码'},choice),/变更/)
   assert.ok(!('jackyun_binding' in groupChange('items',form).body))
+})
+
+test('计划和已核实团商品按个显示，提交仍用原单位，历史绑定不确定时不推测',()=>{
+  const row={...stock,unitName:'ml',displayUnit:'个',displaySpec:'10 ml',goodsName:'小样10ml',skuName:'默认规格'}
+  const source={jackyun:{kind:'inventory',rows:[row]}}
+  const selected=selectedItem(source,row)
+  const item=groupChange('items',{...form,item_name:selected.item_name},selected).body
+  assert.deepEqual(item.jackyun_binding,{...binding,unitName:'ml'})
+  assert.equal(item.name,'小样 10 ml')
+  assert.equal(stockGap('2',row),'预计余 6 个')
+  assert.equal(stockGap('10',row),'缺 2 个')
+  assert.equal(boundMeasure(source,item),'个 · 规格 10 ml')
+  assert.equal(boundMeasure(null,item),'绑定原单位 ml')
+  assert.equal(boundMeasure(source,{...item,sku:'旧条码'}),'绑定原单位 ml')
+  for(const diff of [{skuBarcode:'999'},{ownerId:'8'},{quantityId:'99'},{unitName:'个'},{displaySpec:''}]){
+    assert.equal(boundMeasure({jackyun:{kind:'inventory',rows:[{...row,...diff}]}},item),'绑定原单位 ml')
+  }
 })
 
 test('同期计划仅提示同仓同货主同规格，已锁定不再扣减，空数或负数不算可承诺量',()=>{

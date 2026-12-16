@@ -10,6 +10,7 @@ import {LiveTrade as Trade} from './LiveTrade.jsx'
 import {pullPlanSummary} from './liveFinance.js'
 import {LiveFinance as Finance} from './LiveFinance.jsx'
 import {stockView,hotCheckText} from './liveTrade.js'
+import {stockName,stockSpec,stockUnit} from './stockDisplay.js'
 import {ContractPanel} from './ContractPanel.jsx'
 import {useRead,post,bindSession} from './liveApi.js'
 import {Button,Modal,Drawer,Close,DayPick,money} from './ui.jsx'
@@ -160,7 +161,7 @@ function Helper({day,go,close,last,adAccess}){
     {!req.loading&&!req.error&&result.state==='ready'&&req.data?.jackyun&&
      <p role="status" className={req.data.jackyun.hot_check?.state==='complete'?'sub':'live-warn'}>{hotCheckText(req.data.jackyun)}</p>}
     <table><thead><tr><th>商品</th><th>仓库</th><th>可用</th></tr></thead><tbody>
-    {result.rows.slice(0,20).map((r,i)=><tr key={i}><td>{r.goodsName||r.goodsNo} {r.skuName}</td><td>{r.warehouseName}</td><td>{r.useQuantity??'—'} {r.unitName}</td></tr>)}</tbody></table>
+    {result.rows.slice(0,20).map((r,i)=><tr key={i}><td>{stockName(r)||r.goodsNo} {stockSpec(r)}</td><td>{r.warehouseName}</td><td>{r.useQuantity??'—'} {stockUnit(r)}</td></tr>)}</tbody></table>
     <Button onClick={()=>go({page:'trade',view:'stock',q:query})}>查看全部库存</Button></>:<>
     <DayPick day={date} setDay={change} label="助手查询日期"/>
     <p>{!query.trim()&&last?'当前客户'+(last.account?' · 尾号 '+last.account.slice(-4):'')+' · ':''}{matches.length} 户 · 按 {date} 的账户归属查询，缺报显示 —</p>

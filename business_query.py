@@ -68,7 +68,8 @@ def run(db, who, demo, agent, query):
         snapshot = _snapshot('inventory', stock, lambda: jackyun_report.load_report(stock))
         if snapshot.get('kind') != 'inventory':
             raise ValueError('当前仅有库存变动记录，请先同步完整库存')
-        answer, card = query_feeds.inventory(snapshot, args, offset)
+        from inventory_display import with_display_units
+        answer, card = query_feeds.inventory(with_display_units(snapshot), args, offset)
         detail['card'] = card
     elif tool == 'get_ad_report' and agent_read.allowed(who, demo):
         feed = _snapshot('advertising', os.environ['ERP_AGENT_FILE'].strip(),

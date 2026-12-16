@@ -84,6 +84,30 @@ class QueryCards(unittest.TestCase):
     def chat(self, agent, text):
         return self.card(dict(agent=agent, model='builtin', messages=[dict(role='user', content=text)]))
 
+    def test_piece_labels_are_only_applied_to_erp_views(self):
+        stock_row = item(1, 34, goodsName='精华 10ml', skuName='默认规格', unitName='ml')
+        settings = self.stock.with_name('units.json')
+        rule = {k: stock_row[k] for k in ('ownerId', 'skuId', 'goodsNo', 'skuBarcode')}
+        settings.write_text(json.dumps([dict(rule, capacityMl='10')]))
+        env = patch.dict(os.environ, ERP_JKY_DISPLAY_UNITS_FILE=str(settings))
+        env.start()
+        self.addCleanup(env.stop)
+        snapshot = seed(1)
+        snapshot['rows'] = [stock_row]
+        jackyun_report.publish(self.stock, snapshot)
+        raw = self.stock.read_bytes()
+        status, data = self.b.call('/api/trade/stock?include_jackyun=1')
+        self.assertEqual(status, 200)
+        row = data['jackyun']['rows'][0]
+        self.assertEqual((row['displayUnit'], row['displaySpec'], row['unitName']), ('个', '10 ml', 'ml'))
+        lookup = request('distribution', 'get_stock', {'sku': stock_row['skuBarcode']})
+        card = self.card(lookup)
+        self.assertEqual(card['chart']['unit'], '个')
+        self.assertEqual((card['rows'][0]['skuName'], card['rows'][0]['unitName']), ('10 ml', '个'))
+        settings.write_text('[]')
+        self.assertEqual(self.card(lookup)['chart']['unit'], 'ml')
+        self.assertEqual(self.stock.read_bytes(), raw)
+
     def test_ads_chat_requery_missing_day_zero_and_large_id(self):
         card = self.chat('ads', DAY + ' 广告消耗')
         self.assertEqual(card['query']['tool'], 'get_ad_report')

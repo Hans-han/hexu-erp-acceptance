@@ -3,7 +3,8 @@ import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
 import {api, useRead as useEndpoint} from './liveApi.js'
 import {StockOverview} from './StockOverview.jsx'
 import {GroupEditor, StockTrial} from './GroupEditor.jsx'
-import {confirmGroupChange, stageName} from './groupChange.js'
+import {boundMeasure, confirmGroupChange, stageName} from './groupChange.js'
+import {countedByPiece, stockName, stockSpec, stockUnit} from './stockDisplay.js'
 import {statuses} from '../../static/order-reader.js'
 import {parseUseQty, stockView, resolveGroupStock, hotCheckText, stockRowCheck, orderRow, amountExplanation, orderUrl} from './liveTrade.js'
 import './trade.css'
@@ -410,9 +411,9 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
                   return (
                     <tr key={stockRowKey(r)+':'+i}>
                       <td>
-                        <div className="lt-item">{r.goodsName || '—'}</div>
+                        <div className="lt-item">{stockName(r) || '—'}</div>
                         <div className="sub lt-item">
-                          {[r.skuName, r.goodsNo && `货号 ${r.goodsNo}`, r.skuBarcode && `条码 ${r.skuBarcode}`]
+                          {[stockSpec(r), r.goodsNo && `货号 ${r.goodsNo}`, r.skuBarcode && `条码 ${r.skuBarcode}`]
                             .filter(Boolean)
                             .join(' · ') || '—'}
                         </div>
@@ -435,7 +436,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
                           </>
                         )}
                       </td>
-                      <td>{r.unitName || '—'}</td>
+                      <td>{stockUnit(r) || '—'}</td>
                       <td>
                         <Button kind="link" onClick={() => setSelected(r)}>
                           核库存
@@ -473,7 +474,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
       {selected && (
         <Drawer
           title="核对库存"
-          subtitle={[selected.goodsName, selected.skuName].filter(Boolean).join(' · ') || selected.skuBarcode || '—'}
+          subtitle={[stockName(selected), stockSpec(selected)].filter(Boolean).join(' · ') || selected.skuBarcode || '—'}
           onClose={() => setSelected(null)}
           footer={
             <div className="hx-bar">
@@ -496,7 +497,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
             <div className="sub">库存按仓库、货主、单位分列。这里仅供核对，不修改库存。</div>
             <div><strong>锁定量复核　</strong>{stockRowCheck(data.jackyun,selected)}</div>
             <div><strong>商品名称　</strong>{selected.goodsName || '—'}</div>
-            <div><strong>规格　</strong>{selected.skuName || '—'}</div>
+            <div><strong>规格　</strong>{stockSpec(selected) || '—'}</div>
             <div><strong>货号　</strong>{selected.goodsNo || '—'}</div>
             <div><strong>条码　</strong>{selected.skuBarcode || '—'}</div>
             <div><strong>SKU ID　</strong>{selected.skuId || '—'}</div>
@@ -522,7 +523,8 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
             <div><strong>锁定数量　</strong>{rawQty(selected.lockedQuantity)}</div>
             <div><strong>渠道预留　</strong>{rawQty(selected.reserveQuantity)}</div>
             <div className="sub">未提供表示本条快照没有该字段。可用为负时，请核对吉客云分仓库存和锁定日志。</div>
-            <div><strong>单位　</strong>{selected.unitName || '—'}</div>
+            <div><strong>单位　</strong>{stockUnit(selected) || '—'}</div>
+            {countedByPiece(selected)&&<div className="sub">吉客云原单位 {selected.unitName} · 按套装实发子件计数，数量未换算。</div>}
             <div><strong>库存记录 ID　</strong>{selected.quantityId || '—'}</div>
             <div><strong>同步时间　</strong>{observedAt || '—'}</div>
           </div>
@@ -587,6 +589,8 @@ function GroupPlan({rows,session,go,initial,saved,onSaved}){
   const {anchor,selected:date,actionDay}=calendar
   const [page,setPage]=useState(()=>updated?Math.floor(rows.indexOf(updated)/PAGE_SIZE):0)
   const [group,setGroup]=useState(updated)
+  const needsMeasure=!editor&&group?.items?.some(item=>item.jackyun_binding?.unitName==='ml')
+  const stock=useEndpoint(needsMeasure?stockEndpoint:'')
   function edit(mode){setShowReceipt(false);setEditor(mode)}
   function closeDetail(){setShowReceipt(false);setGroup(null)}
   const monday=shiftDay(anchor,-((new Date(anchor+'T00:00:00Z').getUTCDay()+6)%7))
@@ -689,7 +693,7 @@ function GroupPlan({rows,session,go,initial,saved,onSaved}){
         {group.items?.map(item=><div key={item.sku} className="between">
           <div>{item.name}<div className="sub">{item.sku} · {item.warehouse} · {item.owner}</div>
             <div className="sub">标价 {price(item.retail_cents)} · 供货 {price(item.supply_cents)} · 品牌结算 {price(item.cost_cents)}</div>
-            {item.jackyun_binding&&<div className="sub">库存 ID {item.jackyun_binding.quantityId} · {item.jackyun_binding.unitName}</div>}
+            {item.jackyun_binding&&<div className="sub">库存 ID {item.jackyun_binding.quantityId} · {boundMeasure(stock.data,item)}</div>}
           </div>
           <Button kind="link" onClick={()=>go({page:'trade',view:'stock',groupItem:{sku:item.sku,name:item.name,warehouse:item.warehouse,jackyun_binding:item.jackyun_binding}})}>{item.jackyun_binding?'核对绑定库存':'按 SKU 查库存'}</Button>
         </div>)}
