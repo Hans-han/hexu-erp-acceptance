@@ -10,6 +10,7 @@ const columns = {
 
 const TS_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
 const REASONS = Object.assign(Object.create(null), {
+  pending: '本轮查询已达上限，这类资料将在下轮继续采集。',
   upstream_null: '吉客云返回空指针异常（0030099009）。',
   upstream: '未能取得吉客云响应。',
   validation: '吉客云数据未通过范围、金额或分页核验。',
@@ -71,7 +72,8 @@ export function financeEvidence(host, page, ui) {
   }
   function syncNotice(data) {
     if(!data.sync_error) return '';
-    return '<p class="rc-gap"><strong>'+kinds[data.kind]+'本次同步失败</strong>。'+esc(financeSyncNotice(data))+'</p>';
+    const summary=data.sync_error==='pending'?'待续采':'本次同步失败';
+    return '<p class="rc-gap"><strong>'+kinds[data.kind]+summary+'</strong>。'+esc(financeSyncNotice(data))+'</p>';
   }
   function render(data) {
     const {kind,start,end,observed_at,rows,total,offset,limit,next_offset}=data;

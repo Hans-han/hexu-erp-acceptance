@@ -2,7 +2,7 @@ import React, {useEffect, useMemo, useState} from 'react'
 import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
 import {api} from './liveApi.js'
 import {statuses} from '../../static/order-reader.js'
-import {parseUseQty, stockView, orderRow, amountExplanation, orderUrl} from './liveTrade.js'
+import {parseUseQty, stockView, resolveGroupStock, hotCheckText, stockRowCheck, orderRow, amountExplanation, orderUrl} from './liveTrade.js'
 import './trade.css'
 import './liveTrade.css'
 
@@ -196,10 +196,12 @@ function StockTable({ data, initial, go }) {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState(null);
 
-  const view = useMemo(
-    () => stockView(data, q, warehouseId, mode, excludeTest),
-    [data, q, warehouseId, mode, excludeTest]
-  );
+  const target = initial?.groupItem;
+  const match = useMemo(() => target ? resolveGroupStock(data, target) : null, [data, target]);
+  const view = useMemo(() => {
+    if (!match) return stockView(data, q, warehouseId, mode, excludeTest);
+    return stockView({jackyun:{kind:'inventory',rows:match.row ? [match.row] : []}});
+  }, [match, data, q, warehouseId, mode, excludeTest]);
 
   const sortedRows = useMemo(() => {
     if (view.state !== 'ready') return [];
@@ -243,20 +245,31 @@ function StockTable({ data, initial, go }) {
           <h2>吉客云库存明细</h2>
           <div className="sub">{view.partial?'仅列出变动记录':'库存快照'} · {time(data?.jackyun?.end)}（北京） · 同步于 {time(observedAt)}</div>
         </div>
-        {view.state === 'ready' && (
+        {!match && view.state === 'ready' && (
           <div className="sub">
             共 {number(view.total)} 条 · 筛选 {number(view.rows.length)} 条
           </div>
         )}
       </div>
 
-      {view.state === 'ready' && <div className="sub lt-window">
+      {target && <div className="lt-window">
+        <strong>团商品 · {target.name} · {target.warehouse}</strong>
+        {match.row && <span>按原绑定核对 · 库存 ID {match.row.quantityId} · {stockRowCheck(data.jackyun, match.row)}</span>}
+        {target.jackyun_binding == null && target.sku && <Button kind="plain"
+          onClick={()=>go({page:'trade',view:'stock',q:target.sku})}>按原 SKU 搜索</Button>}
+        <Button kind="plain" onClick={()=>go({page:'trade',view:'stock'})}>查看全部库存</Button>
+      </div>}
+      {match?.warning && <div className="lt-window live-warn" role="alert">{match.warning}</div>}
+      {view.state === 'ready' && data?.jackyun?.kind==='inventory' && <div
+        className={'lt-window '+(data.jackyun.hot_check?.state==='complete'?'sub':'live-warn')}
+        role="status">{hotCheckText(data.jackyun)}</div>}
+      {view.state === 'ready' && !target && <div className="sub lt-window">
         <span>{view.partial?'变动起点':'初始化'} {time(data.jackyun.start)}（北京）</span>
         <span>同一商品在不同仓库、不同规格分别计行。数量沿用吉客云原值，正品可用无需再减锁定。</span>
         {view.stats.currentMissing>0 && <span>当前库存未提供 {number(view.stats.currentMissing)} 条</span>}
       </div>}
       {stale&&view.state==='ready'&&<div className="lt-tools"><Tag tone="amber">库存时间待复核，或已超过 4 小时</Tag></div>}
-      <div className="lt-tools row">
+      {!target && <div className="lt-tools row">
         <input
           type="search"
           aria-label="搜索库存"
@@ -291,14 +304,14 @@ function StockTable({ data, initial, go }) {
         <Button kind="plain" disabled={!hasFilter} onClick={clearFilters}>
           清空筛选
         </Button>
-      </div>
+      </div>}
 
       {view.testRows > 0 && <div className="sub lt-window">
         {excludeTest ? <>已按仓名排除 {number(view.testRows)} 条，其中可用大于 0 的有 {number(view.testPositive)} 条。</>
           : <>可用大于 0 的记录中，{number(view.testPositive)} 条仓名含“测试”。</>}
         只按名称筛选，仓库用途请另行核实。
       </div>}
-      {view.state === 'ready' && <StockStatusFilter mode={mode} stats={view.stats}
+      {!target && view.state === 'ready' && <StockStatusFilter mode={mode} stats={view.stats}
         onChange={(value)=>{setMode(value);setPage(1)}}/>}
       {view.state === 'error' ? (
         <div className="empty">
@@ -306,7 +319,7 @@ function StockTable({ data, initial, go }) {
         </div>
       ) : view.state === 'unavailable' ? (
         <div className="empty">暂无已同步的吉客云库存数据。</div>
-      ) : pageRows.length === 0 ? (
+      ) : match && !match.row ? null : pageRows.length === 0 ? (
         <div className="empty">{hasFilter ? '当前筛选条件下无匹配库存记录。' : '当前无库存记录。'}</div>
       ) : (
         <>
@@ -414,6 +427,7 @@ function StockTable({ data, initial, go }) {
         >
           <div className="stack lt-details">
             <div className="sub">库存按仓库、货主、单位分列。这里仅供核对，不修改库存。</div>
+            <div><strong>锁定量复核　</strong>{stockRowCheck(data.jackyun,selected)}</div>
             <div><strong>商品名称　</strong>{selected.goodsName || '—'}</div>
             <div><strong>规格　</strong>{selected.skuName || '—'}</div>
             <div><strong>货号　</strong>{selected.goodsNo || '—'}</div>
@@ -454,7 +468,7 @@ function StockTable({ data, initial, go }) {
 function Stock({route,go,refresh,retry}){
   const result=useRead(stockEndpoint,refresh)
   if(!result?.data)return <section className="panel"><Loading result={result} retry={retry} name="库存"/></section>
-  return <StockTable key={route.q||''} data={result.data} go={go} initial={route}/>
+  return <StockTable key={route.groupItem?'bound:'+route.groupItem.sku:'search:'+(route.q||'')} data={result.data} go={go} initial={route}/>
 }
 
 function Selection({day,refresh,retry,go}) {
@@ -572,7 +586,7 @@ function GroupPlan({rows,session,go,initial}){
         {!group.items?.length&&<p className="sub">还没有登记商品。</p>}
         {group.items?.map(item=><div key={item.sku} className="between">
           <div>{item.name}<div className="sub">{item.sku} · {item.warehouse}</div></div>
-          <Button kind="link" onClick={()=>go({page:'trade',view:'stock',q:item.sku})}>按 SKU 查库存</Button>
+          <Button kind="link" onClick={()=>go({page:'trade',view:'stock',groupItem:{sku:item.sku,name:item.name,warehouse:item.warehouse,jackyun_binding:item.jackyun_binding}})}>{item.jackyun_binding?'核对绑定库存':'按 SKU 查库存'}</Button>
         </div>)}
       </div>
     </Drawer>}

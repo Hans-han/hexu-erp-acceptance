@@ -14,7 +14,7 @@ const EVIDENCE_CENTS_FIELDS = [
   'outgo_cents',
 ];
 
-const MAX_OFFSET = 1000; // Server limit is 20 pages of 50 rows.
+const MAX_OFFSET = 4000; // Per-kind snapshot limit in jky_financial.py.
 const MAX_QUERY_LENGTH = 100;
 const MAX_EVIDENCE_CENTS = 10000000000000;
 
@@ -48,7 +48,7 @@ export function evidenceURL(kind, q = '', offset = 0) {
   }
 
   if (!isNonNegativeSafeInteger(offset) || offset > MAX_OFFSET) {
-    throw new Error('Offset must be a safe integer between 0 and 1000');
+    throw new Error(`Offset must be a safe integer between 0 and ${MAX_OFFSET}`);
   }
 
   const params = new URLSearchParams({

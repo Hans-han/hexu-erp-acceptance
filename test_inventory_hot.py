@@ -61,12 +61,87 @@ class HotInventoryTests(unittest.TestCase):
             self.assertLessEqual(len(params['skuBarcode'].split(',')),15)
             calls.append(params['skuBarcode'])
             return response([])
-        self.assertEqual(inv.hot_refresh(before,fetch),before)
+        after = inv.hot_refresh(before,fetch)
+        self.assertEqual(after['rows'],before['rows'])
+        self.assertEqual(after['hot_check']['state'], 'partial')
+        self.assertEqual(after['hot_check']['checked_rows'], 0)
         self.assertEqual(len(calls),5)
         codes=','.join(calls).split(',')
         self.assertEqual(len(set(codes)),75)
         self.assertEqual(set(codes[:2]),{item(i)['skuBarcode'] for i in (90,91)})
-        self.assertEqual(inv.hot_refresh(catalog(item(1),item(2,1,skuBarcode=' ')),lambda q:self.fail()),catalog(item(1),item(2,1,skuBarcode=' ')))
+        inactive = catalog(item(1),item(2,1,skuBarcode=' '))
+        empty = inv.hot_refresh(inactive,lambda q:self.fail())
+        self.assertEqual(empty['rows'],inactive['rows'])
+        self.assertEqual(empty['hot_check']['total_barcodes'], 0)
+        self.assertEqual(empty['hot_check']['verified_ids'], [])
+
+    def test_rotates_76_active_codes_fairly_after_save_and_reload(self):
+        before = catalog(*(item(i, 5, currentQuantity=5) for i in range(76)))
+        rows = {r['skuBarcode']: dict(r, lockedQuantity=3, useQuantity=2) for r in before['rows']}
+        calls = []
+        def fetch(params):
+            batch = params['skuBarcode'].split(',')
+            calls.append(batch)
+            return response([rows[code] for code in batch])
+        first = inv.hot_refresh(before, fetch)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'catalog.json'
+            inv.publish(path, first)
+            second = inv.hot_refresh(inv.load_report(path), fetch)
+        self.assertNotIn('hot_check', before)
+        self.assertEqual([len(b) for b in calls], [15] * 10)
+        self.assertEqual(first['rows'][-1]['useQuantity'], 5)
+        self.assertEqual(second['rows'][-1]['useQuantity'], 2)
+        for out in (first, second):
+            self.assertEqual(out['end'], before['end'])
+            self.assertEqual(out['hot_check']['state'], 'partial')
+            self.assertEqual(out['hot_check']['total_barcodes'], 76)
+            self.assertEqual(out['hot_check']['checked_barcodes'], 75)
+        ids = set(first['hot_check']['verified_ids']) | set(second['hot_check']['verified_ids'])
+        self.assertEqual(len(ids), 76)
+
+    def test_partial_same_code_does_not_validate_unmatched_warehouse_or_previous_round(self):
+        before = catalog(item(0, 7), item(1, 5, skuBarcode='00000000'))
+        matches = [dict(row, lockedQuantity=1) for row in before['rows']]
+        complete = inv.hot_refresh(before, lambda q: response(matches))
+        self.assertEqual(complete['hot_check']['state'], 'complete')
+        partial = inv.hot_refresh(complete, lambda q: response([matches[0], dict(matches[1], skuId=12)]))
+        check = partial['hot_check']
+        self.assertEqual(check['state'], 'partial')
+        self.assertEqual(check['verified_ids'], ['1'])
+        self.assertEqual(check['checked_barcodes'], 0)
+        self.assertEqual(check['checked_rows'], 1)
+        for bad in (dict(verified_ids=['99']), dict(checked_rows=True), dict(state='failed'),
+                    dict(state='complete'), dict(cursor=-1), dict(attempted_at='2000-01-01 00:00:00')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                inv.validate_catalog(dict(partial, hot_check=dict(check, **bad)))
+
+    def test_recent_increment_beats_positive_priority_and_old_verification_is_invalidated(self):
+        before = catalog(*(item(i, 5, currentQuantity=5) for i in range(20)))
+        source = {r['skuBarcode']: dict(r, lockedQuantity=0) for r in before['rows']}
+        first_time = inv.ts(START) + timedelta(minutes=1)
+        second_time = first_time + timedelta(minutes=2)
+        with patch.object(inv, 'now', return_value=first_time):
+            first = inv.hot_refresh(before, lambda q: response([source[b] for b in q['skuBarcode'].split(',')]))
+        next_stamp = second_time.strftime(inv.TIME_FORMAT)
+        update = inv.merge_snapshot(first, dict(start=START, end=next_stamp, observed_at=next_stamp,
+                                                rows=[item(19, -1, currentQuantity=5)]))
+        calls = []
+        def failing(params):
+            calls.append(params['skuBarcode'].split(','))
+            raise OSError('sensitive-information')
+        with patch.object(inv, 'now', return_value=second_time):
+            result = inv.hot_refresh(update, failing, previous=first, retain_on_error=True)
+        check = inv.validate_catalog(result)['hot_check']
+        self.assertEqual(calls[0][0], item(19)['skuBarcode'])
+        self.assertEqual(check['state'], 'failed')
+        self.assertEqual(check['attempted_at'], next_stamp)
+        self.assertEqual(check['last_success_at'], first_time.strftime(inv.TIME_FORMAT))
+        self.assertEqual(check['last_verified_at']['1'], first_time.strftime(inv.TIME_FORMAT))
+        self.assertNotIn('20', check['last_verified_at'])
+        self.assertEqual(check['verified_ids'], [])
+        self.assertNotIn('sensitive-information', str(check))
+        self.assertEqual(result['rows'][-1]['useQuantity'], -1)
 
     def test_bad_page_preserves_entire_input(self):
         before=catalog(item(1,2))
@@ -78,7 +153,16 @@ class HotInventoryTests(unittest.TestCase):
                 inv.hot_refresh(before,lambda q:page)
             self.assertEqual(before['rows'][0]['useQuantity'],2)
 
-    def test_failed_extra_lookup_keeps_already_published_increment(self):
+    def test_truncated_later_batch_invalidates_all_verification(self):
+        before = catalog(*(item(i, 7) for i in range(16)))
+        replies = iter([response([item(0, 1, lockedQuantity=6)]), response([item(15)] * 100)])
+        out = inv.hot_refresh(before, lambda q: next(replies), retain_on_error=True)
+        self.assertEqual(out['rows'], before['rows'])
+        self.assertEqual(out['hot_check']['state'], 'failed')
+        self.assertIn('满页',out['hot_check']['reason'])
+        self.assertEqual(out['hot_check']['verified_ids'], [])
+
+    def test_failed_extra_lookup_atomically_publishes_increment_with_failure(self):
         with tempfile.TemporaryDirectory() as tmp,patch.dict(inv.os.environ,CREDENTIALS_DIRECTORY=tmp):
             root=Path(tmp)
             (root/'app.json').write_text(json.dumps(dict(app_key='test',app_secret='synthetic')))
@@ -87,6 +171,7 @@ class HotInventoryTests(unittest.TestCase):
             options=Namespace(catalog=path,cli='/fixture/cli',until=(inv.now()+timedelta(days=1)).strftime(inv.TIME_FORMAT))
             def run(cmd,**kwargs):
                 if 'skuBarcode' in json.loads(cmd[-1]):
+                    self.assertEqual(inv.load_report(path)['end'], START)
                     raise OSError('forbidden-log-text')
                 return Namespace(stdout=json.dumps(response([item(0,3)])).encode())
             log=io.StringIO()
@@ -97,3 +182,6 @@ class HotInventoryTests(unittest.TestCase):
             result=inv.load_report(path)
             self.assertEqual(result['rows'][0]['useQuantity'],3)
             self.assertGreater(result['end'],START)
+            self.assertEqual(result['hot_check']['state'], 'failed')
+            self.assertEqual(result['hot_check']['verified_ids'], [])
+            self.assertGreaterEqual(result['hot_check']['attempted_at'], result['observed_at'])

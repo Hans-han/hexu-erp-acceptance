@@ -1,12 +1,12 @@
-import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
+import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {IconLayoutDashboard,IconUsers,IconPackages,IconReceipt,IconSearch,IconSettings,IconChevronDown,IconCalendarPlus,IconCalculator,IconBuildingWarehouse,IconDeviceDesktop,IconArrowRight,IconSpeakerphone,IconFileInvoice,IconArrowUpRight,IconSparkles,IconCalendarMonth,IconChartBar} from '@tabler/icons-react'
-import {clients,LAST_DAY,spend,selectAdsDay,accountList} from './liveModel.js'
+import {clients,LAST_DAY,spend,selectAdsDay,accountList,accountsOn} from './liveModel.js'
 import {Overview,clientRoute} from './LiveOverview.jsx'
 import {adTarget,nextScope} from './viewScope.js'
 import {Ads} from './Ads.jsx'
 import {LiveTrade as Trade} from './LiveTrade.jsx'
 import {LiveFinance as Finance} from './LiveFinance.jsx'
-import {stockView} from './liveTrade.js'
+import {stockView,hotCheckText} from './liveTrade.js'
 import {useRead} from './liveApi.js'
 import {Button,Modal,Drawer,Close,DayPick,money} from './ui.jsx'
 import './shell.css'
@@ -75,7 +75,9 @@ function Preferences({session,close,open}){
    footer={<><a href="/">打开完整版</a><Button onClick={()=>location.reload()}>重新载入数据</Button></>}>
   <div className="stack extras">
    <div><h3>正式账套</h3><p>千川全域消耗截至 {LAST_DAY}。试算仅在当前页面保留，不写入账本。业务编辑沿用完整版的岗位权限。</p></div>
-   <div><h3>同步记录</h3>{loading?'正在读取…':error?<Button onClick={retry}>重新读取</Button>:data?.live_sources?.map((s,i)=><p className="feed-row" key={i}><b>{s.name||s.channel}</b><span>{s.state||(s.ok===false?'同步异常':'未报告')} · {s.as_of||s.attempted_at||'无同步时间'}</span></p>)}</div>
+   <div><h3>同步记录</h3>{loading?'正在读取…':error?<Button onClick={retry}>重新读取</Button>:data?.live_sources?.map((s,i)=><p className="feed-row" key={i}><b>{s.name||s.channel}</b><span>{s.state||(s.ok===false?'同步异常':'未报告')} · {s.as_of||s.attempted_at||'无同步时间'}
+    {s.hot_check&&<small> · 锁定量复核 {s.hot_check.attempted_at} · {s.hot_check.checked_barcodes}/{s.hot_check.total_barcodes} 个活跃条码 {s.hot_check.reason}</small>}
+    {s.channel==='supplier'&&s.as_of&&s.attempted_at&&<small> · 本轮尝试 {s.attempted_at}</small>}</span></p>)}</div>
    <a href="/#center">平台连接中心 ↗</a><a href="/#connections">接口与岗位 ↗</a>
    <Button onClick={()=>open('helper')}>业务助手</Button>
   </div>
@@ -86,7 +88,8 @@ function Helper({day,go,close,last}){
  const [query,type]=useState(''),[date,change]=useState(day),[stock,toggle]=useState(false)
  const req=useRead(stock?'/api/trade/stock?include_jackyun=1':'')
  const result=stockView(req.data,query)
- const matches=accountList.filter(a=>query.trim()?[a.name,a.client.name,a.id].some(x=>x.toLowerCase().includes(query.toLowerCase().trim())):
+ const accounts=useMemo(()=>accountsOn(date),[date])
+ const matches=accounts.filter(a=>query.trim()?[a.name,a.client.name,a.id].some(x=>x.toLowerCase().includes(query.toLowerCase().trim())):
      !last||a.client.id===last.client&&(!last.account||a.id===last.account))
  return <Drawer title="业务助手" subtitle="直接查询本账套，不发送给外部模型" onClose={close}>
   <div className="stack live-helper">
@@ -94,13 +97,15 @@ function Helper({day,go,close,last}){
     <Button kind={stock?'primary':'plain'} onClick={()=>{type('');toggle(true)}}>吉客云库存</Button></div>
    <input type="search" value={query} placeholder={stock?'条码、货号或商品名':'客户、账户或尾号'} onChange={e=>type(e.target.value)}/>
    {stock?<><p>{req.loading?'正在读取…':req.error||result.state!=='ready'?'库存暂不可用':(result.partial?'变动记录':'库存快照')+' · '+result.rows.length+' 条'}</p>
+    {!req.loading&&!req.error&&result.state==='ready'&&req.data?.jackyun&&
+     <p role="status" className={req.data.jackyun.hot_check?.state==='complete'?'sub':'live-warn'}>{hotCheckText(req.data.jackyun)}</p>}
     <table><thead><tr><th>商品</th><th>仓库</th><th>可用</th></tr></thead><tbody>
     {result.rows.slice(0,20).map((r,i)=><tr key={i}><td>{r.goodsName||r.goodsNo} {r.skuName}</td><td>{r.warehouseName}</td><td>{r.useQuantity??'—'} {r.unitName}</td></tr>)}</tbody></table>
     <Button onClick={()=>go({page:'trade',view:'stock',q:query})}>查看全部库存</Button></>:<>
     <DayPick day={date} setDay={change} label="助手查询日期"/>
-    <p>{matches.length} 户 · 按 {day} 的账户归属查询，跨归属或缺报显示 —</p>
+    <p>{matches.length} 户 · 按 {date} 的账户归属查询，缺报显示 —</p>
     <table><thead><tr><th>投放账户</th><th>尾号</th><th className="num">当日全域</th></tr></thead>
-    <tbody>{matches.map(a=><tr key={a.id}><td><Button kind="link" onClick={()=>go(clientRoute(a.client,'daily',a.id),date)}>{a.name}</Button></td><td>{a.id.slice(-4)}</td><td className="num">{money(spend(a.id,date))}</td></tr>)}</tbody></table>
+    <tbody>{matches.map(a=><tr key={a.id}><td><Button kind="link" onClick={()=>go(clientRoute(a.client,'daily',a.id),date)}>{a.name}</Button> · {a.client.name}</td><td>{a.id.slice(-4)}</td><td className="num">{money(a.cost)}</td></tr>)}</tbody></table>
    </>}
   </div>
  </Drawer>

@@ -1,7 +1,9 @@
 """Exercise the real SQLite schema, audit and fulfilment with isolated synthetic fixtures."""
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
+from argparse import Namespace
 import datetime as dt
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -16,7 +18,7 @@ import inventory_plan as plan
 import jackyun_report
 import promotions
 import server
-from test_inventory_catalog import item
+from test_inventory_catalog import item, response
 import trade
 
 
@@ -47,9 +49,16 @@ class InventoryPlanTests(unittest.TestCase):
 
     def publish(self, count=10, *, age=0, **updates):
         stamp = (self.now - dt.timedelta(hours=age)).strftime(catalog.TIME_FORMAT)
+        updates.setdefault('currentQuantity', max(1, count))
         self.snapshot = catalog.merge_snapshot(None, dict(start=stamp, end=stamp,
             observed_at=self.now.strftime(catalog.TIME_FORMAT), rows=[
-                item(1, count, **updates), item(2, 20)]))
+                item(1, count, **updates), item(2, 20, currentQuantity=20)]))
+        self.verify_and_publish()
+
+    def verify_and_publish(self):
+        rows = [dict(r, lockedQuantity=r['currentQuantity'] - r['useQuantity']) for r in self.snapshot['rows']]
+        with patch.object(catalog, 'now', return_value=self.now):
+            self.snapshot = catalog.hot_refresh(self.snapshot, lambda q: response(rows))
         jackyun_report.publish(self.path, self.snapshot)
 
     def day(self, offset):
@@ -181,6 +190,59 @@ class InventoryPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '快照'):
             self.lock(draft)
         self.assertEqual(fulfillment.limits(self.db), [])
+
+    def test_no_confirmation_window_between_increment_and_lock_lookup(self):
+        self.publish(currentQuantity=10, age=1)
+        self.group('A')
+        review = self.draft('A', 8)
+        self.assertTrue(review['can_confirm'])
+        path = self.path
+        (path.parent/'app.json').write_text(json.dumps(dict(app_key='test',app_secret='synthetic')))
+        opts = Namespace(catalog=path,cli='/fixture/cli',
+                         until=(self.now+dt.timedelta(days=1)).strftime(catalog.TIME_FORMAT))
+        def source(cmd, **kwargs):
+            if 'skuBarcode' not in json.loads(cmd[-1]):
+                return Namespace(stdout=json.dumps(response([])).encode())
+            self.assertEqual(jackyun_report.load_report(path)['end'], self.snapshot['end'])
+            with self.assertRaisesRegex(ValueError, '正在同步'):
+                self.lock(review)
+            if self.snapshot['end'] < (self.now - dt.timedelta(hours=4)).strftime(catalog.TIME_FORMAT):
+                with self.assertRaisesRegex(ValueError, '4 小时'):
+                    self.draft('A', 8)
+            live = item(1, 2, currentQuantity=10, lockedQuantity=8)
+            return Namespace(stdout=json.dumps(response([live])).encode())
+        for age in (1, 6):
+            self.publish(currentQuantity=10, age=age)
+            with patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(path.parent)), \
+                    patch.object(catalog.subprocess, 'run', side_effect=source):
+                catalog.run(opts, verify_active=True)
+            after = self.draft('A', 8)
+            self.assertFalse(after['can_confirm'])
+            self.assertEqual(after['items'][0]['available'], 2)
+            self.assertEqual(after['items'][0]['shortage'], 6)
+            self.assertEqual(fulfillment.limits(self.db), [])
+
+    def test_failed_and_unmatched_stock_block_both_hold_and_confirmation(self):
+        sku = self.group('A')
+        previous = self.draft('A', 5)
+        legacy = self.snapshot.copy()
+        legacy.pop('hot_check')
+        for report in (legacy, catalog.hot_refresh(self.snapshot, lambda q: dict(code=400), retain_on_error=True),
+                       catalog.hot_refresh(self.snapshot, lambda q: response([self.snapshot['rows'][1]]))):
+            jackyun_report.publish(self.path, report)
+            review = self.draft('A', 5)
+            self.assertFalse(review['can_confirm'])
+            self.assertIsNone(review['items'][0]['available'])
+            self.assertIn('复核', review['items'][0]['blocked_reason'])
+            with self.assertRaisesRegex(ValueError, '复核'):
+                self.lock(previous)
+            with self.assertRaisesRegex(ValueError, '复核'):
+                plan.hold(self.db, 'A', [dict(sku=sku, capacity=5)],
+                          actor_id=self.uid, revision=review['revision'])
+        self.assertEqual(fulfillment.limits(self.db), [])
+        verified = catalog.hot_refresh(self.snapshot, lambda q: response([self.snapshot['rows'][0]]))
+        jackyun_report.publish(self.path, verified)
+        self.assertEqual(self.lock(self.draft('A', 5))['count'], 1)
 
     def test_new_period_window_or_revoked_role_blocks_write(self):
         self.group('A')
@@ -332,9 +394,9 @@ class InventoryPlanTests(unittest.TestCase):
     def test_split_dispatch_uses_actual_warehouse_and_blocks_old_order(self):
         stamp = self.now.strftime(catalog.TIME_FORMAT)
         self.snapshot = catalog.merge_snapshot(None, dict(start=stamp, end=stamp, observed_at=stamp,
-            rows=[item(1, 38), item(1, 14, quantityId=3, warehouseId='3',
+            rows=[item(1, 38, currentQuantity=38), item(1, 14, quantityId=3, warehouseId='3', currentQuantity=14,
                                     warehouseName='二仓', warehouseCode='003')]))
-        jackyun_report.publish(self.path, self.snapshot)
+        self.verify_and_publish()
         sku = self.group('A', start=0)
         self.group('B', start=0)
         parts = [dict(quantity_id='2', capacity=28), dict(quantity_id='3', capacity=7)]

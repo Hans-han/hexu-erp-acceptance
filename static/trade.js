@@ -375,6 +375,7 @@ export async function renderTrade(page,ui) {
     const actions = badge('只读') + (stale ? badge('超过 4 小时未更新', 'warn') : '') + button('refresh', '刷新');
     return '<section class="panel tr-panel tr-source">'+title('吉客云库存 · '+warehouses+' 个仓库', actions)+
       '<div class="tr-source-info"><strong>'+h(rows[0].ownerName)+'</strong><span>初始化 '+h(report.start)+' · 同步至 '+h(report.end)+'（北京）</span></div>'+
+      hotCheck(report)+
       (stale?'<p class="tr-error" role="alert">目前显示上次成功同步的库存，发货前请在吉客云核实余量。</p>':'')+
       (testPos ? '<p class="tr-help">全快照可用大于 0 的记录中，'+testPos+' 条仓名含“测试”。仓库用途请另行核实。</p>' : '')+
       '<p class="tr-help">每个仓库的每个规格计一条，数量沿用吉客云原值。正品可用无需再减锁定。未提供的数量不按零计。负数请核对占用和出入库记录。刷新只重读快照，不修改库存或账本。</p></section>'+
@@ -546,6 +547,14 @@ export async function renderTrade(page,ui) {
   };
   const stockPanel='<section class="tr-jky" aria-label="吉客云库存">正在读取吉客云库存…</section>';
   const jkyTest = r => /测试|test/i.test((r.warehouseName || '') + ' ' + (r.warehouseCode || ''));
+  const hotCheck = report => {
+    const check = report.hot_check;
+    if(!check) return '<p class="tr-help">未提供锁定量复核记录，出库前请核实。</p>';
+    const label = {complete:'锁定量复核完成',partial:'锁定量部分复核',failed:'锁定量复核失败'}[check.state];
+    return '<p class="tr-help">'+badge(label,check.state==='complete'?'ok':'warn')+' '+
+      h([check.attempted_at,check.checked_barcodes+'/'+check.total_barcodes+' 个活跃条码',check.reason,
+        check.state==='failed' && check.last_success_at && '最近核实于 '+check.last_success_at].filter(Boolean).join(' · '))+'</p>';
+  };
   const jkyEndBadge = end => {
     const t = Date.parse(String(end).replace(' ', 'T') + '+08:00');
     return !Number.isFinite(t) || Date.now()-t>4*3600000 ? badge('超过 4 小时未同步，请复核', 'warn') : '';
@@ -615,7 +624,7 @@ export async function renderTrade(page,ui) {
     }
     el.textContent = '暂时无法核对吉客云库存。请查看库存管理，添加商品时仍可手填。';
   }
-  const jkyStamp = j => '<div class="tr-jky-head"><strong>吉客云库存</strong> '+codeOf('同步至 '+j.end+'（北京）')+' '+jkyEndBadge(j.end)+'</div>';
+  const jkyStamp = j => '<div class="tr-jky-head"><strong>吉客云库存</strong> '+codeOf('同步至 '+j.end+'（北京）')+' '+jkyEndBadge(j.end)+'</div>'+hotCheck(j);
   const jkyAmounts = r => '<span>正品可用 <strong>'+h(r.useQuantity)+'</strong> '+h(r.unitName)+'</span> '+codeOf('当前库存 '+(r.currentQuantity??'未提供'));
   async function mountGroupStock(container, g) {
     const j = await jkyLoad(container);
@@ -629,7 +638,8 @@ export async function renderTrade(page,ui) {
         ? ' '+badge('条码已变化，请复核','warn') : '';
       return '<div class="tr-jky-row">'+stacked(it.name,it.sku+' · '+it.warehouse+' · '+it.owner)+
         (!r?'<div>'+badge(label,'warn')+(bindMeta?'<br>'+bindMeta:'')+'</div>':
-        '<div>'+jkyAmounts(r)+'<br>'+codeOf('货主 '+r.ownerName+' · 库存ID '+jkyStr(b.quantityId))+' '+jkyFlags(r,it.owner)+barcodeDrift+'</div>'+
+        '<div>'+jkyAmounts(r)+'<br>'+codeOf('货主 '+r.ownerName+' · 库存ID '+jkyStr(b.quantityId))+' '+jkyFlags(r,it.owner)+barcodeDrift+
+        (!j.hot_check?.verified_ids?.includes(String(r.quantityId))?' '+badge('本轮未核实锁定量','warn'):'')+'</div>'+
         '<div class="tr-jky-gap">'+jkyPlan(r,idx)+'</div>')+'</div>';
     });
     container.innerHTML = jkyStamp(j)+'<p class="tr-help">按吉客云货主、仓库、规格 ID 稳定绑定核对，并校验库存标识与单位；未绑定旧商品禁止自动判定库存。试算只比较单个商品，不预占库存，不代表品牌承诺可供量。</p>'+body.join('');

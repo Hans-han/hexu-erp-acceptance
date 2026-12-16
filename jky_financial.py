@@ -10,6 +10,7 @@ before scheduling. Never log CLI responses or pass request fields from HTTP.
 import argparse
 import datetime as dt
 from decimal import Decimal
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,9 @@ KINDS = frozenset(METHODS)
 STATUS = {'1': '草稿', '2': '待审核', '3': '已审核', '4': '待修改', '5': '已创建凭证'}
 WRITEOFF = {'0': '未核销', '1': '部分核销', '2': '完全核销'}
 TIME = '%Y-%m-%d %H:%M:%S'
-PAGE, MAX_CALLS, MAX_BYTES = 50, 20, 2_000_000
+PAGE, MAX_CALLS, MAX_BYTES = 50, 20, 8_000_000
+# The worker's per-run call budget is separate from the per-kind snapshot limit.
+MAX_SOURCE_ROWS = 4000
 FIELDS = {'company','unit','bill_no','date','status','writeoff',
           'amount_cents','available_cents','income_cents','outgo_cents'}
 
@@ -45,10 +48,10 @@ def _require(ok):
 def _time(s, fmt=TIME):
     _require(type(s) is str and len(s) <= 19)
     try:
-        value = dt.datetime.strptime(s, fmt)
+        value = dt.datetime.fromisoformat(s) if fmt==TIME else dt.datetime.strptime(s, fmt)
     except ValueError:
         raise ValueError('财务查询日期无效') from None
-    _require(value.strftime(fmt) == s)
+    _require((value.isoformat(' ') if fmt==TIME else value.strftime(fmt)) == s)
     return value
 
 
@@ -212,50 +215,150 @@ def _batch(payload,index,requested_size):
     _require(1<=size<=requested_size and (not index or size==requested_size))
     _require(len(rows)<=size and _page_field(metadata,'pageIndex') in (None,index))
     _require(_page_field(metadata,'offset') in (None,index*size))
-    _require(total is None or 0<=total<=PAGE*MAX_CALLS)
+    _require(total is None or 0<=total<=MAX_SOURCE_ROWS)
     if single:
         # A document object without a list cannot prove the end of pagination.
         _require(total==1 and index==0)
     return rows,total,size
 
 
+class BudgetReached(Exception):
+    progress = None
+
+
+def _digest(data):
+    return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def _plan(prior, month):
+    if prior and (prior.get("attempted_at") or "")[:7] == month:
+        prior_failures = prior.get("failures") or {}
+        pending = [kind for kind in METHODS if prior_failures.get(kind) == "pending"]
+        if pending:
+            failures = {
+                kind: code
+                for kind, code in prior_failures.items()
+                if code != "pending"
+            }
+            return pending, failures
+    return list(METHODS), {}
+
+
+def _bounded_fetch(fetch):
+    def limited(method, params):
+        if not limited.remaining:
+            raise BudgetReached()
+        limited.remaining -= 1
+        return fetch(method, params)
+
+    limited.remaining = MAX_CALLS
+    return limited
+
+
+def _collect_one(kind, company, plan, fetch, progress=None):
+    request, start, end = plan
+
+    window = _digest((kind, company, start, end, request))
+
+    if progress is None:
+        index, size, expected = 0, PAGE, None
+        rows, key_list, key_set, bills = [], [], set(), set()
+    else:
+        _require(isinstance(progress, dict) and progress.get('window') == window)
+        index = progress.get('index')
+        size = progress.get('size')
+        expected = progress.get('total')
+        rows = list(progress.get('rows', ()))
+        key_list = list(progress.get('keys', ()))
+        _require(type(index) is int and 1 <= index <= MAX_SOURCE_ROWS)
+        _require(type(size) is int and 1 <= size <= PAGE)
+        _require(expected is None or (type(expected) is int and len(rows) < expected <= MAX_SOURCE_ROWS))
+        _require(len(rows) == len(key_list))
+        _require((index - 1) * size < len(rows) <= min(index * size, MAX_SOURCE_ROWS))
+        _require(all(type(k) is str and re.fullmatch('[0-9a-f]{64}', k) for k in key_list))
+        key_set = set(key_list)
+        _require(len(key_set) == len(key_list))
+        bills = set()
+        for item in rows:
+            _checked(kind, item, start, end)
+            bill_no = item['bill_no']
+            if bill_no:
+                _require(bill_no not in bills)
+                bills.add(bill_no)
+
+    def _snapshot():
+        return {
+            'window': window,
+            'index': index,
+            'size': size,
+            'total': expected,
+            'keys': list(key_list),
+            'rows': list(rows),
+        }
+
+    def _fetch_page(page_index, page_size):
+        try:
+            data = fetch(METHODS[kind], dict(request, pageIndex=page_index, pageSize=page_size))
+        except BudgetReached as exc:
+            # A smaller category can simply rotate to the front next run.
+            if index and (expected is None or expected > size * MAX_CALLS):
+                exc.progress = _snapshot()
+            raise
+        return _batch(data, page_index, page_size)
+
+    if index > 0:
+        for check_index in ([0] if index == 1 else [0, index - 1]):
+            batch, total, got_size = _fetch_page(check_index, size)
+            _require(total == expected and got_size == size)
+            offset = check_index * size
+            expected_rows = rows[offset:offset + size]
+            expected_keys = key_list[offset:offset + size]
+            _require(len(batch) == len(expected_rows))
+            for i, raw in enumerate(batch):
+                key, item = _extract(raw, kind, company, request, start, end)
+                _require(_digest(key) == expected_keys[i] and item == expected_rows[i])
+
+    while True:
+        batch, total, size = _fetch_page(index, size)
+        if index == 0:
+            expected = total
+        _require(len(rows) + len(batch) <= MAX_SOURCE_ROWS)
+        _require(not batch or len(rows) == index * size)
+        _require(total == expected and (total is None or len(batch) == min(size, total - len(rows))))
+        for raw in batch:
+            key, item = _extract(raw, kind, company, request, start, end)
+            key_hash = _digest(key)
+            _require(key_hash not in key_set and item['bill_no'] not in bills)
+            key_set.add(key_hash)
+            key_list.append(key_hash)
+            if item['bill_no']:
+                bills.add(item['bill_no'])
+            rows.append(item)
+        if len(rows) == total or (total is None and not batch):
+            break
+        index += 1
+
+    rows.sort(key=lambda r: (r['company'], r['unit'], r['bill_no'] or ''))
+    rows.sort(key=lambda r: r['date'], reverse=True)
+    return dict(start=start, end=end, rows=rows)
+
+
 def collect(config,fetch):
-    """Inject fetch(method, params) from a trusted read-only worker, never from an HTTP handler."""
+    """A one-shot export still requires the entire result in the current budget."""
     company,plans=_requests(config,_now())
-    sources={}
-    calls=0
-    for kind,(request,start,end) in plans.items():
-        rows,keys,bills=[],set(),set()
-        index,size=0,PAGE
-        while True:
-            _require(calls<MAX_CALLS)
-            calls+=1
-            data=fetch(METHODS[kind],dict(request,pageIndex=index,pageSize=size))
-            batch,total,size=_batch(data,index,size)
-            if not index:
-                expected=total
-            # A short page followed by more rows may hide a gap. No unseen rows
-            # may be inferred from the requested page size or from an empty total.
-            _require(not batch or len(rows)==index*size)
-            _require(total==expected and (total is None or len(batch)==min(size,total-len(rows))))
-            for raw in batch:
-                key,item=_extract(raw,kind,company,request,start,end)
-                _require(key not in keys and item['bill_no'] not in bills)
-                keys.add(key)
-                if item['bill_no']:
-                    bills.add(item['bill_no'])
-                rows.append(item)
-            # Without an authoritative count only an empty follow-up proves EOF.
-            if len(rows)==total or (total is None and not batch):
-                break
-            index+=1
-        rows.sort(key=lambda r:(r['company'],r['unit'],r['bill_no'] or ''))
-        rows.sort(key=lambda r:r['date'],reverse=True)
-        sources[kind]=dict(start=start,end=end,rows=rows)
+    bounded=_bounded_fetch(fetch)
+    try:
+        sources={k:_collect_one(k,company,plan,bounded) for k,plan in plans.items()}
+    except BudgetReached:
+        raise ValueError('财务导出超过本轮查询上限，请缩小范围') from None
     return dict(format=FORMAT,observed_at=_now().strftime(TIME),sources=sources)
 
 
-def _write(path,build):
+def _encode(report):
+    return json.dumps(report,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+
+
+def _write(path,build,*,mode=0o640):
     target=Path(path)
     _require(not target.is_symlink() and target.parent.is_dir())
     def identity():
@@ -265,7 +368,7 @@ def _write(path,build):
         return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns
     previous=identity()
     report=build(target if previous else None)
-    raw=json.dumps(report,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+    raw=_encode(report)
     _require(len(raw)<=MAX_BYTES)
     fd,name=tempfile.mkstemp(dir=target.parent,prefix='.finance-')
     try:
@@ -273,7 +376,7 @@ def _write(path,build):
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(name,0o640)
+        os.chmod(name,mode)
         _require(not target.is_symlink() and previous==identity())
         os.replace(name,target)
     finally:
@@ -301,34 +404,79 @@ def _current(config, now):
     return scope
 
 
+def _continuation(path,prior):
+    # The web reader never opens this private file. Bind it to the exact published
+    # snapshot so that an interrupted or overlapping run cannot splice batches.
+    if not path.exists():
+        return None
+    state=_read_json(path)
+    _require(type(state) is dict and state.pop('checksum',None)==_digest(state))
+    if state.get('base')!=_digest(prior):
+        return None
+    _require(set(state)=={'base','cutoff','progress'})
+    return state
+
+
 def refresh_current(path,config,fetch):
-    '''A bad upstream response must not clear another view or silently turn into a zero.'''
+    '''Publish only complete categories. Old records retain their own observation times.'''
+    target=Path(path)
+    continuation=target.with_name('.'+target.name+'.pending')
     def build(old):
         now=_now()
-        scope=_current(config,now)
-        sources,failures={},{}
-        if old:
-            prior=_load(old)
-            _require(prior.get('scope')==config)
-            sources=prior['sources']
-        calls=0
-        def bounded(method,params):
-            nonlocal calls
-            _require(calls<MAX_CALLS)
-            calls+=1
-            return fetch(method,params)
-        for key,opts in scope['sources'].items():
+        company,plans=_requests(_current(config,now),now)
+        prior=_load(old) if old else None
+        _require(not prior or prior.get('scope')==config)
+        sources=dict(prior['sources']) if prior else {}
+        attempts=dict(prior.get('attempts',dict.fromkeys(METHODS,prior['attempted_at']))) if prior else {}
+        queue,failures=_plan(prior,now.strftime('%Y-%m'))
+        bounded=_bounded_fetch(fetch)
+        checkpoint=None
+        for idx,key in enumerate(queue):
+            if not bounded.remaining:
+                failures.update(dict.fromkeys(queue[idx:],'pending'))
+                break
             try:
-                single=collect(dict(scope,sources={key:opts}),bounded)
-                sources[key]=dict(single['sources'][key],observed_at=single['observed_at'])
+                cutoff=now
+                attempts[key]=_now().strftime(TIME)
+                plan=plans[key]
+                progress=None
+                if not idx and prior and prior['failures'].get(key)=='pending' and prior['attempted_at'][:7]==now.strftime('%Y-%m'):
+                    state=_continuation(continuation,prior)
+                    if state:
+                        cutoff=_time(state['cutoff'])
+                        _require(cutoff<=now and cutoff.strftime('%Y-%m')==now.strftime('%Y-%m'))
+                        progress=state['progress']
+                        plan=_requests(_current(config,cutoff),now)[1][key]
+                source=_collect_one(key,company,plan,bounded,progress)
+                # Finishing a multi-day read cannot move the original data cutoff.
+                source['observed_at']=cutoff.strftime(TIME)
+                # An unusually large category must not prevent publishing the others.
+                candidate=dict(sources,**{key:source})
+                _require(len(_encode(candidate))<=MAX_BYTES-4096)
+                sources=candidate
+            except BudgetReached as exc:
+                failures.update(dict.fromkeys(queue[idx:],'pending'))
+                if exc.progress:
+                    checkpoint=dict(cutoff=cutoff.strftime(TIME),progress=exc.progress)
+                break
             except UpstreamNullError:
                 failures[key]='upstream_null'
             except (OSError,subprocess.SubprocessError):
                 failures[key]='upstream'
             except (ValueError,TypeError,KeyError,RecursionError,OverflowError):
                 failures[key]='validation'
-        doc=dict(format=LIVE,scope=config,sources=sources,failures=failures,attempted_at=_now().strftime(TIME))
+        doc=dict(format=LIVE,scope=config,sources=sources,failures=failures,attempts=attempts,
+                 attempted_at=_now().strftime(TIME))
         _validate(doc)
+        if checkpoint:
+            checkpoint['base']=_digest(doc)
+            checkpoint['checksum']=_digest(checkpoint)
+            try:
+                _write(continuation,lambda _:checkpoint,mode=0o600)
+            except (OSError,ValueError):
+                failures[key]='validation'
+        elif not continuation.is_symlink() and continuation.is_file():
+            continuation.unlink(missing_ok=True)
         return doc
     doc=_write(path,build)
     return {k:doc['failures'][k] if k in doc['failures'] else len(doc['sources'][k]['rows']) for k in METHODS}
@@ -339,11 +487,16 @@ def _validate(doc):
     live=doc.get('format')==LIVE
     now=_now()
     if live:
-        _require(set(doc)=={'format','scope','attempted_at','failures','sources'})
+        _require(set(doc)-{'attempts'}=={'format','scope','attempted_at','failures','sources'})
         stamp=_time(doc['attempted_at'])
         _current(doc['scope'],stamp)
         failed=doc['failures']
-        _require(type(failed) is dict and all(v in ('upstream','upstream_null','validation') for v in failed.values()))
+        _require(type(failed) is dict and all(v in ('upstream','upstream_null','validation','pending') for v in failed.values()))
+        if 'attempts' in doc:
+            attempts=doc['attempts']
+            _require(type(attempts) is dict and set(attempts)<=KINDS)
+            _require(all(_time(value)<=stamp for value in attempts.values()))
+            _require(all(k in attempts or failed.get(k)=='pending' for k in KINDS))
     else:
         _require(set(doc)=={'format','observed_at','sources'} and doc['format']==FORMAT)
         stamp=_time(doc['observed_at'])
@@ -358,21 +511,28 @@ def _validate(doc):
         _require(type(source) is dict and set(source)==fields)
         observed=_time(source['observed_at']) if live else stamp
         _require(observed<=stamp)
+        if live and 'attempts' in doc:
+            _require(key in attempts and observed<=_time(attempts[key]))
         _window(key,source['start'],source['end'],observed)
         rows=source['rows']
-        _require(type(rows) is list and len(rows)<=remaining)
-        remaining-=len(rows)
+        _require(type(rows) is list and len(rows)<=(MAX_SOURCE_ROWS if live else remaining))
+        if not live:
+            remaining-=len(rows)
         for item in rows:
             _checked(key,item,source['start'],source['end'])
     return doc
 
 
-def _load(file):
+def _read_json(file):
     _require(file.is_file() and not file.is_symlink())
     with file.open('rb') as stream:
         raw=stream.read(MAX_BYTES+1)
     _require(len(raw)<=MAX_BYTES)
-    return _validate(json.loads(raw))
+    return json.loads(raw)
+
+
+def _load(file):
+    return _validate(_read_json(file))
 
 
 def _fold(s):
@@ -387,7 +547,7 @@ def read(path,query):
         raise ValueError('财务查询参数无效')
     kind,q,offset=query['kind'],query.get('q',''),query.get('offset',0)
     if (type(q) is not str or len(q)>100 or (q and not q.isprintable()) or
-        type(offset) not in (int,str) or not re.fullmatch('[0-9]{1,6}',str(offset)) or int(offset)>PAGE*MAX_CALLS):
+        type(offset) not in (int,str) or not re.fullmatch('[0-9]{1,6}',str(offset)) or int(offset)>MAX_SOURCE_ROWS):
         raise ValueError('财务关键词或分页超限')
     offset=int(offset)
     out=dict(source='jackyun',kind=kind,state='unconfigured',available_kinds=[],start=None,end=None,observed_at=None,
@@ -402,11 +562,17 @@ def read(path,query):
         doc=_load(file)
         if doc['format']==LIVE:
             error=doc['failures'].get(kind)
-            out.update(attempted_at=doc['attempted_at'],failed_kinds=sorted(doc['failures']),
+            attempted=doc['attempts'].get(kind) if 'attempts' in doc else doc['attempted_at']
+            out.update(attempted_at=attempted,batch_attempted_at=doc['attempted_at'],failed_kinds=sorted(doc['failures']),
+                       pending_kinds=sorted(k for k,v in doc['failures'].items() if v=='pending'),
                        sync_error=error,bill_source=doc['scope'].get(kind))
             if error:
                 out['state']='error'
         out['available_kinds']=[k for k in METHODS if k in doc['sources']]
+        # One read describes all category watermarks, including older completed
+        # windows retained when a different category finishes its continuation.
+        out['observed_by_kind']={k:source.get('observed_at') or doc.get('observed_at')
+                                 for k,source in doc['sources'].items()}
         if kind not in doc['sources']:
             return out
         source=doc['sources'][kind]

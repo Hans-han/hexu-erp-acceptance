@@ -90,12 +90,13 @@ function EvidenceRows({data,scope,offset,jump,query}) {
   const name=evidenceLabels[kind]
   const balanceKind=payable?'supplier_balance':'customer_balance'
   const balanceFailed=!balance&&Array.isArray(data.failed_kinds)&&data.failed_kinds.includes(balanceKind)
+  const balancePending=balanceFailed&&data.pending_kinds?.includes(balanceKind)
   if(state==='unconfigured')return <p className="fx-caption">尚未接入{name}同步记录。<a href="/#center">查看连接状态</a></p>
-  if(state==='error')return <p role="alert" className="fx-caption lf-warn">{name}同步异常。{financeSyncNotice(data)}<a href="/#center">查看连接状态</a></p>
+  if(state==='error')return <p role="alert" className="fx-caption lf-warn">{name}{sync_error==='pending'?'待续采':'同步异常'}。{financeSyncNotice(data)}<a href="/#center">查看连接状态</a></p>
   // Server search covers company, unit and bill number. Keep only exact unit names in scoped mode.
   const rows=scope?data.rows.filter(r=>r.unit===scope):data.rows
   return <>
-    {balanceFailed&&<p className="fx-caption lf-warn" role="status">{evidenceLabels[balanceKind]}最近一次同步失败。请单独核对余额，原单数量无法证明欠款金额。</p>}
+    {balanceFailed&&<p className="fx-caption lf-warn" role="status">{evidenceLabels[balanceKind]}{balancePending?'待续采':'最近一次同步失败'}。请单独核对余额，原单数量无法证明欠款金额。</p>}
     {(sync_error||state==='stale')&&<p className="fx-caption lf-warn" role="alert">{sync_error?financeSyncNotice(data):'同步延迟，下列记录只供历史核对。'}</p>}
     <p className="fx-caption">{balance?'余额月份':payable?'单据日期':'创建时间'} {start}{end!==start?' 至 '+end:''}{bill_source?' · 来源代码 '+bill_source:''} · {sync_error?'上次成功同步于':'同步于'} {observed_at}（北京）</p>
     {!rows.length?<p className="fx-caption">{scope&&total?'本页没有同名往来单位。':query||scope?'没有匹配记录。':'本期查询返回 0 条记录。'}不能据此认定欠款为零。</p>:<>

@@ -142,18 +142,32 @@ export function initializeAds(payload, fallbackDay = '') {
 
   // Preserve the last known owner, even if an account disappears from the
   // feed before both trial periods. Later accounts never affect past trials.
+  // Aggregate the reported roster for display only. Trials still use readPeriod.
   const owners = new Map();
   const knownCounts = new Map();
   for (const date of [...nextDayIndex.keys()].sort()) {
     const entry = nextDayIndex.get(date);
-    for (const [id, {companyId}] of entry.records) {
+    const companyCosts = new Map();
+    for (const [id, {companyId, cost}] of entry.records) {
+      if (cost === null) {
+        companyCosts.set(companyId, null);
+      } else {
+        const prev = companyCosts.get(companyId);
+        if (prev !== null) companyCosts.set(companyId, (prev || 0) + cost);
+      }
       const prior = owners.get(id);
       if (prior === companyId) continue;
-      if (prior) knownCounts.set(prior, knownCounts.get(prior)-1);
+      if (prior) knownCounts.set(prior, knownCounts.get(prior) - 1);
       owners.set(id, companyId);
-      knownCounts.set(companyId, (knownCounts.get(companyId) || 0)+1);
+      knownCounts.set(companyId, (knownCounts.get(companyId) || 0) + 1);
     }
     entry.knownCounts = new Map(knownCounts);
+    for (const [companyId, total] of companyCosts) {
+      if (total !== null && (knownCounts.get(companyId) || 0) > (entry.counts.get(companyId) || 0)) {
+        companyCosts.set(companyId, null);
+      }
+    }
+    entry.companyCosts = companyCosts;
   }
 
   dayIndex = nextDayIndex;
@@ -162,6 +176,18 @@ export function initializeAds(payload, fallbackDay = '') {
   FIRST_DAY = firstDay || fallbackDay;
   LAST_DAY = lastDay || fallbackDay;
   selectAdsDay(LAST_DAY);
+}
+
+const customerLabel = rec => rec.customerName || `未命名客户 · ${rec.companyId}`;
+
+// The assistant can inspect another date without changing the page's trial scope.
+export function accountsOn(day) {
+  const records = dayIndex.get(day)?.records;
+  if (!records) return [];
+  return Array.from(records, ([id, rec]) => ({
+    id, name: rec.name || id, cost: rec.cost,
+    client: {id: rec.companyId, name: customerLabel(rec)},
+  }));
 }
 
 export function selectAdsDay(day) {
@@ -187,7 +213,7 @@ export function selectAdsDay(day) {
     if (!client) {
       client = {
         id: rec.companyId,
-        name: rec.customerName || `未命名客户 · ${rec.companyId}`,
+        name: customerLabel(rec),
         industry: '巨量千川',
         accounts: [],
       };
@@ -206,6 +232,34 @@ export function selectAdsDay(day) {
   allIds = accountList.map(account => account.id);
 }
 
+export function companyCost(companyId, day) {
+  if (typeof companyId !== 'string') return null;
+  const entry = dayIndex.get(day);
+  if (!entry) return null;
+  return entry.companyCosts.get(companyId) ?? null;
+}
+
+// Include a column for every account reported for this company in the range.
+// Never copy costs (or names) from days owned by a different company.
+export function companyAccounts(companyId, days) {
+  const accounts = new Map();
+  for (const day of days) {
+    const entry = dayIndex.get(day);
+    if (!entry) continue;
+    for (const [id, rec] of entry.records) {
+      if (rec.companyId !== companyId) continue;
+      let account = accounts.get(id);
+      if (!account) {
+        account = {id, byDay: new Map()};
+        accounts.set(id, account);
+      }
+      account.name = rec.name || id;
+      account.byDay.set(day, rec.cost);
+    }
+  }
+  return [...accounts.values()];
+}
+
 export function overviewCost(day) {
   const entry = dayIndex.get(day);
   return entry ? entry.overview : null;
@@ -222,15 +276,15 @@ export function coverage(day) {
   };
 }
 
+// A fixed comparison keeps its original owner even after navigating to another
+// day. Never substitute the account's owner on the newly selected date.
+export function ownedSpend(id, day, companyId) {
+  const rec = dayIndex.get(day)?.records.get(id);
+  return rec && rec.companyId === companyId ? rec.cost : null;
+}
+
 export function spend(id, day) {
-  if (!selectedRecords) return null;
-  const selRec = selectedRecords.get(id);
-  if (!selRec) return null;
-  const entry = dayIndex.get(day);
-  if (!entry) return null;
-  const dayRec = entry.records.get(id);
-  if (!dayRec || dayRec.cost === null || dayRec.companyId !== selRec.companyId) return null;
-  return dayRec.cost;
+  return ownedSpend(id, day, selectedRecords?.get(id)?.companyId);
 }
 
 export function rebateSpend(id, day) {

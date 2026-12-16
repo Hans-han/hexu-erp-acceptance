@@ -65,7 +65,7 @@ after(async()=>{await browser?.close()})
 
 const click=(page,name)=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
 const visible=(page,text)=>page.getByText(text,{exact:true}).waitFor()
-async function open(t,{mobile=false,expire=false}={}){
+async function open(t,{mobile=false,expire=false,read=fixture}={}){
   const context=await browser.newContext({
     viewport:mobile?{width:390,height:844}:{width:1440,height:900},
     locale:'zh-CN',timezoneId:'Asia/Shanghai',serviceWorkers:'block',isMobile:mobile,hasTouch:mobile
@@ -81,7 +81,7 @@ async function open(t,{mobile=false,expire=false}={}){
         return route.fulfill({path:fileURLToPath(new URL('../web/'+asset,import.meta.url)),headers:{'Content-Security-Policy':policy}})
       }
       if(expire&&pathname==='/api/trade/stock')return route.fulfill({status:401,json:{}})
-      const json=fixture(pathname,searchParams)
+      const json=read(pathname,searchParams)
       if(json)return route.fulfill({json})
     }
     errors.push(req.method()+' '+pathname)
@@ -179,4 +179,89 @@ test('正式包 · 只看正品可用为正的库存，可回查零值与缺失�
   await click(page,'关闭')
   await click(page,'清空筛选')
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true)
+})
+
+test('正式包 · 账户转出和转入后首页、月度和日耗跳转沿用同一客户与范围',async t=>{
+  const page=await open(t,{read(path,params){
+    if(path==='/api/session')return {...fixture(path,params),today:'2026-12-02'}
+    if(path==='/api/ui-preview/data/ads')return {source:'qianchuan_agent',days:{
+      '2026-12-01':[['1','甲固定','100','甲公司',10000,false],['2','转户号','100','甲公司',90000,false],['3','乙固定','200','乙公司',5000,false]],
+      '2026-12-02':[['1','甲固定','100','甲公司',12000,false],['2','转户号','200','乙公司',10000,false],['3','乙固定','200','乙公司',5000,false]]
+    }}
+    return fixture(path,params)
+  }})
+  const company=page.locator('.summary-table tbody tr').filter({hasText:'甲公司'})
+  assert.match(await company.innerText(),/88\.0%[\s\S]*1,120\.00/)
+  assert.equal(await company.getByLabel('下降').count(),1)
+  await click(company,'日耗')
+  await click(page,'月度核对')
+  const total=page.locator('.ax-totals strong').first()
+  const first=page.locator('.ax-records tbody tr').filter({hasText:'12/01'})
+  assert.equal(await total.innerText(),'¥1,120.00')
+  assert.equal(await first.locator('b').first().innerText(),'¥1,000.00')
+  assert.match(await first.innerText(),/900\.00/)
+  await click(first,'查日耗')
+  assert.equal(await total.innerText(),'¥1,000.00')
+  await page.goBack()
+  await click(page,'仅比较当前账户')
+  assert.equal(await total.innerText(),'¥220.00')
+  await click(first,'查日耗')
+  assert.equal(await total.innerText(),'¥100.00')
+  await click(page,'按每日归属')
+  assert.equal(await total.innerText(),'¥1,000.00')
+  await page.getByLabel('选择客户').selectOption('200')
+  assert.equal(await total.innerText(),'¥50.00')
+  assert.doesNotMatch(await first.innerText(),/900\.00/)
+})
+
+test('正式包 · 换码仍查原库存，单位冲突停止匹配，未绑定需主动搜索',async t=>{
+  const binding={ownerId:'811',warehouseId:'999',skuId:'121',quantityId:'201',unitName:'件'}
+  const row={...binding,goodsName:'商品甲',warehouseName:'东仓',skuBarcode:'BETA',useQuantity:4,currentQuantity:4}
+  const other={...row,skuId:'122',quantityId:'202',goodsName:'商品乙',skuBarcode:'ALPHA',useQuantity:80,currentQuantity:80}
+  const item={sku:'ALPHA',name:'商品甲',warehouse:'东仓',jackyun_binding:binding}
+  const page=await open(t,{read(path,params){
+    if(path==='/api/trade/groups')return {rows:[{code:'G1',name:'验收团',client:'甲',brand:'品牌',status:'进行中',
+      starts_at:'2026-12-01 00:00:00',ends_at:'2026-12-20 23:59:59',sales:0,orders:0,items:[item]}]}
+    if(path==='/api/trade/stock')return {jackyun:{...snapshot,kind:'inventory',rows:[row,other],
+      hot_check:{state:'failed',attempted_at:snapshot.observed_at,total_barcodes:2,checked_barcodes:0,verified_ids:[],reason:'定向查询失败'}}}
+    return fixture(path,params)
+  }})
+  async function lookup(label){
+    await click(page,'开团排期')
+    await click(page,'验收团')
+    await click(page,label)
+    await page.getByText(/锁定量复核失败/).first().waitFor()
+  }
+  await lookup('核对绑定库存')
+  const rows=page.locator('.lt-inventory tbody tr')
+  assert.equal(await rows.count(),1)
+  assert.match(await rows.innerText(),/商品甲[\s\S]*东仓/)
+  assert.equal((await rows.locator('td').nth(4).innerText()).trim(),'4')
+  await page.getByText(/条码已变化/).waitFor()
+  await click(page,'核库存')
+  await page.locator('dialog').getByText(/本轮未核实锁定量/).waitFor()
+  await click(page,'返回列表')
+  row.unitName='箱'
+  await lookup('核对绑定库存')
+  await page.getByText(/库存单位已变化/).waitFor()
+  assert.equal(await rows.count(),0)
+  assert.equal(await page.getByText('按原 SKU 搜索').count(),0)
+  item.jackyun_binding=null
+  await lookup('按 SKU 查库存')
+  assert.equal(await rows.count(),0)
+  await click(page,'按原 SKU 搜索')
+  await visible(page,'商品乙')
+  assert.equal(await page.getByLabel('搜索库存').inputValue(),'ALPHA')
+})
+
+test('正式包 · 财务采集待续查只显示上一次完整快照及时间',async t=>{
+  const page=await open(t,{read(path,params){
+    const res=fixture(path,params)
+    return params.get('view')==='finance' && params.get('kind')==='sales'
+      ? {...res,sync_error:'pending',attempted_at:'2026-12-15 11:00:00'} : res
+  }})
+  await click(page,/^核对应收应付/)
+  await page.getByRole('alert').filter({hasText:/下轮继续采集/}).waitFor()
+  await page.getByText(/上次成功同步于 2026-12-15 10:31:00/).waitFor()
+  assert.match(await page.getByRole('table',{name:'销售财务单'}).locator('tbody tr td').nth(1).innerText(),/^BILL-1\s*2026-12-15$/)
 })

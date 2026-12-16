@@ -166,7 +166,7 @@ export function LiveIndicators({ day, go }) {
   } else if (integrations.error) {
     stockNote = retryNote(integrations.error);
     stockClick = integrations.retry;
-  } else if (stockSource && stockSource.ok === true && isNonNegativeInt(stockSource.count)) {
+  } else if (stockSource && (stockSource.ok === true || typeof stockSource.state==='string' && stockSource.state.includes('锁定量')) && isNonNegativeInt(stockSource.count)) {
     stockValue = `${formatInt(stockSource.count)} 行`;
     const statusText = shortStatus(stockSource.state);
     const asOfText = shortDateTime(stockSource.as_of);
@@ -180,6 +180,7 @@ export function LiveIndicators({ day, go }) {
     }
     const split = stockBreakdown(stockSource, '');
     if (split) stockNote = [split, asOfText].filter(Boolean).join(' · ');
+    if (!stockSource.ok) stockNote = [stockSource.state,asOfText].filter(Boolean).join(' · ');
   } else {
     const statusText = shortStatus(stockSource?.state);
     stockNote = statusText

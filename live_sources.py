@@ -75,6 +75,13 @@ def status(who, demo, *, now=None):
             raise ValueError
         if who["role"]=="admin" or agent_read.allowed(who,demo):
             stock_totals.update(stock_counts(report["rows"]))
+        hot = report.get("hot_check")
+        if hot:
+            # Only aggregate verification evidence belongs in connection health.
+            stock_totals["hot_check"] = {k: hot[k] for k in (
+                "state", "attempted_at", "last_success_at", "total_barcodes",
+                "checked_barcodes", "checked_rows", "reason"
+            )}
         return report["end"], len(report["rows"]), now-stamp > timedelta(hours=4)
 
     def daily():
@@ -86,7 +93,18 @@ def status(who, demo, *, now=None):
         return day, len(days[day]), stamp < now.date()-timedelta(days=1)
 
     if os.getenv("ERP_JKY_INVENTORY_FILE","").strip():
-        check("stock","吉客云库存","条库存记录", stock).update(stock_totals)
+        item = check("stock","吉客云库存","条库存记录", stock)
+        if item["ok"]:
+            item.update(stock_totals)
+            hot = item.get("hot_check")
+            if not hot or hot["state"] != "complete":
+                label = "未提供锁定量复核记录"
+                if hot:
+                    label = ("锁定量复核失败" if hot["state"] == "failed" else
+                             f"锁定量部分复核 {hot['checked_barcodes']}/{hot['total_barcodes']}")
+                prefix = "增量延迟 · " if item["state"] == "更新延迟" else ""
+                item.update(ok=False, state=prefix+label)
+
     def orders():
         import order_snapshot
         page = order_snapshot.page(os.environ["ERP_JKY_ORDERS_FILE"])
@@ -105,30 +123,53 @@ def status(who, demo, *, now=None):
             report=jky_financial.read(path,{"kind":"customer_balance"})
             available=report["available_kinds"]
             failed=set(report.get("failed_kinds",[]))
-            if not (set(available)|failed)<=labels.keys():
+            pending=set(report.get("pending_kinds",[]))
+            if not pending <= failed or not (set(available)|failed)<=labels.keys():
                 raise ValueError
-            if report.get("attempted_at"):
-                details["attempted_at"]=datetime.strptime(report["attempted_at"],"%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+            def batch_attempt(r):
+                return r.get("batch_attempted_at") or r.get("attempted_at")
+            if batch_attempt(report):
+                details["attempted_at"]=datetime.strptime(batch_attempt(report),"%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+            def issue_text():
+                names=lambda keys: "、".join(label for kind,label in labels.items() if kind in keys)
+                return " · ".join(filter(None,(
+                    names(failed-pending)+"失败" if failed-pending else "",
+                    names(pending)+"待续采" if pending else "")))
             if not available:
+                if pending:
+                    details.update(ok=False,state=issue_text(),unit=" 类可查资料")
                 raise ValueError
             # Failed refreshes may retain an older, readable snapshot. Its date
             # must not replace a current success or be reported as a new sync.
             succeeded=[kind for kind in available if kind not in failed]
-            chosen=(succeeded or available)[0]
-            if chosen!="customer_balance":
-                original=report
-                report=jky_financial.read(path,{"kind":chosen})
-                if (report.get("attempted_at")!=original.get("attempted_at") or
-                    report["available_kinds"]!=available or set(report.get("failed_kinds",[]))!=failed):
+            readable=succeeded or available
+            times=report.get("observed_by_kind")
+            if times:
+                # The oldest successful cutoff governs freshness. A completed retry
+                # cannot refresh the date on the other categories in the same file.
+                as_of=min(times[k] for k in readable)
+                stamp=datetime.strptime(as_of,"%Y-%m-%d %H:%M:%S").replace(tzinfo=now.tzinfo)
+                if stamp>now:
                     raise ValueError
-            if report["state"] not in ("ready","stale"):
-                raise ValueError
-            stale=report["state"]=="stale"
+                stale=now-stamp>timedelta(hours=24)
+            else:
+                chosen=readable[0]
+                if chosen!="customer_balance":
+                    original=report
+                    report=jky_financial.read(path,{"kind":chosen})
+                    if (batch_attempt(report)!=batch_attempt(original) or
+                        report["available_kinds"]!=available or set(report.get("failed_kinds",[]))!=failed or
+                        set(report.get("pending_kinds",[]))!=pending):
+                        raise ValueError
+                if report["state"] not in ("ready","stale"):
+                    raise ValueError
+                stale=report["state"]=="stale"
+                as_of=report["observed_at"]
             if failed:
-                names="、".join(label for kind,label in labels.items() if kind in failed)
-                state=("部分成功 · "+names+"失败" if succeeded else "同步失败 · 保留上次快照")
+                state=("部分成功 · "+issue_text() if succeeded else
+                       (issue_text() if pending else "同步失败")+" · 保留上次快照")
                 details.update(ok=False,state=state+(" · 更新延迟" if stale else ""),unit=" 类可查资料")
-            return report["observed_at"],len(available),stale
+            return as_of,len(available),stale
         item=check("supplier","吉客云财务"," 类已同步资料",finance)
         item.update(details)
     if agent_read.allowed(who, demo):

@@ -44,11 +44,52 @@ class FeedTests(unittest.TestCase):
             self.assertEqual(current[0]["positive_rows"],2)
             self.assertNotIn("positive_rows",live_sources.status(dict(who,name="other"),False,now=now)[0])
             self.assertEqual([r["count"] for r in current],[2,1])
-            self.assertEqual([r["state"] for r in current],["已同步","已同步"])
+            self.assertEqual([r["state"] for r in current],["未提供锁定量复核记录","已同步"])
             self.assertEqual([r["state"] for r in live_sources.status(who,False,now=now+timedelta(days=1))],
-                             ["更新延迟","更新延迟"])
+                             ["增量延迟 · 未提供锁定量复核记录","更新延迟"])
             ads.write_bytes(b"bad")
             self.assertFalse(live_sources.status(who,False,now=now)[1]["ok"])
+
+    def test_hot_check_coverage_is_separate_from_incremental_freshness(self):
+        now=datetime(2024,1,4,13,tzinfo=timezone(timedelta(hours=8)))
+        env=dict(ERP_JKY_INVENTORY_FILE='/unused',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='')
+        with patch.dict(os.environ,env),patch('jackyun_report.load_report') as report:
+            for state,count,label in [('partial',1,'锁定量部分复核 1/2'),('failed',0,'锁定量复核失败'),('complete',2,'已同步')]:
+                check=dict(state=state,total_barcodes=2,checked_barcodes=count,checked_rows=count,
+                    attempted_at="2024-01-04 12:58:00",last_success_at=None,reason="",cursor=0,
+                    verified_ids=['PRIVATE'],last_verified_at={'PRIVATE':'PRIVATE'})
+                report.return_value=dict(seed(2), hot_check=check)
+                source,=live_sources.status(dict(role='admin'),False,now=now)
+                self.assertEqual((source['state'],source['ok'],source['count']),(label,state=='complete',2))
+                self.assertEqual(source['hot_check']['checked_rows'],count)
+                self.assertNotIn('PRIVATE',str(source))
+                self.assertNotIn('cursor',str(source))
+
+    def test_pending_finance_never_shows_finished_or_counts_incomplete_rows(self):
+        env=dict(ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')
+        with patch.dict(os.environ,env),patch('jky_financial.read') as read:
+            partial=dict(available_kinds=[],failed_kinds=['payable','customer_balance'],
+                         pending_kinds=['payable'],state='error')
+            read.return_value=partial
+            source,=live_sources.status(dict(role='finance'),False)
+            self.assertEqual((source['state'], source['ok'], source['count']),('客户余额失败 · 应付单待续采',False,None))
+            read.return_value=dict(partial,available_kinds=['payable'],state='ready',observed_at='2026-12-01 10:00:00')
+            source,=live_sources.status(dict(role='finance'),False)
+            self.assertIn('应付单待续采 · 保留上次快照',source['state'])
+            self.assertFalse(source['ok'])
+            self.assertEqual(source['as_of'],'2026-12-01 10:00:00')
+
+    def test_completed_resume_cannot_hide_an_older_finance_window(self):
+        env=dict(ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')
+        now=datetime(2026,12,3,13,tzinfo=timezone(timedelta(hours=8)))
+        with patch.dict(os.environ,env),patch('jky_financial.read') as read:
+            read.return_value=dict(state='ready',available_kinds=['customer_balance','sales'],
+                observed_by_kind=dict(customer_balance='2026-12-03 12:00:00',sales='2026-12-01 12:00:00'),
+                observed_at='2026-12-03 12:00:00',batch_attempted_at='2026-12-03 12:00:05')
+            item,=live_sources.status(dict(role='finance'),False,now=now)
+            self.assertEqual((item['state'],item['as_of']),('更新延迟','2026-12-01 12:00:00'))
+            self.assertEqual(item['attempted_at'],'2026-12-03 12:00:05')
+            read.assert_called_once()
 
     def test_finance_health_is_limited_to_authorized_roles(self):
         env=dict(ERP_AGENT_FILE='', ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')

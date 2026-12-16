@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {initializeAds,selectAdsDay,clients,coverage,spend,calc,manualTrial,shift,FIRST_DAY,LAST_DAY} from '../src/liveModel.js'
-import {allIds,accountList,idsOf,overviewCost,cost,period,mtd} from '../src/liveReporting.js'
+import {initializeAds,selectAdsDay,clients,accountsOn,companyAccounts,coverage,spend,calc,manualTrial,shift,FIRST_DAY,LAST_DAY} from '../src/liveModel.js'
+import {allIds,accountList,idsOf,fixedCompany,overviewCost,cost,growth,period,mtd} from '../src/liveReporting.js'
 
 const id='9007199254740993'
 const row=(amount,adv=id,co='5',name='甲',mismatch=false)=>[adv,'店铺 '+adv,co,name,amount,mismatch]
@@ -134,4 +134,77 @@ test('已消失账户按截止日前最后归属核查，后续新户或转户�
   initializeAds(feed(data))
   selectAdsDay(end)
   assert.equal(period(idsOf(clients[0]),end).bonus,309167)
+})
+
+test('客户逐日归属覆盖转入和转出，月内明细、趋势、跳转一致，试算仍按连续账户校验',()=>{
+  const day=shift(start,1)
+  const trial={refStart:start,refEnd:start,start:day,end:day}
+  // Same display name, distinct company IDs. The input may be newest first.
+  initializeAds(feed({
+    [day]:[row(12000),row(10000,'2','6'),row(5000,'3','6')],
+    [start]:[row(10000),row(90000,'2'),row(5000,'3','6')]
+  }))
+  const a=idsOf(clients.find(c=>c.id==='5')), b=idsOf(clients.find(c=>c.id==='6'))
+  assert.equal(cost(a,start),100000)
+  assert.equal(cost(a,day),12000)
+  assert.equal(growth(cost(a,day),cost(a,start)),-88)
+  assert.equal(cost(b,start),5000)
+  assert.equal(mtd(a,day),112000)
+  assert.equal(mtd(b,day),20000)
+  assert.equal(mtd(a,day)+mtd(b,day),mtd(allIds,day))
+  for(const ids of [a,b]){
+    const columns=companyAccounts(ids.companyId,[start,day])
+    assert.equal(columns.length,2)
+    const moved=columns.find(account=>account.id==='2')
+    assert.deepEqual([...moved.byDay],ids===a?[[start,90000]]:[[day,10000]])
+    assert.equal(period(ids,day,trial).bonus,null)
+  }
+  assert.equal(mtd([id],day),22000)
+  assert.equal(mtd(['2'],day),null)
+  assert.equal(accountsOn(start).find(a=>a.id==='2').client.id,'5')
+  assert.equal(accountsOn(start).find(a=>a.id==='2').cost,90000)
+  assert.equal(accountsOn(day).find(a=>a.id==='2').client.id,'6')
+  assert.equal(spend('2',day),10000)
+  assert.equal(period([id],day,trial).missing,false)
+  const fixedA=fixedCompany('5',day).ids, fixedB=fixedCompany('6',day).ids
+  assert.equal(mtd(fixedA,day),22000)
+  assert.equal(cost(fixedA,start),10000)
+  assert.equal(cost(fixedB,start),null)
+  assert.equal(cost(fixedB,day),15000)
+  selectAdsDay(start)
+  assert.equal(cost(fixedA,start),10000)
+  assert.equal(cost(fixedB,start),null)
+  assert.equal(cost(fixedB,day),15000)
+  assert.equal(cost(idsOf(clients.find(c=>c.id==='5')),start),cost(a,start))
+  assert.equal(spend('2',start),90000)
+})
+test('客户合计保留真实零值，已知账户缺报、空日或空金额不补零，新增账户不倒改历史',()=>{
+  const second=shift(start,1), third=shift(start,2), fourth=shift(start,3)
+  initializeAds(feed({
+    [start]:[row(0)], [second]:[row(null),row(400,'2')],
+    [third]:[row(300)], [fourth]:[row(500),row(0,'2')]
+  }))
+  const a=idsOf(clients[0])
+  assert.equal(cost(a,start),0)
+  assert.equal(cost(a,second),null)
+  assert.equal(cost(a,third),null)
+  assert.equal(cost(a,fourth),500)
+  assert.equal(cost(a,end),null)
+  assert.equal(mtd(a,fourth),null)
+  assert.equal(cost([id],third),300)
+})
+
+test('跨月转户按日归属比较，月累计只取当月，固定名单跨归属不显示金额',()=>{
+  const prior=shift(start,-1)
+  initializeAds(feed({
+    [prior]:[row(300),row(100,'2'),row(10,'3','6')],
+    [start]:[row(200),row(400,'2','6'),row(50,'3','6')]
+  }))
+  const a=idsOf(clients.find(c=>c.id==='5')), b=idsOf(clients.find(c=>c.id==='6'))
+  assert.equal(growth(cost(a,start),cost(a,prior)),-50)
+  assert.equal(mtd(a,start),200)
+  assert.equal(mtd(b,start),450)
+  assert.equal(cost(fixedCompany('5',start).ids,prior),300)
+  assert.equal(cost(fixedCompany('6',start).ids,prior),null)
+  assert.equal(cost(fixedCompany('5',prior).ids,start),null)
 })

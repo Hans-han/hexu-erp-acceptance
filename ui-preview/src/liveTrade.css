@@ -22,3 +22,5 @@
   .lt-trade .lt-inventory td:first-child,.lt-trade .lt-item{min-width:132px}
   .lt-trade .lt-inventory td:nth-child(2){min-width:100px}
 }
+
+.lt-trade .lt-window.live-warn{padding-block:12px;overflow-wrap:anywhere}

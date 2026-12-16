@@ -47,6 +47,55 @@ function stockMatches(row, mode) {
   return m === 'short' ? use <= 0 : m === 'positive' ? use > 0 : m === 'zero' ? use === 0 : m === 'negative' && use < 0;
 }
 
+export function resolveGroupStock(data, item) {
+  const fail = (warning) => ({ row: null, warning });
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const id = (v) => {
+    if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 0 ? String(v) : '';
+    return typeof v === 'string' && /^\d{1,32}$/.test(v.trim()) ? v.trim() : '';
+  };
+
+  const jk = data?.jackyun;
+
+  if (data?.report_error || jk?.report_error) return fail('库存快照异常，请重新读取。');
+  const b = item?.jackyun_binding;
+  if (b == null) return fail('尚未绑定吉客云库存。可按原 SKU 单独搜索，结果仅供人工核对。');
+  const ownerId = id(b.ownerId), warehouseId = id(b.warehouseId), skuId = id(b.skuId);
+  const bQty = id(b.quantityId), bUnit = str(b.unitName);
+  if (!ownerId || !warehouseId || !skuId || !bQty || !bUnit) return fail('库存绑定资料不完整，请核对后重新绑定。');
+  if (jk?.kind !== 'inventory' || !Array.isArray(jk.rows)) return fail('缺少完整的吉客云库存快照。');
+  const matches = jk.rows.filter(
+    (r) => id(r?.ownerId) === ownerId && id(r?.warehouseId) === warehouseId && id(r?.skuId) === skuId
+  );
+  if (matches.length !== 1) {
+    return fail(matches.length ? '同一货主、仓库和规格匹配到多行，请复核。' : '找不到原货主、仓库和规格的库存，请复核。');
+  }
+  const row = matches[0];
+  if (id(row.quantityId) !== bQty) return fail('库存记录标识已变化，请重新核对。');
+  if (jk.rows.filter(r => id(r?.quantityId) === bQty).length !== 1) return fail('库存记录标识重复，请复核。');
+  if (str(row.unitName) !== bUnit) return fail('库存单位已变化，请先核对计量单位。');
+  const original = str(item.sku), current = str(row.skuBarcode);
+  return { row, warning: original && original !== skuId && original !== current
+    ? `条码已变化，原条码 ${original}，现条码 ${current || '未提供'}。已按原绑定定位，请复核。` : '' };
+}
+
+export function hotCheckText(report) {
+  const check = report?.hot_check;
+  if (!check) return '未提供锁定量复核记录，请在安排出库前核实可用量。';
+  const state = {partial:'锁定量部分复核', failed:'锁定量复核失败', complete:'锁定量复核完成'}[check.state];
+  return [state, `本轮 ${check.checked_barcodes}/${check.total_barcodes} 个活跃条码`,check.attempted_at,
+    check.reason, check.state === 'failed' && check.last_success_at && '最近核实于 ' + check.last_success_at
+  ].filter(Boolean).join(' · ');
+}
+
+export function stockRowCheck(report, row) {
+  const check = report?.hot_check;
+  const key = String(row.quantityId);
+  if (check?.verified_ids?.includes(key)) return '本轮已核实锁定量';
+  const last = check?.last_verified_at?.[key];
+  return '本轮未核实锁定量' + (last ? '，上次核实于 ' + last : '，出库前请核实');
+}
+
 export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeTest = false) {
   if (data?.report_error) {
     return { state: 'error', rows: [], warehouses: [], total: null };

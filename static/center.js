@@ -326,6 +326,9 @@ export async function renderCenter(ui){
         liveChannelHost.innerHTML='<div class="cc-live-channel" data-live-tone="'+tone+'">'+
           '<span class="cc-live-badge" data-live-tone="'+tone+'">'+e(liveStateText(s))+'</span>'+
           '<span>独立采集任务</span>'+
+          (s.attempted_at?'<span>上次尝试 '+e(s.attempted_at)+'</span>':'')+
+          (s.hot_check?'<span>锁定量复核 '+e(s.hot_check.attempted_at)+' · '+e(s.hot_check.checked_barcodes)+'/'+
+            e(s.hot_check.total_barcodes)+' 个活跃条码 '+e(s.hot_check.reason||'')+'</span>':'')+
           '<span>数据截至 <strong>'+e(s.as_of||'—')+'</strong></span>'+
           '<span>数量 <strong>'+formatCount(s)+'</strong></span>'+
           '<span>检测时间 <strong>'+e(s.checked_at||'—')+'</strong></span></div>';
@@ -393,7 +396,7 @@ export async function renderCenter(ui){
       '.cc-home .cc-live-item[data-live-tone="warn"]{border-color:rgba(217,119,6,.3);background:rgba(217,119,6,.06)}'+
       '.cc-home .cc-live-item[data-live-tone="error"]{border-color:rgba(220,38,38,.28);background:rgba(220,38,38,.05)}'+
       '.cc-home .cc-live-top{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}'+
-      '.cc-home .cc-live-badge,.cc-home .cc-ch-state{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.4;background:rgba(22,163,74,.14);color:#15803d;white-space:nowrap}'+
+      '.cc-home .cc-live-badge,.cc-home .cc-ch-state{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.4;background:rgba(22,163,74,.14);color:#15803d;white-space:normal}'+
       '.cc-home .cc-ch-state{margin-left:6px;padding:1px 6px;font-size:11px}'+
       '.cc-home [data-live-tone="warn"].cc-live-badge,.cc-home [data-live-tone="warn"].cc-ch-state{background:rgba(217,119,6,.15);color:#b45309}'+
       '.cc-home [data-live-tone="error"].cc-live-badge,.cc-home [data-live-tone="error"].cc-ch-state{background:rgba(220,38,38,.12);color:#b91c1c}'+

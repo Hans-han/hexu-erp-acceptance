@@ -37,8 +37,12 @@ def _version(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def _snapshot_path():
+    return Path(os.getenv('ERP_JKY_INVENTORY_FILE', '').strip())
+
+
 def _snapshot():
-    path = Path(os.getenv('ERP_JKY_INVENTORY_FILE', '').strip())
+    path = _snapshot_path()
     try:
         version = _version(path)
         report = jackyun_report.load_report(path)
@@ -116,6 +120,8 @@ def _evaluate(db, group_code, items, actor_id, report):
     if not isinstance(items, list) or not items:
         raise ValueError('请先添加团商品及计划件数')
     stock_by_id = {row['quantityId']: row for row in report['rows']}
+    check = report.get('hot_check')
+    verified = set(check['verified_ids']) if check else set()
     lines, seen, skus = [], set(), set()
     for item in items:
         if not isinstance(item, dict) or set(item)-{'sku','capacity','parts'}:
@@ -159,7 +165,15 @@ def _evaluate(db, group_code, items, actor_id, report):
             peers, occupied = _peers(db, group, window[0], window[1], stock, now, checks)
             reserved, allocations = alloc.allocated(db, group, stock, now, checks)
             occupied += reserved
-            available = None if checks.unresolved else stock['useQuantity']-checks.deduct-occupied
+            blocked = None
+            if not check:
+                blocked = '该快照缺少锁定量复核记录，请先同步库存'
+            elif qid not in verified:
+                blocked = ('吉客云可用量复核失败，请重试' if check['state'] == 'failed'
+                           else '本轮未核实该仓商品的可用量，请等待下轮复核')
+            elif checks.unresolved:
+                blocked = '未核实该仓订单是否已从吉客云可用量中扣除'
+            available = None if blocked else stock['useQuantity']-checks.deduct-occupied
             if not split:
                 fulfillment.check_capacity(db, group, sku, remaining, window[0], window[1])
             elif db.execute("""SELECT 1 FROM tr_stock WHERE sku=? AND warehouse IN (?,?,?)
@@ -171,7 +185,7 @@ def _evaluate(db, group_code, items, actor_id, report):
                               consumed=consumed, remaining=remaining, closed=stopped,
                               snapshot_available=stock['useQuantity'], pending=checks.pending,
                               shipped=checks.shipped, unresolved=checks.unresolved, proofs=checks.proofs,
-                              blocked_reason='未核实该仓订单是否已从吉客云可用量中扣除' if checks.unresolved else None,
+                              blocked_reason=blocked,
                               unreflected=checks.deduct, reserved_other=occupied, available=available,
                               shortage=None if available is None else max(0,remaining-available),
                               peers=peers, allocations=allocations))
@@ -181,6 +195,8 @@ def _evaluate(db, group_code, items, actor_id, report):
     result = dict(group_code=group, **dict(window), as_of=report['end'], hold=hold,
                   items=sorted(lines, key=lambda line: (line['sku'],line['quantity_id'])),
                   can_confirm=all(line['shortage']==0 and not line['closed'] for line in lines))
+    if check:
+        result['checked_at'] = check['attempted_at']
     digest = hashlib.sha256(json.dumps([actor_id, result], sort_keys=True).encode()).hexdigest()
     return dict(result, revision=digest)
 
@@ -245,11 +261,14 @@ def reconcile(db, group_code, items, *, actor_id, token, included, reference):
 
 def _commit(db, group_code, items, actor_id, revision, duration=None):
     action = 'hold' if duration else 'confirm'
-    with _write(db, actor_id, action, group_code, revision=revision) as (_,response):
+    with catalog.snapshot_lock(_snapshot_path()), _write(db, actor_id, action, group_code, revision=revision) as (_,response):
         path, version, report = _snapshot()
         review = _evaluate(db, group_code, items, actor_id, report)
         if any(line['unresolved'] for line in review['items']):
             raise ValueError('尚未核实上游是否已扣订单库存，请按仓和订单行核对')
+        for line in review['items']:
+            if line['blocked_reason']:
+                raise ValueError(line['blocked_reason'])
         if any(line['closed'] for line in review['items']):
             raise ValueError('已取消剩余分仓配额，不可重新启用')
         if not review['can_confirm']:

@@ -47,6 +47,171 @@ class FinanceSnapshotTest(unittest.TestCase):
     def read(self,kind='customer_balance',**params):
         return finance.read(self.file,dict(kind=kind,**params))
 
+    def monthly(self,counts,*,page_size=50,without_total=False):
+        settings=dict(companyId=self.company,payable='11,22',sales='18')
+        self.requests.clear()
+        def fetch(method,q):
+            kind=next((k for k,dim in finance.DIMENSIONS.items() if q.get('countDim')==dim),
+                      'sales' if method==finance.METHODS['sales'] else 'payable')
+            self.requests.append((kind,q))
+            total=counts[kind]
+            if isinstance(total,Exception):
+                raise total
+            first=q['pageIndex']*page_size
+            rows=[]
+            for index in range(first,min(first+page_size,total)):
+                key=str(index+1)
+                if kind in finance.DIMENSIONS:
+                    rows.append(dict(self.balance,unitId=key,unitName='unit'+key))
+                else:
+                    rows.append(dict(getattr(self,kind),billId=key,id=key,billNum='bill'+key))
+            return payload(rows,pageSize=page_size,**({} if without_total else dict(totalResults=total)))
+        result=finance.refresh_current(self.file,settings,fetch)
+        self.assertLessEqual(len(self.requests),finance.MAX_CALLS)
+        return result
+
+    def test_month_budget_preserves_complete_categories_and_retries_pending(self):
+        counts=dict(customer_balance=100,supplier_balance=100,payable=600,sales=200)
+        self.assertEqual(self.monthly(counts),counts)
+        self.assertEqual(len(self.requests),20)
+        before=self.read('sales')
+        self.now.return_value+=dt.timedelta(hours=1)
+        counts.update(payable=601)
+        self.assertEqual(self.monthly(counts),dict(counts,sales='pending'))
+        self.assertEqual(self.read('payable')['total'],601)
+        self.assertEqual(self.read('payable',offset=600)['total'],601)
+        sales=self.read('sales')
+        self.assertEqual(sales['pending_kinds'],['sales'])
+        self.assertEqual(sales['failed_kinds'],['sales'])
+        self.assertEqual(sales['sync_error'],'pending')
+        self.assertEqual(sales['observed_at'],before['observed_at'])
+        self.assertEqual(sales['total'],200)
+        self.assertNotEqual(sales['attempted_at'],sales['observed_at'])
+        counts.update(sales=201)
+        self.assertEqual(self.monthly(counts),counts)
+        self.assertEqual(self.requests[0][0],'sales')
+        self.assertEqual(self.read('sales')['total'],201)
+        self.assertEqual(self.read('sales')['failed_kinds'],[])
+        self.assertNotIn('omit_this',self.file.read_text())
+
+    def test_month_pending_first_sync_keeps_upstream_error_distinct(self):
+        counts=dict(customer_balance=finance.UpstreamNullError('private'),supplier_balance=100,
+                    payable=801,sales=200)
+        self.assertEqual(self.monthly(counts),dict(counts,customer_balance='upstream_null',sales='pending'))
+        sales=self.read('sales')
+        self.assertEqual((sales['state'],sales['total'],sales['rows']),('error',None,[]))
+        self.assertIsNone(sales['attempted_at'])
+        self.assertNotIn('sales',sales['available_kinds'])
+        original=self.read()['attempted_at']
+        self.now.return_value+=dt.timedelta(hours=3)
+        self.assertEqual(self.monthly(counts),dict(counts,customer_balance='upstream_null'))
+        self.assertEqual(self.read()['sync_error'],'upstream_null')
+        self.assertEqual(self.read()['attempted_at'],original)
+        self.assertNotEqual(self.read()['batch_attempted_at'],original)
+        self.assertEqual(self.read()['batch_attempted_at'],self.read('sales')['attempted_at'])
+        self.assertEqual(self.read()['pending_kinds'],[])
+        self.assertNotIn('private',self.file.read_text())
+
+    def test_month_large_single_source_never_publishes_a_partial_page(self):
+        counts=dict.fromkeys(finance.METHODS,1)
+        self.assertEqual(self.monthly(counts),counts)
+        counts['payable']=1251
+        result=self.monthly(counts)
+        self.assertEqual((result['payable'],result['sales']),('pending','pending'))
+        self.assertEqual(self.read('payable')['total'],1)
+        pending=self.file.with_name('.finance.json.pending')
+        self.assertEqual(pending.stat().st_mode & 0o777,0o600)
+        self.assertNotIn('omit_this',pending.read_text())
+        self.assertNotIn(self.company,pending.read_text())
+        self.assertNotIn('progress',self.file.read_text())
+        cutoff=self.requests[-1][1]['endBillDate']
+        self.now.return_value+=dt.timedelta(hours=49)
+        self.assertEqual(self.monthly(counts),counts)
+        self.assertEqual({q['endBillDate'] for k,q in self.requests if k=='payable'},{cutoff})
+        self.assertEqual(self.read('payable')['observed_at'],cutoff)
+        self.assertEqual(self.read('payable')['state'],'stale')
+        self.assertEqual(self.read('sales')['state'],'ready')
+        self.assertEqual(self.read('payable')['total'],1251)
+        self.assertEqual(len(self.read('payable',offset=1250)['rows']),1)
+        self.assertEqual(self.read('payable',offset=1250)['next_offset'],None)
+        self.assertFalse(pending.exists())
+
+    def test_month_invalid_work_preserves_previous_records_and_other_categories(self):
+        counts=dict.fromkeys(finance.METHODS,1)
+        self.monthly(counts)
+        counts.update(payable=1251,sales=2)
+        self.assertEqual(self.monthly(counts)['payable'],'pending')
+        pending=self.file.with_name('.finance.json.pending')
+        state=json.loads(pending.read_text())
+        state['progress']['rows'][5]['unit']='mutated'
+        pending.write_text(json.dumps(state))
+        self.assertEqual(self.monthly(counts),dict(counts,payable='validation'))
+        self.assertEqual(self.read('payable')['total'],1)
+        self.assertNotIn('mutated',self.file.read_text())
+        self.assertFalse(pending.exists())
+        counts.update(payable=finance.MAX_SOURCE_ROWS+1,sales=3)
+        self.assertEqual(self.monthly(counts),dict(counts,payable='validation'))
+        self.assertEqual(self.read('payable')['total'],1)
+        self.assertEqual(self.read('sales')['total'],3)
+
+    def test_month_resumption_checks_anchor_values_and_rolls_over(self):
+        counts=dict.fromkeys(finance.METHODS,1)
+        self.monthly(counts)
+        counts['payable']=1001
+        self.assertEqual(self.monthly(counts)['payable'],'pending')
+        self.payable['recInTrValue']=15
+        self.assertEqual(self.monthly(counts)['payable'],'validation')
+        self.assertEqual(self.read('payable')['rows'][0]['income_cents'],1000)
+        self.assertEqual(self.monthly(counts)['payable'],'pending')
+        self.now.return_value=dt.datetime(2026,2,1,9)
+        counts=dict.fromkeys(finance.METHODS,0)
+        self.assertEqual(self.monthly(counts),counts)
+        self.assertEqual(self.read('payable')['start'],'2026-02-01 00:00:00')
+        self.assertEqual(self.read('payable')['total'],0)
+        self.assertFalse(self.file.with_name('.finance.json.pending').exists())
+
+    def test_month_upstream_total_drift_blocks_incomplete_progress(self):
+        counts=dict.fromkeys(finance.METHODS,1)
+        self.monthly(counts)
+        counts['payable']=451
+        self.assertEqual(self.monthly(counts,page_size=20)['payable'],'pending')
+        counts['payable']=452
+        result=self.monthly(counts,page_size=20)
+        self.assertEqual(result['payable'],'validation')
+        self.assertEqual(result['sales'],1)
+        self.assertEqual(self.read('payable')['total'],1)
+        self.assertEqual(self.monthly(counts,page_size=20)['payable'],'pending')
+        self.assertEqual(self.monthly(counts,page_size=20),counts)
+
+    def test_month_no_total_requires_empty_confirmation_on_next_run(self):
+        counts=dict(customer_balance=950,supplier_balance=0,payable=0,sales=0)
+        self.assertEqual(self.monthly(counts,without_total=True),
+                         dict(customer_balance=950,supplier_balance='pending',payable='pending',sales='pending'))
+        self.assertEqual(self.monthly(counts,without_total=True),counts)
+        counts['customer_balance']=1000
+        self.assertEqual(self.monthly(counts,without_total=True),dict.fromkeys(counts,'pending'))
+        self.assertEqual(self.read()['total'],950)
+        self.assertEqual(self.monthly(counts,without_total=True),counts)
+        self.assertEqual([q['pageIndex'] for k,q in self.requests if k=='customer_balance'],[0,19,20])
+        counts['customer_balance']=969
+        self.assertEqual(self.monthly(counts,without_total=True),dict.fromkeys(counts,'pending'))
+        self.assertEqual(self.read()['total'],1000)
+        self.assertEqual(self.monthly(counts,without_total=True),counts)
+        self.assertEqual([q['pageIndex'] for k,q in self.requests if k=='customer_balance'],[0,19,20])
+        self.assertEqual(self.read()['total'],969)
+
+    def test_month_legacy_snapshot_first_refresh_retains_last_attempt(self):
+        counts=dict.fromkeys(finance.METHODS,1)
+        self.monthly(counts)
+        doc=json.loads(self.file.read_text())
+        del doc['attempts']
+        self.file.write_text(json.dumps(doc))
+        self.assertEqual(self.read()['attempted_at'],doc['attempted_at'])
+        self.now.return_value+=dt.timedelta(hours=1)
+        counts.update(payable=900,sales=2)
+        self.assertEqual(self.monthly(counts),dict(counts,sales='pending'))
+        self.assertEqual(self.read('sales')['attempted_at'],doc['attempted_at'])
+
     def test_separate_scopes_values_and_privacy(self):
         counts=finance.refresh(self.file,self.config,self.fetch)
         self.assertEqual(counts,dict.fromkeys(self.sources,1))

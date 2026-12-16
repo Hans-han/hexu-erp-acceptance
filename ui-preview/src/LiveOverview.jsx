@@ -18,7 +18,7 @@ export function Trend({ids,day,onDate,compact=false}){
  const days=dates(day,n).filter(d=>d>=FIRST_DAY),compare=days.map(d=>shift(d,-n)),prior=compare.map(d=>cost(ids,d)),current=days.map(d=>cost(ids,d))
  const total=rows=>rows.length===n&&rows.every(Number.isSafeInteger)?rows.reduce((a,b)=>a+b,0):null
  const sum=total(current),past=total(prior)
- const key=ids.join('|')
+ const key=ids===allIds?'all':ids.fixed?'fixed:'+ids.companyId+':'+ids.join('|'):ids.companyId?'company:'+ids.companyId:'accounts:'+ids.join('|')
  useEffect(()=>{
    if(details||!el.current)return
    const data=[...current,...prior].filter(x=>x!=null)
@@ -50,7 +50,7 @@ export const clientRoute=(c,view='daily',account='')=>({page:'ads',client:c.id,a
 export function SummaryTable({day,go,list=clients,compact=false}){
  const ranked=list.map(c=>({c,ids:idsOf(c),today:cost(idsOf(c),day),previous:cost(idsOf(c),shift(day,-1)),week:period(idsOf(c),day)})).sort((a,b)=>(b.today??-1)-(a.today??-1))
  return <div className="table-wrap summary-table"><table><thead><tr><th>客户名称</th><th className="optional">账户数</th><th className="num">当日消耗</th><th className="num">较前日</th><th className="num optional">本月累计</th><th className="num secondary-col">近 7 天返点试算</th><th className="num">操作</th></tr></thead>
- <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'缺少日报':week.zeroBase?'两种试算':money(week.bonus)}</td>
+ <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'资料不全':week.zeroBase?'两种试算':money(week.bonus)}</td>
  <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go({...clientRoute(c,'rebate'),rebatePeriod:'weekly'})}>返点</Button></span></td></tr>)}</tbody></table>
  {!ranked.length&&<p className="empty">当前日期没有可核对的客户日报。</p>}</div>
 }
@@ -83,7 +83,7 @@ export function Overview({day,setDay,tradeDay,go,last}){
    <Metric icon={IconUsers} tone="blue" label="投放客户" value={clients.length?<>{number(clients.length)}<small> 家</small></>:'—'} note={allIds.length?active+' / '+allIds.length+' 户有消耗':'当日暂无日报'} onClick={()=>go({page:'ads'})}/>
    <LiveIndicators day={tradeDay} go={go}/>
   </div>
-  <div className="sub live-context">千川按广告日期统计。销售单统计至 {tradeDay}，仅含吉客云最近同步的修改记录。库存取最新快照。{meta?.missing>0&&'有 '+meta.missing+' 户缺少金额，未按零计。'}{(meta.unmapped>0||meta.mismatches>0)&&'未明确归属或归属冲突的账户计入全域消耗，不用于返点试算。'}</div>
+  <div className="sub live-context">千川消耗按每日账户归属统计。销售单统计至 {tradeDay}，仅含吉客云最近同步的修改记录。库存取最新快照。{meta?.missing>0&&'有 '+meta.missing+' 户缺少金额，未按零计。'}{(meta.unmapped>0||meta.mismatches>0)&&'未明确归属或归属冲突的账户计入全域消耗，不用于返点试算。'}</div>
   <div className="dash-layout"><Trend day={day} ids={allIds} onDate={d=>go({page:'ads'},d)}/>
    <section className="panel todos"><div className="panel-head"><h2>日常核对</h2><span className="sub">正式账套</span></div>
     {tasks.map(([Icon,color,title,note,route])=><button key={title} onClick={()=>go(route)}><span className={'todo-icon '+color}><Icon size={19}/></span><span><b>{title}</b><small>{note}</small></span><IconChevronRight className="todo-arrow" size={16}/></button>)}

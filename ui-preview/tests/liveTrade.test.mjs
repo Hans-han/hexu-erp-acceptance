@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stockView, orderUrl, orderRow, amountExplanation } from '../src/liveTrade.js';
+import { resolveGroupStock, hotCheckText, stockRowCheck, stockView, orderUrl, orderRow, amountExplanation } from '../src/liveTrade.js';
 
 test('stockView returns unavailable when jackyun inventory is missing or invalid', () => {
   assert.deepEqual(stockView(null), { state: 'unavailable', rows: [], warehouses: [], total: null });
@@ -230,3 +230,29 @@ test('test-looking warehouse names stay visible by default, optional exclusion c
   assert.equal(stockView(data,'','2').testRows,0);
   assert.equal(stockView(data).rows.length,4);
 });
+
+test('bound lookup checks all inventory identity fields, including repeated IDs and units',()=>{
+  const b={ownerId:'1',warehouseId:'2',skuId:'03',quantityId:'100000000000000000000001',unitName:'件'}
+  const row={...b,skuBarcode:'NEW',useQuantity:4}
+  const get=(rows,binding=b,top={})=>resolveGroupStock({jackyun:{kind:'inventory',rows},...top},{sku:'OLD',jackyun_binding:binding})
+  assert.equal(get([row]).row,row)
+  assert.match(get([row]).warning,/条码已变化/)
+  for(const k of Object.keys(b)){
+    assert.equal(get([row],{...b,[k]:''}).row,null)
+    assert.equal(get([{...row,[k]:'9'}]).row,null)
+  }
+  assert.equal(get([row,{...row,skuId:'04'}]).row,null)
+  assert.equal(get([row,{...row,quantityId:'10'}]).row,null)
+  assert.equal(get([row],{...b,quantityId:Number(b.quantityId)}).row,null)
+  assert.equal(get([row],null).row,null)
+  assert.equal(get([row],b,{report_error:true}).row,null)
+  assert.equal(get([row],b,{jackyun:{rows:[row]}}).row,null)
+})
+test('lock coverage is independent of the snapshot timestamp and scoped per inventory row',()=>{
+  const report={hot_check:{state:'partial',attempted_at:'2026-12-15 10:32:00',total_barcodes:76,checked_barcodes:75,
+    verified_ids:['1'],last_verified_at:{'2':'2026-12-15 08:32:00'}}}
+  assert.match(hotCheckText(report),/部分复核.*75\/76.*10:32:00/)
+  assert.match(hotCheckText({}),/未提供/)
+  assert.match(stockRowCheck(report,{quantityId:'1'}),/本轮已核实/)
+  assert.match(stockRowCheck(report,{quantityId:'2'}),/未核实.*08:32:00/)
+})

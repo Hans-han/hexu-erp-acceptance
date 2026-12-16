@@ -1,5 +1,5 @@
 // Queries on the currently selected day's company/account directory. Monetary values are fen.
-import {allIds, calc, overviewCost, shift, spend} from './liveModel.js'
+import {allIds, calc, companyAccounts, companyCost, ownedSpend, overviewCost, shift, spend} from './liveModel.js'
 
 export {allIds, accountList, overviewCost} from './liveModel.js'
 
@@ -9,6 +9,14 @@ export function idsOf(client) {
   // only one account is still visible. An explicit single-account trial may proceed.
   Object.defineProperty(ids, 'companyId', {value:client.id})
   return ids
+}
+
+// Display-only cohort; the trial always receives idsOf(the current client).
+export function fixedCompany(companyId, day) {
+  const accounts = companyAccounts(companyId,[day])
+  const ids = idsOf({id:companyId, accounts})
+  Object.defineProperty(ids, 'fixed', {value:true})
+  return {ids, accounts, day}
 }
 
 export const growth = (value, base) => base && value!=null ? 100*(value/base-1) : null
@@ -24,11 +32,12 @@ export function period(ids, day, range=null, pct=null) {
 
 export function cost(ids, day) {
   if (ids === allIds) return overviewCost(day)
+  if (ids?.companyId && !ids.fixed) return companyCost(ids.companyId, day)
   if (!ids?.length) return null
   let total = 0
   for (const id of new Set(ids)) {
-    const value = spend(id,day)
-    if (value==null || !Number.isSafeInteger(total+value)) return null
+    const value = ids.fixed ? ownedSpend(id,day,ids.companyId) : spend(id,day)
+    if (value == null || !Number.isSafeInteger(total + value)) return null
     total += value
   }
   return total

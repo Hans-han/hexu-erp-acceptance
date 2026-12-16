@@ -5,7 +5,9 @@ the verified initialization once. Incremental scans never replace the catalog
 with a single page or interpret a missing row as a deletion.
 """
 import argparse
+from contextlib import contextmanager
 import datetime as dt
+import fcntl
 import hashlib
 import json
 from decimal import Decimal
@@ -20,6 +22,13 @@ from jackyun_report import (BJ_TZ, METHOD, TIME_FORMAT, TEXT_KEYS, MAX_FILE_BYTE
 PAGE_SIZE = 100
 MAX_PAGES = 20
 MAX_ITEMS = 15000
+HOT_BATCH_SIZE = 15
+HOT_BATCHES = 5
+_FAILED_SOURCE = '库存定向查询失败，请检查服务、授权和额度'
+_FAILED_PAGE = '库存定向返回满页或分页不完整，未采用本轮复核结果'
+_FAILED_FORMAT = '库存定向返回范围或格式异常，未采用本轮复核结果'
+_PARTIAL_MATCH = '部分库存未返回或货主、仓库、商品、数量未匹配'
+_PARTIAL_ROTATION = '本轮已达条码上限，其余条码下轮继续复核'
 
 
 def now():
@@ -92,6 +101,48 @@ def dimension(row):
     return row['ownerId'], row['warehouseId'], row['skuId']
 
 
+def _validate_hot_check(check, rows, observed):
+    if not isinstance(check, dict) or check.get('state') not in ('complete', 'partial', 'failed'):
+        raise ValueError('库存复核状态无效')
+    attempted = ts(check.get('attempted_at'))
+    if not observed <= attempted <= now():
+        raise ValueError('库存复核时间无效')
+    total, checked, count, cursor = (check.get(key) for key in
+                                    ('total_barcodes', 'checked_barcodes', 'checked_rows', 'cursor'))
+    ids = check.get('verified_ids')
+    if (any(type(n) is not int for n in (total, checked, count, cursor))
+            or not 0 <= checked <= total <= len(rows) or not 0 <= cursor < max(1, total)
+            or not checked <= count <= HOT_BATCHES * (PAGE_SIZE - 1)
+            or checked > HOT_BATCH_SIZE * HOT_BATCHES
+            or not isinstance(ids, list) or len(ids) != count or any(type(i) is not str for i in ids)
+            or len(set(ids)) != count):
+        raise ValueError('库存复核条数无效')
+    verified = set(ids)
+    codes = {r['skuBarcode'] for r in rows if r['quantityId'] in verified}
+    eligible = {r['quantityId'] for r in rows if r['skuBarcode'] and ',' not in r['skuBarcode']
+                and r['currentQuantity'] is not None and r.get('lockedQuantity') is not None}
+    if (not verified <= eligible or not checked <= len(codes) <= min(total, HOT_BATCH_SIZE * HOT_BATCHES)
+            or (check['state'] == 'failed' and count)
+            or (check['state'] == 'complete') != (total == checked)):
+        raise ValueError('库存复核范围无效')
+    reasons = {'complete': ('',), 'partial': (_PARTIAL_MATCH, _PARTIAL_ROTATION),
+               'failed': (_FAILED_SOURCE, _FAILED_PAGE, _FAILED_FORMAT)}
+    if check.get('reason') not in reasons[check['state']]:
+        raise ValueError('库存复核原因无效')
+    last = check.get('last_success_at')
+    history = check.get('last_verified_at')
+    if (not isinstance(history, dict) or not history.keys() <= eligible
+            or any(not isinstance(v, str) for v in history.values())
+            or (last is not None and ts(last) > attempted)
+            or (verified and last != check['attempted_at'])
+            or any(history.get(i) != check['attempted_at'] for i in verified)
+            or any(last is None or ts(stamp) > ts(last) for stamp in set(history.values()))):
+        raise ValueError('库存复核历史无效')
+    return dict(state=check['state'], attempted_at=check['attempted_at'], total_barcodes=total,
+                checked_barcodes=checked, checked_rows=count, verified_ids=sorted(ids), cursor=cursor,
+                reason=check['reason'], last_success_at=last, last_verified_at=history.copy())
+
+
 def validate_catalog(obj):
     if not isinstance(obj, dict) or obj.get('kind') != 'inventory':
         raise ValueError('库存快照类型无效')
@@ -106,8 +157,11 @@ def validate_catalog(obj):
         raise ValueError('货主不一致')
     if len({r['quantityId'] for r in rows}) != len(rows) or len({dimension(r) for r in rows}) != len(rows):
         raise ValueError('发现重复库存记录')
-    return dict(kind='inventory', start=obj['start'], end=obj['end'], observed_at=obj['observed_at'],
-                changed=changed, rows=rows)
+    clean = dict(kind='inventory', start=obj['start'], end=obj['end'], observed_at=obj['observed_at'],
+                 changed=changed, rows=rows)
+    if 'hot_check' in obj:
+        clean['hot_check'] = _validate_hot_check(obj['hot_check'], rows, observed)
+    return clean
 
 
 def enrich_existing(snapshot, rows):
@@ -139,31 +193,31 @@ def enrich_existing(snapshot, rows):
     return validate_catalog(copy)
 
 
-HOT_BATCH_SIZE = 15
-HOT_BATCHES = 5
+class _LookupError(ValueError):
+    """Fixed safe messages only. Never store vendor output or subprocess errors."""
 
 
 def _hot_page(reply, barcodes):
     """Never interpret truncated or unrelated rows as a completed lookup."""
     if not isinstance(reply, dict) or str(reply.get('code')) != '200':
-        raise ValueError('库存定向复核失败')
+        raise _LookupError(_FAILED_SOURCE)
     result = reply.get('result')
     data = result.get('data') if isinstance(result, dict) else None
     items = data.get('goodsStockQuantity') if isinstance(data, dict) else None
     if not isinstance(items, list) or len(items) >= PAGE_SIZE:
-        raise ValueError('库存定向响应不完整')
+        raise _LookupError(_FAILED_PAGE)
     for level in (result, data):
         total = level.get('totalResults')
         if total is not None and str(total) != str(len(items)):
-            raise ValueError('库存定向条数不符')
+            raise _LookupError(_FAILED_PAGE)
         if str(level.get('hasNext', '')).lower() in ('1', 'true'):
-            raise ValueError('库存定向查询存在后续记录')
+            raise _LookupError(_FAILED_PAGE)
     if any(not isinstance(r, dict) or r.get('skuBarcode') not in barcodes for r in items):
-        raise ValueError('库存定向响应超出查询范围')
+        raise _LookupError(_FAILED_FORMAT)
     return items
 
 
-def apply_hot_rows(snapshot, rows):
+def apply_hot_rows(snapshot, rows, *, verified=None):
     """Update availability and locks together without advancing the incremental cursor."""
     copy = validate_catalog(snapshot)
     if not isinstance(rows, list) or len(rows) > HOT_BATCHES * PAGE_SIZE:
@@ -186,6 +240,8 @@ def apply_hot_rows(snapshot, rows):
             continue
         if Decimal(old["currentQuantity"]) != Decimal(item["currentQuantity"]):
             continue
+        if verified is not None:
+            verified.add(qid)
         old["useQuantity"] = item["useQuantity"]
         for k in _DETAIL_QUANTITIES:
             if item.get(k) is None:
@@ -195,23 +251,69 @@ def apply_hot_rows(snapshot, rows):
     return validate_catalog(copy)
 
 
-def hot_refresh(snapshot, fetch):
-    """Recheck locks on up to 75 known non-zero barcodes; never request an entire warehouse."""
+def hot_refresh(snapshot, fetch, *, previous=None, retain_on_error=False):
+    """Recheck at most 75 active barcodes. Only exact matches from this run can be allocated."""
     baseline = validate_catalog(snapshot)
+    previous = previous or baseline
+    prev_check = previous.get('hot_check', {})
+    old_rows = {r['quantityId']: r for r in previous['rows']}
+    history = prev_check.get('last_verified_at', {}).copy()
     candidates = {}
+    expected_ids = {}
     for row in baseline['rows']:
         barcode = row['skuBarcode']
+        changed = old_rows.get(row['quantityId']) != row
+        if changed:
+            history.pop(row['quantityId'], None)
         if not barcode or ',' in barcode or not (row['useQuantity'] or row['currentQuantity']):
             continue
-        rank = 0 if row['useQuantity'] > 0 else 1
-        candidates[barcode] = min(rank, candidates.get(barcode, 1))
-    codes = sorted(candidates, key=lambda code: (candidates[code], code))[:HOT_BATCH_SIZE * HOT_BATCHES]
-    rows = []
-    for offset in range(0, len(codes), HOT_BATCH_SIZE):
-        batch = codes[offset:offset + HOT_BATCH_SIZE]
-        reply = fetch(dict(skuBarcode=','.join(batch), pageIndex=0, pageSize=PAGE_SIZE))
-        rows.extend(_hot_page(reply, batch))
-    return apply_hot_rows(baseline, rows) if rows else baseline
+        rank = 0 if changed else 1 if row['useQuantity'] > 0 else 2
+        candidates[barcode] = min(rank, candidates.get(barcode, 2))
+        expected_ids.setdefault(barcode, set()).add(row['quantityId'])
+
+    # Prioritize recent changes and positive availability. Walk the entire
+    # stable barcode order for the rest, even when changing locks alter rank.
+    ordered = sorted(candidates)
+    total = len(ordered)
+    limit = HOT_BATCH_SIZE * HOT_BATCHES
+    cursor = prev_check.get('cursor', 0)
+    next_offset = cursor % total if total > limit else 0
+    rotation = ordered[next_offset:] + ordered[:next_offset]
+    codes = sorted((code for code in rotation if candidates[code] < 2),
+                   key=candidates.get)[:HOT_BATCH_SIZE]
+    priority = set(codes)
+    for code in rotation:
+        next_offset = (next_offset + 1) % total
+        if code not in priority:
+            codes.append(code)
+        if len(codes) == limit:
+            break
+
+    rows, verified = [], set()
+    attempted_at = now().strftime(TIME_FORMAT)
+    try:
+        for offset in range(0, len(codes), HOT_BATCH_SIZE):
+            batch = codes[offset:offset + HOT_BATCH_SIZE]
+            reply = fetch(dict(skuBarcode=','.join(batch), pageIndex=0, pageSize=PAGE_SIZE))
+            rows.extend(_hot_page(reply, batch))
+        updated = apply_hot_rows(baseline, rows, verified=verified) if rows else baseline
+        checked = sum(expected_ids[code].issubset(verified) for code in codes)
+        state = 'complete' if checked == total else 'partial'
+        reason = '' if state == 'complete' else _PARTIAL_MATCH if checked < len(codes) else _PARTIAL_ROTATION
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+        if not retain_on_error:
+            raise
+        updated, verified, checked, state = baseline, set(), 0, 'failed'
+        reason = _FAILED_SOURCE if isinstance(exc, (OSError, subprocess.SubprocessError)) else _FAILED_FORMAT
+        if isinstance(exc, _LookupError):
+            reason = str(exc)
+    history.update(dict.fromkeys(verified, attempted_at))
+    updated['hot_check'] = dict(state=state, attempted_at=attempted_at, total_barcodes=total,
+                                checked_barcodes=checked, checked_rows=len(verified),
+                                verified_ids=sorted(verified), cursor=next_offset, reason=reason,
+                                last_success_at=attempted_at if verified else prev_check.get('last_success_at'),
+                                last_verified_at=history)
+    return updated
 
 
 def merge_snapshot(previous, batch):
@@ -378,12 +480,34 @@ def refresh(previous, fetch, *, progress=None):
             raise Pending(f'库存分页未完成，已暂存 {len(rows)} 条，保留旧快照，下轮续查')
 
 
+@contextmanager
+def snapshot_lock(path, *, updating=False):
+    """Lock the dedicated directory, whose inode survives atomic file replacements."""
+    try:
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        raise ValueError('库存快照目录不可用') from None
+    try:
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if updating else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('库存正在同步或确认，请稍后重试') from None
+        yield
+    finally:
+        os.close(fd)
+
+
 def run(args, *, verify_active=False):
     expiry = ts(args.until)
     if now() > expiry:
         print('库存查询授权期已结束，保留上次快照')
         return
     path = Path(args.catalog)
+    with snapshot_lock(path, updating=True):
+        _sync(args, path, expiry, verify_active)
+
+
+def _sync(args, path, expiry, verify_active):
     prev = load_report(path)
     credentials = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY']) / 'app.json').read_text())
     env = dict(HOME='/nonexistent', LANG='C.UTF-8', PATH='/usr/bin:/bin',
@@ -412,19 +536,16 @@ def run(args, *, verify_active=False):
             progress.unlink(missing_ok=True)
         raise
     if result['end'] != prev['end']:
+        # Never expose a new watermark with old locks while the lookup is pending.
+        if verify_active or 'hot_check' in prev:
+            verified = hot_refresh(result, fetch, previous=prev, retain_on_error=True)
+            if verified['hot_check']['state'] == 'failed':
+                print('库存定向复核未完成，已保留本轮增量', file=sys.stderr)
+            else:
+                print('库存定向复核更新', sum(a != b for a, b in zip(result['rows'], verified['rows'])), '条')
+            result = verified
         publish(path, result, group_read=True)
         progress.unlink(missing_ok=True)
-        # Commit the known-good increment first. A delayed optional lookup must
-        # never discard those updates, even when the service is interrupted.
-        if verify_active:
-            try:
-                verified = hot_refresh(result, fetch)
-                changed = sum(a != b for a, b in zip(result['rows'], verified['rows']))
-                if changed:
-                    publish(path, verified, group_read=True)
-                print('库存定向复核更新', changed, '条')
-            except (OSError, subprocess.SubprocessError, ValueError, TypeError, OverflowError, RecursionError):
-                print('库存定向复核未完成，已保留本轮增量', file=sys.stderr)
     print('inventory through', result['end'], 'rows', len(result['rows']), 'changed', result['changed'])
 
 
