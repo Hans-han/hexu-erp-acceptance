@@ -256,3 +256,19 @@ test('lock coverage is independent of the snapshot timestamp and scoped per inve
   assert.match(stockRowCheck(report,{quantityId:'1'}),/本轮已核实/)
   assert.match(stockRowCheck(report,{quantityId:'2'}),/未核实.*08:32:00/)
 })
+
+test('exact stock code keeps similarly prefixed goods out of the sum unless requested',()=>{
+  const rows=[
+    {warehouseId:'1',goodsNo:'ABC-1',skuBarcode:'003',useQuantity:7},
+    {warehouseId:'2',goodsNo:'ABC-1',skuBarcode:'003',useQuantity:-3},
+    {warehouseId:'3',goodsNo:'ABC-10',skuBarcode:'0034',warehouseCode:'Test-wh',useQuantity:-10}
+  ]
+  const data={jackyun:{kind:'inventory',rows}}
+  for(const q of ['ABC-1','003','００３']){
+    assert.deepEqual(stockView(data,q).rows,rows.slice(0,2))
+    assert.equal(stockView(data,q,'3').rows.length,0)
+    assert.deepEqual(stockView(data,q,'','all',false,true).rows,rows)
+  }
+  assert.equal(stockView(data,'ABC').rows.length,3)
+  assert.equal(stockView(data,'ABC','','all',true).rows.length,2)
+})

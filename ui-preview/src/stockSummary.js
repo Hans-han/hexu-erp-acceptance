@@ -1,7 +1,9 @@
 import {parseUseQty} from './liveTrade.js'
 import {countedByPiece, stockUnit} from './stockDisplay.js'
 
-const order = ['negative', 'unknown', 'out', 'low', 'normal', 'empty']
+const totalOrder = ['deficit', 'out', 'unknown', 'empty']
+const alertOrder = ['deficit', 'out', 'low', 'unknown', 'normal']
+const quantityAlerts = new Set(['deficit', 'out', 'low'])
 const quantities = ['useQuantity', 'currentQuantity', 'lockedQuantity']
 const id = v => typeof v === 'string' ? v.trim() : Number.isSafeInteger(v) ? String(v) : ''
 
@@ -45,30 +47,41 @@ function finish(target) {
   }
 }
 
+// Only describe the inventory evidence. A lock alone does not identify its order.
+function warehouseIssue(row, use, current, locked) {
+  let reason
+  if (current < 0) reason = '现存为负'
+  else if (current === null || locked === null) reason = '现存或锁定未提供'
+  else if (locked < 0 || current - locked !== use) reason = '请核对可用量'
+  else reason = current === 0n ? '现存为零，仍有锁定' : '锁定超过现存'
+  return {row, reason, current: display(current), locked: display(locked), use: display(use)}
+}
+
 function classify(group, threshold, incomplete) {
-  let negative = false, active = false, invalidLock = false
+  let active = false, invalidLock = false
+  group.issues = []
   const warehouses = new Set()
   for (const row of group.rows) {
     const wh = id(row.warehouseId)
     if (wh) warehouses.add(wh)
-    const use = parseUseQty(row.useQuantity)
+    const use = decimal(parseUseQty(row.useQuantity))
     const current = decimal(row.currentQuantity), locked = decimal(row.lockedQuantity)
-    // Available is already net of locks. A positive warehouse cannot hide a negative one.
-    negative ||= use < 0 || current < 0
+    // Record warehouse exceptions separately from the SKU's net availability.
+    if (use < 0 || current < 0) group.issues.push(warehouseIssue(row, use, current, locked))
     invalidLock ||= locked < 0
-    active ||= current > 0 || locked > 0
-    add(group, {useQuantity: decimal(use), currentQuantity: current, lockedQuantity: locked})
+    active ||= use > 0 || current > 0 || locked > 0
+    add(group, {useQuantity: use, currentQuantity: current, lockedQuantity: locked})
   }
   group.warehouseCount = warehouses.size
   if (incomplete || warehouses.size !== group.rows.length) {
     for (const k of quantities) group[k] = null
     return ['unknown', '货主、仓库、规格或单位缺失，或分仓记录重复，请查明细']
   }
-  if (negative) return ['negative', '有分仓的可用量或当前库存为负，请核对分仓']
-  if (invalidLock) return ['unknown', '分仓锁定量为负，请核对分仓']
   if (group.useQuantity === null) return ['unknown', '部分仓库缺少有效的正品可用量']
+  if (group.useQuantity < 0n) return ['deficit', '所选仓库正品可用合计为负']
+  if (invalidLock) return ['unknown', '分仓锁定量为负，请核对分仓']
   if (group.useQuantity === 0n) {
-    if (active) return ['out', '有现存或锁定记录，正品可用为零']
+    if (active || group.issues.length) return ['out', '有库存或锁定记录，正品可用合计为零']
     return ['empty', group.currentQuantity === null || group.lockedQuantity === null
       ? '正品可用为零，现存或锁定资料不全' : '现存、锁定和正品可用均为零']
   }
@@ -76,12 +89,29 @@ function classify(group, threshold, incomplete) {
     ? ['low', '正品可用不超过预警值'] : ['normal', '正品可用高于预警值']
 }
 
-const modes = new Set(['total', 'alerts', 'negative', 'out', 'low', 'positive', 'unknown', 'empty'])
-const alertStatuses = new Set(['negative', 'out', 'low'])
+const modes = new Set(['total', 'alerts', 'negative', 'deficit', 'out', 'low', 'positive', 'unknown', 'empty'])
+
+function byAvailability(a, b) {
+  const ap = a.useQuantity > 0, bp = b.useQuantity > 0
+  if (ap && bp) {
+    // A complete sum may exceed Number.MAX_SAFE_INTEGER.
+    const x = BigInt(a.useQuantity), y = BigInt(b.useQuantity)
+    return x === y ? 0 : x > y ? -1 : 1
+  }
+  if (ap !== bp) return ap ? -1 : 1
+  return totalOrder.indexOf(a.status) - totalOrder.indexOf(b.status)
+}
+
+function byAlert(a, b) {
+  // Keep warehouse exceptions together in source order, even across changes of threshold.
+  if (a.issues.length || b.issues.length) return Number(!!b.issues.length) - Number(!!a.issues.length)
+  return alertOrder.indexOf(a.status) - alertOrder.indexOf(b.status)
+}
 
 function matchesMode(group, mode) {
   if (mode === 'total') return true
-  if (mode === 'alerts') return alertStatuses.has(group.status)
+  if (mode === 'alerts') return group.issues.length > 0 || quantityAlerts.has(group.status)
+  if (mode === 'negative') return group.issues.length > 0
   if (mode === 'positive') return group.useQuantity > 0
   return group.status === mode
 }
@@ -122,7 +152,7 @@ export function stockSummary(rows, threshold = 10, mode = 'total') {
   }
 
   const groups = [...bySku.values()]
-  const stats = {total: groups.length, negative: 0, unknown: 0, out: 0, low: 0, normal: 0, empty: 0, positive: 0}
+  const stats = {total: groups.length, alerts: 0, negative: 0, deficit: 0, unknown: 0, out: 0, low: 0, normal: 0, empty: 0, positive: 0}
   const scopedGroups = [], scopedByUnit = new Map(), scopedWarehouses = new Set()
   let scopedRows = 0
   for (const group of groups) {
@@ -140,6 +170,8 @@ export function stockSummary(rows, threshold = 10, mode = 'total') {
     group.status = status
     group.reason = reason
     stats[status]++
+    if (group.issues.length) stats.negative++
+    if (matchesMode(group, 'alerts')) stats.alerts++
     if (group.useQuantity > 0) stats.positive++
     addUnit(byUnit, group)
     if (mode !== 'total' && matchesMode(group, mode)) {
@@ -153,14 +185,12 @@ export function stockSummary(rows, threshold = 10, mode = 'total') {
     }
     finish(group)
   }
-  stats.alerts = stats.negative + stats.out + stats.low
-  const byStatus = (a, b) => order.indexOf(a.status) - order.indexOf(b.status)
-  groups.sort(byStatus)
+  groups.sort(byAvailability)
   const units = finishUnits(byUnit)
   const scoped = mode === 'total'
     ? {groups, units, warehouses: warehouses.size, totalRows: rows.length}
     : {
-      groups: scopedGroups.sort(byStatus),
+      groups: scopedGroups.sort(mode === 'positive' ? byAvailability : byAlert),
       units: finishUnits(scopedByUnit),
       warehouses: scopedWarehouses.size,
       totalRows: scopedRows,

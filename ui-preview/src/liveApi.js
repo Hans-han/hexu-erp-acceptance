@@ -71,7 +71,7 @@ export function bindSession(token) {
   sessionToken = typeof token === 'string' ? token : '';
 }
 
-const writes = new Set(['/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
+const writes = new Set(['/api/stock-refresh', '/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
 export async function post(path, body) {
   if (!writes.has(path) || !sessionToken) throw new Error('请刷新页面，重新确认账号和权限');
   return request(path, { body });

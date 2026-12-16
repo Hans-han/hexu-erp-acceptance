@@ -2,6 +2,8 @@
 .stock-card .metric{border-right:0;width:100%;flex:1}
 .stock-card .stock-alert-link{font-size:13px;font-weight:600;color:#914316;background:#fff4e3;min-height:32px;align-self:flex-start;border-radius:7px;padding:4px 10px;margin:6px 0 0 clamp(16px,1.7vw,30px)}
 .stock-card .stock-alert-link:hover{color:#79330c;background:#fbe5bf}
+.stock-card .stock-alert-link{text-align:left;white-space:normal}
+.stock-alert-counts{display:block;font-size:12px;font-weight:400}
 .lt-trade .so-list-start{scroll-margin-top:74px}
 .so-other{margin-top:8px;font-size:13px;color:var(--muted)}
 .so-other summary{color:var(--pine);width:fit-content}
@@ -15,6 +17,7 @@
 @media(max-width:379px){.stock-card .stock-alert-link{margin-left:8px}}
 .so-scope,.so-modes,.so-rules{margin:0 21px 14px}
 .so-scope .between{font-size:13px;margin-bottom:7px;gap:3px 8px}
+.so-scope .so-filtered{background:#fff7eb;border-radius:6px;padding:6px 10px;color:#834311;flex-wrap:wrap}
 .so-modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
 .so-modes button{display:flex;align-items:center;justify-content:space-between;gap:3px;flex-wrap:wrap;font-size:13px;padding:9px 12px;color:#466059;background:#f7f9f8;border:1px solid var(--line);border-radius:8px;text-align:left}
 .so-modes button strong{font-size:19px;line-height:1.3}
@@ -22,7 +25,7 @@
 .so-modes button:hover,.so-modes button[aria-pressed=true]{color:var(--pine);border-color:var(--pine);background:var(--soft)}
 .so-modes .so-alerts[aria-pressed=true]{color:#923519;border-color:#b64e22;background:#fff1d8}
 .so-rules{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;font-size:13px}
-.so-rules .row{gap:6px}
+.so-rules .row{gap:6px;flex-wrap:wrap}
 .so-rules button{font-size:12px;min-height:32px;padding:5px 10px;border-radius:6px;color:#834311;background:#fff7eb;border:1px solid transparent}
 .so-rules button:hover,.so-rules button[aria-pressed=true]{background:#fceaca;border-color:#c27322}
 .so-rules input{width:96px}
@@ -30,6 +33,8 @@
 .so-rules details{font-size:12px;color:var(--pine)}
 .so-rules details p{margin-top:4px;color:var(--muted)}
 .so-available{font-weight:650;color:var(--pine)}
+.so-status div+div,.so-issue{margin-top:4px}
+.so-issue{font-size:12px;color:#834311;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
 .so-expanded td{background:#f6faf8}
 .so-expanded .sub{margin:0 0 5px}
 .so-warehouse{display:grid;gap:8px;grid-template-columns:2fr repeat(3,1fr) auto;align-items:center;padding-block:6px;white-space:normal;overflow-wrap:anywhere}

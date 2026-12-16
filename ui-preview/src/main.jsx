@@ -33,7 +33,7 @@ async function verify(){
   if(!identity||ended||document.hidden)return
   try{
     const s=await api('/api/session')
-    if(!allowed(s)||s.username!==identity.username||s.role!==identity.role||s.can_edit_groups!==identity.can_edit_groups||s.agent_feed!==identity.agent_feed||s.can_manage_contracts!==identity.can_manage_contracts||s.csrf!==identity.csrf)expire()
+    if(!allowed(s)||s.username!==identity.username||s.role!==identity.role||s.can_refresh_stock!==identity.can_refresh_stock||s.can_edit_groups!==identity.can_edit_groups||s.agent_feed!==identity.agent_feed||s.can_manage_contracts!==identity.can_manage_contracts||s.csrf!==identity.csrf)expire()
   }catch{expire()}
 }
 document.addEventListener('visibilitychange',verify)
@@ -43,9 +43,9 @@ async function start(){
   try{
     const s=await api('/api/session')
     if(!allowed(s))return expire()
-    const {username,role,today,can_edit_groups,agent_feed,can_manage_contracts}=s
+    const {username,role,today,can_refresh_stock,can_edit_groups,agent_feed,can_manage_contracts}=s
     bindSession(s.csrf)
-    identity={username,role,today,can_edit_groups,agent_feed,can_manage_contracts,csrf:s.csrf}
+    identity={username,role,today,can_refresh_stock,can_edit_groups,agent_feed,can_manage_contracts,csrf:s.csrf}
     let error=''
     if(!agent_feed)initializeAds(null,today)
     else try{

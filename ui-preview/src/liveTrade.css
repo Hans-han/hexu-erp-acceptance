@@ -24,3 +24,13 @@
 }
 
 .lt-trade .lt-window.live-warn{padding-block:12px;overflow-wrap:anywhere}
+
+.lt-trade .stock-refresh{min-width:0;max-width:100%;text-align:right}
+.lt-trade .stock-refresh .row{justify-content:flex-end;flex-wrap:wrap}
+.lt-trade .stock-refresh .sub{max-width:32em;white-space:normal;margin-top:4px}
+@media(max-width:600px){
+  .lt-trade .page-heading:has(.stock-refresh){flex-wrap:wrap;gap:8px}
+  .lt-trade .page-heading:has(.stock-refresh)>.row{flex-wrap:wrap}
+  .lt-trade .stock-refresh .row{justify-content:flex-start}
+  .lt-trade .stock-refresh{text-align:left}
+}

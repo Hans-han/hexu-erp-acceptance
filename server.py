@@ -252,8 +252,14 @@ def internal_workspace(row):
             and row["role"] in ("viewer","admin","operations","editor","finance"))
 
 
+def stock_refresh_allowed(row):
+    return bool(os.getenv('ERP_JKY_REFRESH_SIGNAL') and os.getenv('ERP_JKY_INVENTORY_FILE')
+                and internal_workspace(row)
+                and (row['role'] in ('admin', 'operations', 'editor', 'finance') or group_editor(row)))
+
+
 def session_info(row):
-    return {"ai_reader": ai_reader(row), "can_edit_groups": group_editor(row), "can_manage_contracts": manages_contracts(row),
+    return {"can_refresh_stock": stock_refresh_allowed(row), "ai_reader": ai_reader(row), "can_edit_groups": group_editor(row), "can_manage_contracts": manages_contracts(row),
             "agent_feed": agent_read.allowed(row, demo_mode()), "ad_scoped": bool(row and row["ad_scoped"]), "authenticated": bool(row), "demo": demo_mode(),
             "username": row["name"] if row else None, "role": row["role"] if row else None,
             "csrf": row["csrf"] if row else None, "today": dt.datetime.now(CN).date().isoformat()}
@@ -595,8 +601,11 @@ def route(environ):
                 supplied = environ.get("HTTP_X_CSRF_TOKEN", "")
                 if not hmac.compare_digest(supplied.encode(), who["csrf"].encode()):
                     raise ResponseError(403, "会话校验失败，请刷新页面")
-                if not (access.permits(who["role"],path,data) or (path in GROUP_WRITES and group_editor(who))):
+                if not (access.permits(who["role"],path,data) or (path in GROUP_WRITES and group_editor(who))
+                        or (path == "/api/stock-refresh" and stock_refresh_allowed(who))):
                     raise ResponseError(403,"当前岗位无此操作权限")
+                if path == "/api/stock-refresh" and data:
+                    raise ValueError("库存刷新不接受参数")
                 if path != "/api/ad-check":
                     data["_actor"]=who["name"]
                 if not prepare_first and not preview:
@@ -612,6 +621,17 @@ def route(environ):
                 value=portal.read(db,who["id"],query)
             elif path=="/api/portal":
                 raise ResponseError(403,"请使用客户账号")
+            elif path == "/api/stock-refresh":
+                if not stock_refresh_allowed(who):
+                    raise ResponseError(403, "当前岗位不可刷新库存")
+                if environ.get("QUERY_STRING"):
+                    raise ValueError("库存刷新不接受参数")
+                import stock_refresh
+                try:
+                    value = stock_refresh.status(request=method == "POST")
+                except (OSError, ValueError):
+                    raise ResponseError(503, "库存刷新通道暂不可用") from None
+                headers.append(("Cache-Control", "private, no-store"))
             elif path=="/api/staff/ad-scope":
                 if who["role"]!="admin" or demo_mode():
                     raise ResponseError(403,"仅正式环境管理员可维护客户权限")

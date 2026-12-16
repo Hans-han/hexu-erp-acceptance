@@ -67,7 +67,7 @@ after(async()=>{await browser?.close()})
 
 const click=(page,name)=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
 const visible=(page,text)=>page.getByText(text,{exact:true}).waitFor()
-async function open(t,{mobile=false,expire=false,read=fixture}={}){
+async function open(t,{mobile=false,expire=false,read=fixture,onRefresh}={}){
   const context=await browser.newContext({
     viewport:mobile?{width:390,height:844}:{width:1440,height:900},
     locale:'zh-CN',timezoneId:'Asia/Shanghai',serviceWorkers:'block',isMobile:mobile,hasTouch:mobile
@@ -78,6 +78,10 @@ async function open(t,{mobile=false,expire=false,read=fixture}={}){
   await context.route('**/*',route=>{
     const req=route.request()
     const {origin,pathname,searchParams}=new URL(req.url())
+    if(origin===root && onRefresh && req.method()==='POST' && pathname==='/api/stock-refresh'
+        && req.headers()['x-csrf-token']==='isolated-test' && req.postData()==='{}'){
+      return route.fulfill({json:onRefresh()})
+    }
     if(origin===root && req.method()==='GET'){
       const asset=pathname===entry?'index.html':pathname.slice(entry.length)
       if(pathname.startsWith(entry)&&/^(index\.html|assets\/[\w-]+\.(css|js))$/.test(asset)){
@@ -105,7 +109,7 @@ test('正式包 · 工作台去重单数与明细一致，修改截止日后重�
   const page=await open(t)
   await visible(page,'2 单')
   await visible(page,'31 个规格')
-  assert.match(await page.getByRole('button',{name:/^库存总表/}).innerText(),/快照 12-15 10:30.*30 条可用记录仓名含测试/)
+  assert.match(await page.getByRole('button',{name:/^库存总表/}).innerText(),/快照 12-15 10:30.*30 条可用记录疑似测试仓/)
   await page.getByRole('button',{name:/^库存预警 10 个/}).waitFor()
   assert.match(await page.getByRole('button',{name:/^销售订单/}).innerText(),/下单截至 2026-12-15/)
   await click(page,/^销售订单/)
@@ -352,18 +356,28 @@ for (const mobile of [false,true]) test('正式包 · '+(mobile?'手机':'桌面
   const metric=page.getByRole('button',{name:/^库存总表/})
   assert.match(await metric.innerText(),/待核 1 个/)
   await page.getByRole('button',{name:/^库存预警 4 个/}).waitFor()
+  await visible(page,'总量预警 3 · 分仓异常 1')
   await metric.click()
   const table=page.getByRole('table',{name:'库存总表'})
   await table.waitFor()
   assert.equal(reads,1,'首页和直接下钻复用一次只读查询')
   assert.equal(await table.locator('tbody tr').count(),6)
+  const mixed=table.locator('tbody tr').first()
+  assert.match(await mixed.innerText(),/库存商品3/)
+  assert.match(await mixed.locator('.so-status').innerText(),/高于阈值[\s\S]*分仓为负/)
+  assert.match(await mixed.locator('.so-issue').innerText(),/南仓 · 可用 -2 件[\s\S]*现存为负/)
   const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && document.querySelector('.so-table').scrollWidth <= document.querySelector('.so-table').parentElement.clientWidth+1))
   await fits()
   assert.equal(await page.locator('.stotal-primary dd').first().innerText(),'15')
   assert.match(await page.locator('.stotal-primary dd').last().innerText(),/已知 1[\s\S]*缺 1 个规格/)
   await click(page,/^库存预警/)
+  assert.match(await page.locator('.so-filtered').innerText(),/仅统计预警规格/)
   assert.equal(await table.locator('tbody tr').count(),4)
   assert.doesNotMatch(await table.innerText(),/库存商品0|库存商品5/)
+  await click(page,/^合计为负/)
+  await visible(page,'当前筛选下没有对应规格。')
+  await click(page,'查看全部规格')
+  assert.equal(await table.locator('tbody tr').count(),6)
   await click(page,/^分仓为负/)
   await visible(table,'库存商品3')
   assert.match(await table.innerText(),/13 件/)
@@ -390,6 +404,9 @@ for (const mobile of [false,true]) test('正式包 · '+(mobile?'手机':'桌面
   assert.equal(await table.locator('tbody tr').count(),2)
   await page.getByLabel('选择仓库').selectOption('2')
   assert.match(await table.innerText(),/-2 件/)
+  await click(page,/^合计为负/)
+  assert.equal(await table.locator('tbody tr').count(),1)
+  assert.equal(await page.locator('.so-scope > .stotal .stotal-primary dd').innerText(),'-2')
   await click(page,'清空筛选')
   assert.equal(await table.locator('tbody tr').count(),6)
   await click(page,/^合计可用为正/)
@@ -651,6 +668,9 @@ test('货号回车进入库存，模糊词须选择业务，输入法确认不�
   await page.getByRole('button',{name:/^库存总表/}).waitFor()
   await findBusiness(page,'TEST-1')
   assert.equal(await page.getByLabel('搜索库存').inputValue(),'TEST-1')
+  assert.equal(await page.locator('td.so-available').count(),1)
+  await click(page,/改为模糊搜索/)
+  assert.equal(await page.locator('td.so-available').count(),11)
   await findBusiness(page,'不确定的名称')
   const box=page.getByRole('searchbox',{name:'全局搜索'})
   await box.dispatchEvent('keydown',{key:'Enter',isComposing:true})
@@ -659,4 +679,33 @@ test('货号回车进入库存，模糊词须选择业务，输入法确认不�
   await box.press('Enter')
   await page.getByLabel('搜索吉客云销售单').waitFor()
   assert.equal(await page.getByLabel('搜索吉客云销售单').inputValue(),'不确定的名称')
+})
+
+test('库存刷新只由授权员工点击触发，跨页后使用最新库存并保留搜索',async t=>{
+  let posts=0, done=false
+  const page=await open(t,{
+    read(path,params){
+      if(path==='/api/session')return {...fixture(path,params),can_refresh_stock:true,csrf:'isolated-test'}
+      if(path==='/api/stock-refresh'){
+        if(posts)done=true
+        return {state:done?'complete':'idle'}
+      }
+      if(path==='/api/trade/stock')return {jackyun:{...snapshot,kind:'inventory',rows:[
+        {...stock[1],currentQuantity:done?56:1,useQuantity:done?56:1,lockedQuantity:0}
+      ]}}
+      return fixture(path,params)
+    },
+    onRefresh(){posts++;return {state:'queued'}}
+  })
+  await click(page,/^库存总表/)
+  await page.getByLabel('搜索库存').fill('TEST-1')
+  assert.equal(posts,0)
+  await click(page,'刷新吉客云')
+  await visible(page,'已请求吉客云，等待采集任务启动。')
+  await click(page,'工作台')
+  await page.getByRole('button',{name:/^库存预警 0 个/}).waitFor()
+  await page.goBack()
+  await page.locator('td.so-available').filter({hasText:'56 件'}).waitFor()
+  assert.equal(await page.getByLabel('搜索库存').inputValue(),'TEST-1')
+  assert.equal(posts,1)
 })

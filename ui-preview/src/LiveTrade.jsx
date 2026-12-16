@@ -1,6 +1,7 @@
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
 import {api, useRead as useEndpoint} from './liveApi.js'
+import {StockRefresh} from './StockRefresh.jsx'
 import {StockOverview} from './StockOverview.jsx'
 import {GroupEditor, StockTrial} from './GroupEditor.jsx'
 import {boundMeasure, confirmGroupChange, stageName} from './groupChange.js'
@@ -230,6 +231,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
   const [mode, setMode] = useEntry(memory,'mode','all');
   const [details, setDetails] = useEntry(memory,'details',false);
   const [status, setStatus] = useEntry(memory,'status',initial?.status || 'total');
+  const [fuzzy, setFuzzy] = useEntry(memory,'fuzzy',false);
   const [excludeTest, setExcludeTest] = useEntry(memory,'excludeTest',false);
   const [summaryPage,setSummaryPage] = useEntry(memory,'summaryPage',1);
   const [page, setPage] = useEntry(memory,'detailPage',1);
@@ -241,9 +243,9 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
   // A hidden warehouse status must never remove rows before grouping by SKU.
   const warehouseMode = details || !data?.jackyun?.kind ? mode : 'all'
   const view = useMemo(() => {
-    if (!match) return stockView(data, q, warehouseId, warehouseMode, excludeTest);
+    if (!match) return stockView(data, q, warehouseId, warehouseMode, excludeTest, fuzzy);
     return stockView({jackyun:{kind:'inventory',rows:match.row ? [match.row] : []}});
-  }, [match, data, q, warehouseId, warehouseMode, excludeTest]);
+  }, [match, data, q, warehouseId, warehouseMode, excludeTest, fuzzy]);
 
   const canSummarize = !target && view.state === 'ready' && !view.partial;
   const summary = canSummarize && !details;
@@ -289,6 +291,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
     setStatus('total');
     setExpanded([]);
     setExcludeTest(false);
+    setFuzzy(false);
     resetPages();
   };
 
@@ -326,7 +329,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
         role="status">{hotCheckText(data.jackyun)}</div>}
       {view.state === 'ready' && !target && !summary && <div className="sub lt-window">
         <span>{view.partial?'变动起点':'初始化'} {time(data.jackyun.start)}（北京）</span>
-        <span>同一商品在不同仓库、不同规格分别计行。数量沿用吉客云原值，正品可用无需再减锁定。</span>
+        <span>明细按分仓计行，总表预警按规格去重。数量沿用吉客云原值，正品可用无需再减锁定。</span>
         {view.stats.currentMissing>0 && <span>当前库存未提供 {number(view.stats.currentMissing)} 条</span>}
       </div>}
       {stale&&view.state==='ready'&&<div className="lt-tools"><Tag tone="amber">库存时间待复核，或已超过 4 小时</Tag></div>}
@@ -338,6 +341,7 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
+            setFuzzy(false);
             resetPages();
           }}
         />
@@ -359,10 +363,13 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
             </option>
           ))}
         </select>
+        {view.exactFound && <Button kind="link" onClick={()=>{setFuzzy(!fuzzy);resetPages()}}>
+          {fuzzy?'正在模糊匹配 · 仅看完整编码':'已匹配完整编码 · 改为模糊搜索'}
+        </Button>}
         {view.state === 'ready' && (view.testRows > 0 || excludeTest) &&
           <label className="hx-bar">
             <input type="checkbox" checked={excludeTest} onChange={e=>{setExcludeTest(e.target.checked);resetPages()}}/>
-            排除仓名含“测试”的记录
+            排除仓名或仓码含“测试”或“test”的记录
           </label>}
         <Button kind="plain" disabled={!hasFilter} onClick={clearFilters}>
           清空筛选
@@ -370,8 +377,8 @@ function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold,
       </div>}
 
       {view.testRows > 0 && <div className="sub lt-window">
-        {excludeTest ? <>已按仓名排除 {number(view.testRows)} 条，其中可用大于 0 的有 {number(view.testPositive)} 条。</>
-          : <>{number(view.stats.positive)} 条可用为正的明细中，有 {number(view.testPositive)} 条仓名含“测试”。</>}
+        {excludeTest ? <>已按仓名或仓码排除 {number(view.testRows)} 条，其中可用大于 0 的有 {number(view.testPositive)} 条。</>
+          : <>{number(view.stats.positive)} 条可用为正的明细中，有 {number(view.testPositive)} 条疑似测试仓记录。</>}
         仓库用途请另行核实。
       </div>}
       {!target && !summary && view.state === 'ready' && <StockStatusFilter mode={mode} stats={view.stats}
@@ -730,7 +737,9 @@ export function LiveTrade({route,go,day,setDay,scopeClient,session,inventory:sha
   return <div className="stack hx-trade lt-trade">
     <div className="page-heading"><h1>分销</h1>
       <div className="row">
-        <Button onClick={props.retry}>重新读取</Button>
+        {view==='stock'&&session.can_refresh_stock&&inventory.job
+          ? <StockRefresh job={inventory.job} reload={inventory.retry}/>
+          : <Button onClick={props.retry}>重新读取</Button>}
         {view==='groups'&&<Button kind="soft" onClick={()=>go({page:'trade',view:'stock'})}>查库存</Button>}
       </div>
     </div>

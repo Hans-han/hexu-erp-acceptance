@@ -1,4 +1,5 @@
 import {useMemo} from 'react'
+import {testWarehouse} from './liveTrade.js'
 import {stockSummary} from './stockSummary.js'
 import { IconBox, IconShoppingBag } from '@tabler/icons-react';
 import { Metric } from './LiveOverview.jsx';
@@ -56,11 +57,12 @@ function stockMetric(data, threshold) {
   const stamp = Date.parse(String(end || '').replace(' ', 'T') + '+08:00')
   const age = Date.now() - stamp
   const notes = [shortDateTime(end) && `快照 ${shortDateTime(end)}`, stats.unknown && `待核 ${formatInt(stats.unknown)} 个`]
-  const test = rows.filter(r => String(r.warehouseName??'').includes('测试') && r?.useQuantity > 0).length
-  if (test) notes.push(`${formatInt(test)} 条可用记录仓名含测试`)
+  const test = rows.filter(r => testWarehouse(r) && r?.useQuantity > 0).length
+  if (test) notes.push(`${formatInt(test)} 条可用记录疑似测试仓`)
   if (!Number.isFinite(age) || age < 0 || age > 4 * 3600000) notes.push('时间待核')
   else if (hot_check?.state !== 'complete') notes.push('锁定量待核')
-  return {value:formatInt(stats.total) + ' 个规格', alerts:stats.alerts, note:notes.filter(Boolean).join(' · ')}
+  return {value:formatInt(stats.total) + ' 个规格', alerts:stats.alerts, note:notes.filter(Boolean).join(' · '),
+    quantityAlerts:stats.deficit+stats.out+stats.low, warehouseAlerts:stats.negative}
 }
 
 export function LiveIndicators({ day, go, inventory }) {
@@ -146,7 +148,8 @@ export function LiveIndicators({ day, go, inventory }) {
           onClick={inventory.error ? inventory.retry : ()=>openStock('total')}
         />
         {stock && <button type="button" className="stock-alert-link" onClick={()=>openStock('alerts')}>
-          库存预警 {formatInt(stock.alerts)} 个 <span aria-hidden="true">→</span>
+          库存预警 {formatInt(stock.alerts)} 个{stock.alerts<stock.quantityAlerts+stock.warehouseAlerts && '（去重）'} <span aria-hidden="true">→</span>
+          <span className="stock-alert-counts">总量预警 {formatInt(stock.quantityAlerts)} · 分仓异常 {formatInt(stock.warehouseAlerts)}</span>
         </button>}
       </div>
     </>

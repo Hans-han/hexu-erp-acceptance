@@ -2,7 +2,7 @@ import {onWorkspaceHistory} from './workspaceHistory.js'
 import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {Button,Drawer,Modal,Tag,number} from './ui.jsx'
 import {post,useRead} from './liveApi.js'
-import {parseUseQty,stockView,stockRowCheck,hotCheckText} from './liveTrade.js'
+import {testWarehouse as testRow,parseUseQty,stockView,stockRowCheck,hotCheckText} from './liveTrade.js'
 import {stockName,stockSpec,stockUnit} from './stockDisplay.js'
 import {selectedItem,conflicts,groupChange,stages,stockGap,selectProduct,reusePrices} from './groupChange.js'
 import './groupEditor.css'
@@ -10,7 +10,6 @@ import './groupEditor.css'
 const labels={groups:'新建团次',window:'调整团期',items:'添加商品'}
 const kinds=['代发','自有']
 const pageSize=5
-const testRow=r=>/测试|test/i.test([r.warehouseName,r.warehouseCode].join(' '))
 const available=r=>number(parseUseQty(r.useQuantity))+' '+(stockUnit(r)||'单位未提供')
 
 function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
@@ -76,7 +75,7 @@ function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
         <Button kind="link" onClick={()=>{setSelection(null);choose?.(null)}}>重新选择</Button>
       </div>
       <p>{row.ownerName} · {selection.item.warehouse} · {selection.item.sku}<br/>
-        库存 ID {row.quantityId} · 正品可用 {available(row)}<br/>{stockRowCheck(report,row)}</p>
+        库存 ID {row.quantityId} · 仅本仓正品可用 {available(row)}<br/>{stockRowCheck(report,row)}</p>
       {testRow(row)&&<p className="ge-warn">测试仓，请核对实际出货仓。</p>}
       {!trial&&row.ownerName&&row.ownerName!==(fields.kind==='自有'?'本公司':fields.brand)&&
         <p className="ge-warn">库存货主与当前归属名称不同，请确认。</p>}

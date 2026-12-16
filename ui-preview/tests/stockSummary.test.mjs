@@ -23,10 +23,12 @@ test('搜索和仓库范围先于预警和翻页，合计、数量与下钻行�
   assert.equal(result.stats.negative, 1)
   assert.equal(result.stats.alerts, 11)
   assert.equal(result.stats.positive, 131)
-  assert.equal(result.groups[0].skuId, '130')
-  assert.equal(result.groups[0].useQuantity, 129)
-  assert.equal(result.groups[0].warehouseCount, 2)
-  assert.deepEqual(result.groups[0].rows, [rows[130], rows[131]])
+  assert.equal(result.groups[0].skuId, '129')
+  const mixed = result.groups.find(g=>g.skuId==='130')
+  assert.equal(mixed.useQuantity, 129)
+  assert.equal(mixed.status, 'normal')
+  assert.equal(mixed.warehouseCount, 2)
+  assert.deepEqual(mixed.rows, [rows[130], rows[131]])
   assert.equal(result.units[0].useQuantity, 131 * 132 / 2 - 2)
   assert.equal(result.units[0].lockedQuantity, null)
   assert.equal(new Set(result.groups.flatMap(group => group.rows)).size, result.totalRows)
@@ -122,8 +124,8 @@ test('全零与信息不足的零可用单列，仅现存或锁定有量且零�
     item('7','2',20)
   ]
   const {groups,stats,units} = stockSummary(rows)
-  assert.deepEqual(stats,{total:7, alerts:3, negative:1, unknown:1, out:2, low:0, normal:1, empty:2, positive:1})
-  assert.deepEqual(groups.map(g => g.status), ['negative','unknown','out','out','normal','empty','empty'])
+  assert.deepEqual(stats,{total:7, alerts:3, negative:1, deficit:0, unknown:1, out:3, low:0, normal:1, empty:2, positive:1})
+  assert.deepEqual(groups.map(g => g.status), ['normal','out','out','out','unknown','empty','empty'])
   assert.notEqual(groups[5].reason, groups[6].reason)
   assert.equal(units[0].useQuantity,null)
 })
@@ -163,7 +165,9 @@ test('规格状态小计覆盖所有分页，分仓为负与正可用可交叉�
   const {units,scoped}=stockSummary(rows,10,'positive')
   assert.equal(units[0].useQuantity,30)
   assert.equal(scoped.groups.length,43)
-  assert.equal(scoped.groups[0].status,'negative')
+  assert.equal(scoped.groups[0].status,'normal')
+  assert.equal(scoped.groups[1].status,'low')
+  assert.equal(scoped.groups[1].issues.length,1)
   assert.equal(scoped.warehouses,3)
   assert.equal(scoped.totalRows,44)
   assert.equal(scoped.units[0].useQuantity,48)
@@ -175,4 +179,42 @@ test('规格状态小计覆盖所有分页，分仓为负与正可用可交叉�
   assert.equal(neg.groups.length,2)
   assert.equal(stockSummary(rows,10,'alerts').scoped.groups.length,43)
   assert.deepEqual(stockSummary(rows,10,'unknown').scoped,{groups:[],units:[],warehouses:0,totalRows:0})
+})
+
+test('负数超过一页时，全部规格仍先展示正可用，空库存最后，负数原值可按规格查回', () => {
+  const rows=Array.from({length:45},(_,i)=>item(i,'1',-1,{currentQuantity:0,lockedQuantity:1}))
+  rows.unshift(item('empty','1',0,{currentQuantity:0,lockedQuantity:0}))
+  rows.push(item('small','1',3),item('large','1',600),item('zero','1',0,{currentQuantity:2,lockedQuantity:2}))
+  const {groups,stats,scoped}=stockSummary(rows,10,'deficit')
+  assert.deepEqual(groups.slice(0,3).map(g=>g.useQuantity),[600,3,-1])
+  assert.deepEqual(groups.slice(-2).map(g=>g.status),['out','empty'])
+  assert.equal(stats.alerts,47)
+  assert.equal(stats.deficit,45)
+  assert.equal(stats.negative,45)
+  assert.equal(scoped.groups.length,45)
+  assert.equal(scoped.units[0].useQuantity,-45)
+})
+
+test('分仓异常独立于合计状态，多个负仓、阈值和零可用交叉时预警按规格去重', () => {
+  const rows=[
+    item('a','1',4858),item('a','2',-300,{currentQuantity:0,lockedQuantity:300}),
+    item('a','3',-45,{currentQuantity:5,lockedQuantity:50}),
+    item('b','1',9),item('b','2',-1,{currentQuantity:-1,lockedQuantity:0}),
+    item('c','1',1),item('c','2',-1,{currentQuantity:2,lockedQuantity:1}),
+    item('d','1',-5),item('e','1',null,{currentQuantity:-3}),item('f','1',1)
+  ]
+  const {stats,groups,scoped}=stockSummary(rows,10,'negative')
+  assert.deepEqual(stats,{total:6,positive:3,normal:1,low:2,out:1,negative:5,deficit:1,unknown:1,empty:0,alerts:6})
+  assert.equal(groups[0].useQuantity,4513)
+  assert.equal(groups[0].status,'normal')
+  assert.equal(scoped.groups.length,5)
+  assert.equal(scoped.totalRows,9)
+  assert.deepEqual(scoped.groups.flatMap(g=>g.issues.map(x=>x.reason)),
+    ['现存为零，仍有锁定','锁定超过现存','现存为负','请核对可用量','现存或锁定未提供','现存为负'])
+  assert.equal(scoped.groups[4].useQuantity,null)
+  assert.equal(scoped.groups[4].issues[0].use,null)
+  assert.equal(stockSummary(rows,0,'alerts').stats.alerts,5)
+  for (const [mode,count] of Object.entries({alerts:6,low:2,out:1,deficit:1,negative:5,positive:3})) {
+    assert.equal(stockSummary(rows,10,mode).scoped.groups.length,count)
+  }
 })

@@ -544,10 +544,10 @@ def run(args, *, verify_active=False):
     expiry = ts(args.until)
     if now() > expiry:
         print('库存查询授权期已结束，保留上次快照')
-        return
+        return 'expired'
     path = Path(args.catalog)
     with snapshot_lock(path, updating=True):
-        _sync(args, path, expiry, verify_active)
+        return _sync(args, path, expiry, verify_active)
 
 
 def _sync(args, path, expiry, verify_active):
@@ -574,7 +574,7 @@ def _sync(args, path, expiry, verify_active):
         result = refresh(prev, fetch, progress=progress)
     except Pending as exc:
         print(str(exc), '当前库存截至', prev['end'], file=sys.stderr)
-        return
+        return 'pending'
     except ValueError:
         # An invalid continuation or changed source must never replay a bad prefix.
         if not progress.is_symlink():
@@ -589,9 +589,14 @@ def _sync(args, path, expiry, verify_active):
             else:
                 print('库存定向复核更新', sum(a != b for a, b in zip(result['rows'], verified['rows'])), '条')
             result = verified
-        publish(path, result, group_read=True)
+        if not publish(path, result, group_read=True):
+            raise ValueError('库存快照未发布')
         progress.unlink(missing_ok=True)
     print('inventory through', result['end'], 'rows', len(result['rows']), 'changed', result['changed'])
+    checked = result.get('hot_check', {}).get('state')
+    if result['end'] == prev['end'] and checked == 'complete':
+        return 'recent'
+    return checked if checked in ('complete', 'partial') else 'unverified'
 
 
 if __name__ == '__main__':
@@ -600,7 +605,12 @@ if __name__ == '__main__':
     parser.add_argument('--cli', help='仅指定本地程序时使用 CLI，默认直接调用吉客云 HTTPS API')
     parser.add_argument('--until', required=True)
     try:
-        run(parser.parse_args(), verify_active=True)
+        args = parser.parse_args()
+        if os.environ.get('ERP_JKY_REFRESH_REPORT') == '1':
+            from stock_refresh import track
+            track(args.catalog, lambda: run(args, verify_active=True))
+        else:
+            run(args, verify_active=True)
     except PagingError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1)

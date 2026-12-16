@@ -9,6 +9,8 @@ import {Ads} from './Ads.jsx'
 import {LiveTrade as Trade} from './LiveTrade.jsx'
 import {pullPlanSummary} from './liveFinance.js'
 import {LiveFinance as Finance} from './LiveFinance.jsx'
+import {stockSummary} from './stockSummary.js'
+import {useStockRefresh} from './StockRefresh.jsx'
 import {stockView,hotCheckText} from './liveTrade.js'
 import {stockName,stockSpec,stockUnit} from './stockDisplay.js'
 import {ContractPanel} from './ContractPanel.jsx'
@@ -24,7 +26,10 @@ const pages=[
  ['投放账户','消耗与余额 日耗核对 千川',{page:'ads',view:'accounts'}],
  ['开团管理','排期 认领 日历',{page:'trade',view:'groups'}],
  ['订单明细','销售 销售单',{page:'trade',view:'orders'}],
- ['商品与库存','商品资料 仓库 货号 分仓 库存管理 库存总表 库存预警',{page:'trade',view:'stock'}],
+ ['商品与库存','商品资料 仓库 货号 分仓 库存管理 库存总表',{page:'trade',view:'stock'}],
+ ['库存预警','库存告警',{page:'trade',view:'stock',status:'alerts'}],
+ ['合计为负','负库存',{page:'trade',view:'stock',status:'deficit'}],
+ ['分仓为负','分仓异常',{page:'trade',view:'stock',status:'negative'}],
  ['客户应收','应收应付 台账 财务 逾期',{page:'finance',view:'receive'}],
  ['品牌应付','应付原单 品牌原单对账',{page:'finance',view:'pay'}],
  ['客户资金','预存 垫款回款',{page:'finance',view:'funds'}]
@@ -148,7 +153,8 @@ function Preferences({session,close,open}){
 function Helper({day,go,close,last,adAccess}){
  const [query,type]=useState(''),[date,change]=useState(day),[stock,toggle]=useState(!adAccess)
  const req=useRead(stock?'/api/trade/stock?include_jackyun=1':'')
- const result=stockView(req.data,query)
+ const result=useMemo(()=>stockView(req.data,query),[req.data,query])
+ const items=useMemo(()=>result.partial?result.rows:stockSummary(result.rows).groups,[result])
  const accounts=useMemo(()=>accountsOn(date),[date])
  const matches=accounts.filter(a=>query.trim()?[a.name,a.client.name,a.id].some(x=>x.toLowerCase().includes(query.toLowerCase().trim())):
      !last||a.client.id===last.client&&(!last.account||a.id===last.account))
@@ -157,12 +163,12 @@ function Helper({day,go,close,last,adAccess}){
    <div className="row">{adAccess&&<Button kind={stock?'plain':'primary'} onClick={()=>{type('');toggle(false)}}>账户消耗</Button>}
     <Button kind={stock?'primary':'plain'} onClick={()=>{type('');toggle(true)}}>吉客云库存</Button></div>
    <input type="search" value={query} placeholder={stock?'条码、货号或商品名':'客户、账户或尾号'} onChange={e=>type(e.target.value)}/>
-   {stock?<><p>{req.loading?'正在读取…':req.error||result.state!=='ready'?'库存暂不可用':(result.partial?'变动记录':'库存快照')+' · '+result.rows.length+' 条'}</p>
+   {stock?<><p>{req.loading?'正在读取…':req.error||result.state!=='ready'?'库存暂不可用':(result.partial?'变动记录':'库存快照')+' · '+(req.data.jackyun.end||'时间未提供')+' · '+items.length+(result.partial?' 条明细':' 个规格')+(items.length>20?'，仅显示前 20 项':'')}</p>
     {!req.loading&&!req.error&&result.state==='ready'&&req.data?.jackyun&&
      <p role="status" className={req.data.jackyun.hot_check?.state==='complete'?'sub':'live-warn'}>{hotCheckText(req.data.jackyun)}</p>}
-    <table><thead><tr><th>商品</th><th>仓库</th><th>可用</th></tr></thead><tbody>
-    {result.rows.slice(0,20).map((r,i)=><tr key={i}><td>{stockName(r)||r.goodsNo} {stockSpec(r)}</td><td>{r.warehouseName}</td><td>{r.useQuantity??'—'} {stockUnit(r)}</td></tr>)}</tbody></table>
-    <Button onClick={()=>go({page:'trade',view:'stock',q:query})}>查看全部库存</Button></>:<>
+    <table><thead><tr><th>商品</th><th>仓库</th><th>{result.partial?'可用':'合计可用'}</th></tr></thead><tbody>
+    {items.slice(0,20).map((r,i)=><tr key={i}><td>{stockName(r)||r.goodsNo} {stockSpec(r)}</td><td>{result.partial?r.warehouseName:r.rows.length===1?r.rows[0].warehouseName:r.warehouseCount+' 仓'}{r.issues?.length>0&&<div className="live-warn">分仓为负</div>}</td><td>{r.useQuantity??'—'} {stockUnit(r)}</td></tr>)}</tbody></table>
+    <Button onClick={()=>go({page:'trade',view:'stock',q:query})}>{query.trim()?'查看匹配库存':'查看全部库存'}</Button></>:<>
     <DayPick day={date} setDay={change} label="助手查询日期"/>
     <p>{!query.trim()&&last?'当前客户'+(last.account?' · 尾号 '+last.account.slice(-4):'')+' · ':''}{matches.length} 户 · 按 {date} 的账户归属查询，缺报显示 —</p>
     <table><thead><tr><th>投放账户</th><th>尾号</th><th className="num">当日全域</th></tr></thead>
@@ -249,7 +255,9 @@ export function App({session,adsError}){
  useEffect(()=>{
    if(stock.data&&Date.now()-received.current>60000)stock.retry()
  },[page])
- const inventory={...stock,threshold,setThreshold}
+ // Watch an explicit refresh across navigation so the dashboard cannot keep the old result.
+ const refreshJob=useStockRefresh(session.can_refresh_stock&&page==='trade'&&route.view==='stock',stock.retry)
+ const inventory={...stock,threshold,setThreshold,job:refreshJob}
  const props={route,go,day,setDay,tradeDay,setTradeDay,toast,last,scopeClient,clearClient,session,inventory}
  const scopeWarning=missing&&<section className="stack" aria-label="客户范围待选择">
    <div className="page-heading"><h1>{page==='finance'?'财务':'客户与广告'}</h1><DayPick day={day} setDay={setDay} label="核对截止日"/></div>

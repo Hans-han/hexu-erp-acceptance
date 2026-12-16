@@ -96,7 +96,9 @@ export function stockRowCheck(report, row) {
   return '本轮未核实锁定量' + (last ? '，上次核实于 ' + last : '，出库前请核实');
 }
 
-export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeTest = false) {
+export const testWarehouse = row => /测试|test/i.test([row.warehouseName, row.warehouseCode].join(' '));
+
+export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeTest = false, fuzzy = false) {
   if (data?.report_error) {
     return { state: 'error', rows: [], warehouses: [], total: null };
   }
@@ -104,7 +106,7 @@ export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeT
   if (jk && !jk.kind && Array.isArray(jk.rows)) {
     // A bounded modification-time report is not a full inventory catalog.
     const rows = jk.rows.map(r => ({...r,warehouseId:r.warehouseCode}));
-    const partial = stockView({jackyun:{kind:'inventory',rows}},q,warehouseId,mode,excludeTest);
+    const partial = stockView({jackyun:{kind:'inventory',rows}},q,warehouseId,mode,excludeTest,fuzzy);
     return {...partial, partial:true};
   }
   if (!jk || jk.kind !== 'inventory' || !Array.isArray(jk.rows)) {
@@ -122,6 +124,9 @@ export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeT
   const warehouses = Array.from(whMap.values());
 
   const needle = norm(q);
+  // A complete code must not pick up other SKUs with the same prefix.
+  const exact = r => norm(r.goodsNo) === needle || norm(r.skuBarcode) === needle;
+  const exactFound = Boolean(needle && jk.rows.some(r => r && exact(r)));
   const whFilter = warehouseId == null ? '' : String(warehouseId);
   const rows = [];
   const matchScope = [];
@@ -133,7 +138,7 @@ export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeT
     if (!r) continue;
     if (whFilter && String(r.warehouseId ?? '') !== whFilter) continue;
     if (needle) {
-      const hit = [
+      const hit = exactFound && !fuzzy ? exact(r) : [
         r.goodsName,
         r.warehouseName,
         r.warehouseCode,
@@ -144,7 +149,7 @@ export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeT
       ].some((f) => norm(f).includes(needle));
       if (!hit) continue;
     }
-    if (String(r.warehouseName ?? '').includes('测试')) {
+    if (testWarehouse(r)) {
       testRows++;
       if (parseUseQty(r.useQuantity) > 0) testPositive++;
       if (excludeTest) continue;
@@ -162,7 +167,7 @@ export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeT
     rows,
     warehouses,
     stats: stockStats(matchScope),
-    testRows, testPositive,
+    testRows, testPositive, exactFound,
     total: jk.rows.length,
     missing,
     short,
