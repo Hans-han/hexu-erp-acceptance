@@ -41,6 +41,8 @@ function fixture(path, params) {
     case '/api/trade/orders': {
       if(params.get('source')!=='jackyun')break
       const base = {...snapshot,source:'jackyun',limit:50,offset:0,next_offset:null}
+      if(params.get('view')==='evidence'&&params.get('group')==='status'&&params.get('scope')==='all')
+        return {...base,summary:{orders:2,lines:3},completed:{orders:2,lines:3,sale_cents:1462,unknown_sales:0}}
       if(params.get('view')==='finance'){
         const kind=params.get('kind')
         if(kind==='customer_balance')return {kind,state:'unconfigured'}
@@ -71,6 +73,7 @@ async function open(t,{mobile=false,expire=false,read=fixture}={}){
     locale:'zh-CN',timezoneId:'Asia/Shanghai',serviceWorkers:'block',isMobile:mobile,hasTouch:mobile
   })
   const errors=[]
+  let stockReads=0
   t.after(async()=>{await context.close();assert.deepEqual(errors,[])})
   await context.route('**/*',route=>{
     const req=route.request()
@@ -80,7 +83,7 @@ async function open(t,{mobile=false,expire=false,read=fixture}={}){
       if(pathname.startsWith(entry)&&/^(index\.html|assets\/[\w-]+\.(css|js))$/.test(asset)){
         return route.fulfill({path:fileURLToPath(new URL('../web/'+asset,import.meta.url)),headers:{'Content-Security-Policy':policy}})
       }
-      if(expire&&pathname==='/api/trade/stock')return route.fulfill({status:401,json:{}})
+      if(expire&&pathname==='/api/trade/stock'&&++stockReads>1)return route.fulfill({status:401,json:{}})
       const json=read(pathname,searchParams)
       if(json)return route.fulfill({json})
     }
@@ -101,7 +104,8 @@ async function open(t,{mobile=false,expire=false,read=fixture}={}){
 test('正式包 · 工作台去重单数与明细一致，修改截止日后重新统计',async t=>{
   const page=await open(t)
   await visible(page,'2 单')
-  await visible(page,'可用为正 30 行 · 其中 30 行仓名含测试 · 12-15 10:30')
+  await visible(page,'31 个规格')
+  assert.match(await page.getByRole('button',{name:/^库存总表/}).innerText(),/预警 10 个.*30 条可用记录仓名含测试/)
   await click(page,/^销售订单/)
   await visible(page,'共 2 单 · 3 行')
   assert.equal(await page.getByLabel('订单截至日期').inputValue(),today)
@@ -131,13 +135,75 @@ test('正式包 · 财务缺数不记零，不从销售明细推断应收',async
   await click(page,'客户余额')
   await page.getByText(/尚未接入客户余额/).waitFor()
   assert.equal(await table.count(),0)
+  const reference=page.getByRole('region',{name:'分销销售参考'})
+  await visible(reference,'¥14.62')
+  await visible(reference,'不计入应收或实收')
+  await click(page,/^查看全部订单明细/)
+  await visible(page,'共 2 单 · 3 行')
 })
 
-test('正式包 · 切到库存遇到 401 后清除客户信息并引导重新登录',async t=>{
+test('正式包 · 财务并列显示区间空单和接口异常，手机重读后可核实真实零余额',async t=>{
+  const counts={sales:0,customer_balance:0}
+  const plan={times:['08:35','14:35','20:35'],until:'2026-12-27 23:59:59',next_at:'2026-12-15 14:35:00',expired:false,overdue:false}
+  const page=await open(t,{mobile:true,read(path,params){
+    if(params.get('view')!=='finance')return fixture(path,params)
+    const kind=params.get('kind')
+    counts[kind]++
+    const empty={...snapshot,kind,limit:50,offset:0,next_offset:null,total:0,rows:[],attempted_at:'2026-12-15 11:05:00',pull_plan:plan}
+    if(kind==='sales')return empty
+    if(counts[kind]===1)return {...empty,state:'error',sync_error:'upstream_null'}
+    return {...empty,total:1,rows:[{unit:'测试单位',company:'验收公司',date:'2026-12',amount_cents:0,available_cents:null}]}
+  }})
+  await click(page,'财务')
+  await visible(page,'本期无记录')
+  await visible(page,'同步异常 0030099009')
+  await visible(page,'下次计划 2026-12-15 14:35')
+  await click(page,'客户余额')
+  await page.getByRole('alert').filter({hasText:/最近尝试时间 2026-12-15 11:05:00.*0030099009/}).waitFor()
+  assert.equal(await page.getByText('¥0.00').count(),0)
+  await page.getByText('采集时间',{exact:true}).click()
+  await page.getByText(/每天 08:35、14:35、20:35/).waitFor()
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth))
+  await click(page,'重新读取')
+  const table=page.getByRole('table',{name:'客户余额'})
+  await visible(table,'¥0.00')
+  await visible(table,'—')
+  assert.deepEqual(counts,{sales:2,customer_balance:2})
+})
+
+test('正式包 · 品牌应付单和供应商余额分开，资金未登记不推算，岗位无权时不查询销售明细',async t=>{
+  const requested=[]
+  const page=await open(t,{read(path,params){
+    if(path==='/api/session')return {...fixture(path,params),agent_feed:false,role:'finance'}
+    if(path==='/api/trade/settlements')return {rows:[]}
+    if(path==='/api/ads/advances')return {rows:[],date:today}
+    if(path==='/api/trade/orders'){
+      requested.push(params.get('view'))
+      const kind=params.get('kind')
+      if(kind==='supplier_balance')return {kind,state:'error',sync_error:'pending'}
+      if(kind==='payable')return {...snapshot,kind,state:'stale',rows:[],limit:50,offset:0,total:0,next_offset:null}
+    }
+    return fixture(path,params)
+  }})
+  await click(page,'财务')
+  await visible(page,'尚未接入')
+  assert.equal(await page.getByRole('region',{name:'分销销售参考'}).count(),0)
+  await click(page,'品牌应付')
+  await visible(page,'历史数据')
+  await visible(page,'待续采')
+  await click(page,'供应商余额')
+  await page.getByRole('alert').filter({hasText:/下轮继续采集/}).waitFor()
+  await click(page,'客户资金')
+  await page.getByText(/广告消耗不能证明已垫款/).waitFor()
+  assert.deepEqual(requested,['finance','finance','finance','finance'])
+})
+
+test('正式包 · 库存重新读取遇到 401 后清除客户信息并引导重新登录',async t=>{
   const page=await open(t,{expire:true})
-  await visible(page,'31 行')
+  await visible(page,'31 个规格')
   await page.getByText('验收客户',{exact:true}).first().waitFor()
-  await click(page,/^分仓库存/)
+  await click(page,/^库存总表/)
+  await click(page,'重新读取')
   await page.getByText(/登录已过期/).waitFor()
   assert.equal(await page.getByText('验收客户',{exact:true}).count(),0)
   assert.equal(await page.getByRole('link',{name:'打开正式站登录'}).getAttribute('href'),'/')
@@ -166,7 +232,8 @@ for(const mobile of [false,true])test('正式包 · '+(mobile?'手机':'桌面')
 
 test('正式包 · 只看正品可用为正的库存，可回查零值与缺失的锁定量',async t=>{
   const page=await open(t,{mobile:true})
-  await click(page,/^分仓库存/)
+  await click(page,/^库存总表/)
+  await click(page,'分仓明细')
   await click(page,/^可用大于 0 · 30 条/)
   assert.equal(await page.locator('.lt-inventory tbody tr').count(),30)
   await click(page,/^可用为 0 · 1 条/)
@@ -264,4 +331,75 @@ test('正式包 · 财务采集待续查只显示上一次完整快照及时间'
   await page.getByRole('alert').filter({hasText:/下轮继续采集/}).waitFor()
   await page.getByText(/上次成功同步于 2026-12-15 10:31:00/).waitFor()
   assert.match(await page.getByRole('table',{name:'销售财务单'}).locator('tbody tr td').nth(1).innerText(),/^BILL-1\s*2026-12-15$/)
+})
+
+for (const mobile of [false,true]) test('正式包 · '+(mobile?'手机':'桌面')+'库存总表预警、分仓负量和阈值联动',async t=>{
+  let reads=0
+  const item=(i,qty,overrides)=>({...stock[i],warehouseName:'南仓',useQuantity:qty,currentQuantity:qty,lockedQuantity:0,...overrides})
+  const rows=[
+    item(0,0), item(1,2), item(2,0,{currentQuantity:8,lockedQuantity:8}),
+    item(3,-2), item(3,15,{quantityId:'404',warehouseId:'5',warehouseName:'北仓'}),
+    item(4,1,{unitName:'箱',warehouseName:'仓库测试',warehouseId:'6'}),
+    item(5,null,{unitName:'箱',warehouseName:'仓库测试',warehouseId:'6'})
+  ]
+  const page=await open(t,{mobile,read(path,params){
+    if(path==='/api/trade/stock'){reads++;return {jackyun:{...snapshot,kind:'inventory',rows}}}
+    return fixture(path,params)
+  }})
+  await visible(page,'6 个规格')
+  const metric=page.getByRole('button',{name:/^库存总表/})
+  assert.match(await metric.innerText(),/预警 4 个.*待核 1 个/)
+  await metric.click()
+  const table=page.getByRole('table',{name:'库存总表'})
+  await table.waitFor()
+  assert.equal(reads,1,'首页和直接下钻复用一次只读查询')
+  assert.equal(await table.locator('tbody tr').count(),6)
+  const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && document.querySelector('.so-table').scrollWidth <= document.querySelector('.so-table').parentElement.clientWidth+1))
+  await fits()
+  assert.equal(await page.locator('.stotal-primary dd').first().innerText(),'15')
+  assert.match(await page.locator('.stotal-primary dd').last().innerText(),/已知 1[\s\S]*缺 1 个规格/)
+  await click(page,/^库存预警/)
+  assert.equal(await table.locator('tbody tr').count(),4)
+  assert.doesNotMatch(await table.innerText(),/库存商品0|库存商品5/)
+  await click(page,/^分仓为负/)
+  await visible(table,'库存商品3')
+  assert.match(await table.innerText(),/13 件/)
+  await click(table,'查看分仓')
+  await fits()
+  const negative=page.locator('.so-warehouse').filter({hasText:'南仓'})
+  assert.match(await negative.innerText(),/-2/)
+  await click(negative,'核库存')
+  await page.getByRole('dialog').getByText(/本轮未核实锁定量/).waitFor()
+  await click(page,'返回列表')
+  await click(page,'收起分仓')
+  await click(page,/^库存预警/)
+  await page.getByLabel('低可用阈值').fill('-1')
+  await page.getByText(/请填 0 至/).waitFor()
+  assert.equal(await table.locator('tbody tr').count(),4)
+  await page.getByLabel('低可用阈值').fill('1')
+  assert.equal(await table.locator('tbody tr').count(),3)
+  await page.getByLabel(/排除仓名/).check()
+  assert.equal(await table.locator('tbody tr').count(),2)
+  await page.getByLabel('选择仓库').selectOption('2')
+  assert.match(await table.innerText(),/-2 件/)
+  await click(page,'清空筛选')
+  assert.equal(await table.locator('tbody tr').count(),6)
+  await click(page,/^合计可用为正/)
+  assert.equal(await table.locator('tbody tr').count(),3)
+  await page.getByLabel('搜索库存').fill('000003')
+  assert.equal(await table.locator('tbody tr').count(),1)
+  await fits()
+  assert.equal(reads,1)
+})
+
+test('正式包 · 变动窗口不能当全量库存或输出缺货预警',async t=>{
+  const page=await open(t,{read(path,params){
+    if(path==='/api/trade/stock')return {jackyun:{...snapshot,rows:stock}}
+    return fixture(path,params)
+  }})
+  await visible(page,'未取得完整库存，查看详情')
+  await click(page,/^库存总表/)
+  await page.getByText(/仅列出变动记录/).waitFor()
+  assert.equal(await page.getByRole('table',{name:'库存总表'}).count(),0)
+  assert.equal(await page.getByRole('button',{name:/库存预警/}).count(),0)
 })

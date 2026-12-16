@@ -10,7 +10,23 @@
 .lf-root th{position:sticky;top:0}
 .lf-root .fx-caption{overflow-wrap:anywhere;font-size:13px;line-height:1.7}
 .lf-root .btn-soft{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.lf-sources,.lf-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:0 20px 16px}
+.lf-source{display:grid;gap:6px;text-align:left;border:1px solid var(--line);border-radius:9px;padding:12px 15px}
+.lf-source:hover{border-color:#93bcad}
+.lf-source[aria-pressed=true]{background:#f2f9f5;border-color:var(--pine);color:var(--pine)}
+.lf-source>span{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
+.lf-source .tag{white-space:normal}
+.lf-stats{grid-template-columns:repeat(3,minmax(0,1fr));padding-bottom:0}
+.lf-stats span{color:var(--muted);font-size:13px}
+.lf-stats b{display:block;color:var(--ink);font-size:18px;overflow-wrap:anywhere}
+.lf-reference .panel-head h2{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.lf-root summary{color:var(--pine)}
 @media(max-width:650px){
+  .lf-sources,.lf-stats{padding-inline:13px;gap:8px}
+  .lf-source{padding:9px;align-content:start;font-size:13px}
+  .lf-source>span{display:grid;align-content:start;justify-items:start}
+  .lf-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lf-stats span:last-child{grid-column:1/-1}
   .lf-root .lf-form,.lf-root .lf-page,.lf-root .fx-caption{padding-inline:13px}
   .lf-root .fx-actions{display:flex;flex-wrap:wrap}
   .lf-root .fx-actions>input{flex:1 1 150px;min-width:0}

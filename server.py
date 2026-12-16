@@ -976,6 +976,11 @@ def route(environ):
             db.commit()
             audit_log.event(db,environ,"ok",value)
         result = json_bytes(value)
+    if method == 'GET' and path == '/api/trade/stock' and 'jackyun' in value:
+        headers.extend([('Cache-Control', 'private, no-store'), ('Vary', 'Cookie, Accept-Encoding')])
+        if len(result) > 4096 and re.search(r'(?:^|,)\s*gzip\s*(?:,|$)', environ.get('HTTP_ACCEPT_ENCODING',''), re.I):
+            result = gzip.compress(result, compresslevel=3, mtime=0)
+            headers.append(('Content-Encoding', 'gzip'))
     retired=environ.pop('center.retire',None)
     if retired:
         try:

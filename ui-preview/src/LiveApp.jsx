@@ -5,6 +5,7 @@ import {Overview,clientRoute} from './LiveOverview.jsx'
 import {adTarget,nextScope} from './viewScope.js'
 import {Ads} from './Ads.jsx'
 import {LiveTrade as Trade} from './LiveTrade.jsx'
+import {pullPlanSummary} from './liveFinance.js'
 import {LiveFinance as Finance} from './LiveFinance.jsx'
 import {stockView,hotCheckText} from './liveTrade.js'
 import {ContractPanel} from './ContractPanel.jsx'
@@ -20,7 +21,7 @@ const pages=[
  ['投放账户','消耗与余额 日耗核对 千川',{page:'ads',view:'accounts'}],
  ['开团管理','排期 认领 日历',{page:'trade',view:'groups'}],
  ['订单明细','销售 销售单',{page:'trade',view:'orders'}],
- ['商品与库存','商品资料 仓库 货号 分仓 库存管理',{page:'trade',view:'stock'}],
+ ['商品与库存','商品资料 仓库 货号 分仓 库存管理 库存总表 库存预警',{page:'trade',view:'stock'}],
  ['客户应收','应收应付 台账 财务 逾期',{page:'finance',view:'receive'}],
  ['品牌应付','应付原单 品牌原单对账',{page:'finance',view:'pay'}],
  ['客户资金','预存 垫款回款',{page:'finance',view:'funds'}]
@@ -98,7 +99,8 @@ function Preferences({session,close,open}){
    <div><h3>正式账套</h3><p>业务页面通过 ERP API 查询已同步的数据。{session.agent_feed&&'返点试算仅在本页保留，不入账。'}</p></div>
    <div><h3>同步记录</h3>{loading?'正在读取…':error?<Button onClick={retry}>重新读取</Button>:data?.live_sources?.map((s,i)=><p className="feed-row" key={i}><b>{s.name||s.channel}</b><span>{s.state||(s.ok===false?'同步异常':'未报告')} · {s.as_of||s.attempted_at||'无同步时间'}
     {s.hot_check&&<small> · 锁定量复核 {s.hot_check.attempted_at} · {s.hot_check.checked_barcodes}/{s.hot_check.total_barcodes} 个活跃条码 {s.hot_check.reason}</small>}
-    {s.channel==='supplier'&&s.as_of&&s.attempted_at&&<small> · 本轮尝试 {s.attempted_at}</small>}</span></p>)}</div>
+    {s.channel==='supplier'&&s.as_of&&s.attempted_at&&<small> · 本轮尝试 {s.attempted_at}</small>}
+    {s.channel==='supplier'&&pullPlanSummary(s.pull_plan)&&<small> · {pullPlanSummary(s.pull_plan).label}</small>}</span></p>)}</div>
    {session.can_manage_contracts&&<Button onClick={()=>open('contracts')}>返点合同</Button>}
    <Button onClick={()=>open('helper')}>业务助手</Button>
   </div>
@@ -186,7 +188,18 @@ export function App({session,adsError}){
  }
  useLayoutEffect(()=>{if(route.restore)window.scrollTo(0,route.restore)},[route])
  function primary(r){if(r.page==='ads')setDirectory(directoryDefault);go(r)}
- const props={route,go,day,setDay,tradeDay,toast,last,scopeClient,clearClient,session}
+ // Share one in-memory read between the dashboard and its inventory drill-down.
+ // Leaving both screens releases the snapshot. No business data is persisted.
+ const needsStock=(page==='home'&&adAccess)||(page==='trade'&&route.view==='stock')
+ const stock=useRead(needsStock?'/api/trade/stock?include_jackyun=1':'')
+ const [threshold,setThreshold]=useState(10)
+ const received=useRef(0)
+ useEffect(()=>{if(stock.data)received.current=Date.now()},[stock.data])
+ useEffect(()=>{
+   if(stock.data&&Date.now()-received.current>60000)stock.retry()
+ },[page])
+ const inventory={...stock,threshold,setThreshold}
+ const props={route,go,day,setDay,tradeDay,toast,last,scopeClient,clearClient,session,inventory}
  const business={...props,day:tradeDay,setDay:setTradeDay}
  const menu=nav.filter(([page])=>page!=='ads'||adAccess).map(([key,label,Icon])=><button key={key} aria-current={page===key?'page':undefined} className={'rail-btn '+(page===key?'on':'')} onClick={()=>primary({page:key})}><Icon size={19}/>{label}</button>)
  return <>

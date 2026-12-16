@@ -36,6 +36,54 @@ function assertValidKind(kind) {
   }
 }
 
+const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+const stampPattern = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/
+const stamp = value => typeof value === 'string' && stampPattern.test(value) ? value : ''
+
+export function evidenceStatus(data, filtered=false, scoped=false) {
+  const {state,sync_error,total,attempted_at,observed_at}=data
+  // The API already returns Beijing wall time. Do not reinterpret it in the browser's timezone.
+  if (state==='unconfigured') return {label:'尚未接入',tone:'gray',stamp:''}
+  if (sync_error || state==='error') {
+    const kept = state==='ready' || state==='stale'
+    const base = sync_error==='pending' ? '待续采' : sync_error==='upstream_null' ? '同步异常 0030099009' : '同步失败'
+    return {label:kept?base+' · 保留历史':base,tone:'amber',stamp:stamp(attempted_at)}
+  }
+  const time=stamp(attempted_at)||stamp(observed_at)
+  if (state==='stale') return {label:'历史数据',tone:'amber',stamp:time}
+  if (total===0) return {label:filtered||scoped?'无匹配':'本期无记录',tone:'gray',stamp:time}
+  // The server matches substrings, scoped pages additionally require an exact unit name.
+  return {label:scoped?'已同步':(filtered?'匹配 ':'')+total+' 条',tone:'green',stamp:time}
+}
+
+export function pullPlanSummary(plan) {
+  if (!Array.isArray(plan?.times) || !plan.times.length ||
+      !plan.times.every(t=>typeof t==='string' && timePattern.test(t)) ||
+      !stamp(plan.until) || typeof plan.expired!=='boolean' || typeof plan.overdue!=='boolean') return null
+  if (plan.expired) return {label:'采集已到期 · '+plan.until+' 后停止更新', warning:true}
+  const next = stamp(plan.next_at)
+  if ((plan.next_at && !next) || next>plan.until) return null
+  const time = next ? '下次计划 '+next.slice(0,16) : '截止前已无剩余计划'
+  const hours = '每天 '+plan.times.join('、')+' · 截至 '+plan.until
+  return {label:(plan.overdue?'采集延迟 · ':'')+time, hours, warning:plan.overdue || !next}
+}
+
+// The sales source is a separate reference, never an ERP receivable or payment.
+export function completedSales(data) {
+  if (data?.source!=='jackyun') throw Error('Invalid sales source')
+  if (data.state==='unavailable') return {state:'unavailable'}
+  const {summary,completed}=data
+  if (!['ready','stale'].includes(data.state) || !stamp(data.start) || !stamp(data.end) ||
+      !stamp(data.observed_at) || data.start>data.end ||
+      ![summary,completed].every(s=>isNonNegativeSafeInteger(s?.orders) &&
+        isNonNegativeSafeInteger(s.lines) && s.orders<=s.lines && !!s.orders===!!s.lines) ||
+      completed.orders>summary.orders || completed.lines>summary.lines ||
+      !isNonNegativeSafeInteger(completed.unknown_sales) || completed.unknown_sales>completed.lines ||
+      (completed.unknown_sales ? completed.sale_cents!==null : !isNonNegativeSafeInteger(completed.sale_cents)))
+    throw Error('Invalid sales summary')
+  return data
+}
+
 export function evidenceURL(kind, q = '', offset = 0) {
   assertValidKind(kind);
 

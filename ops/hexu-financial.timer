@@ -1,8 +1,8 @@
 [Unit]
-Description=Check Jackyun finance each morning (Beijing)
+Description=Check Jackyun finance three times a day (Beijing)
 
 [Timer]
-OnCalendar=*-*-* 08:35:00 Asia/Shanghai
+OnCalendar=*-*-* 08,14,20:35:00 Asia/Shanghai
 Persistent=false
 Unit=hexu-financial.service
 

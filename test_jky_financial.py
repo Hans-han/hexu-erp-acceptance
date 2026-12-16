@@ -3,6 +3,7 @@ from copy import deepcopy
 import datetime as dt
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -69,6 +70,36 @@ class FinanceSnapshotTest(unittest.TestCase):
         result=finance.refresh_current(self.file,settings,fetch)
         self.assertLessEqual(len(self.requests),finance.MAX_CALLS)
         return result
+
+    def test_pull_plan_uses_beijing_slots_grace_and_hard_expiry(self):
+        def plan(now, prior=None, times='08:35,14:35,20:35'):
+            return finance.pull_plan(times,'2026-01-06 23:59:59',dt.datetime.fromisoformat(now),prior)
+        self.assertIsNone(plan('2026-01-05 07:00', times='24:01'))
+        self.assertIsNone(plan('2026-01-05 07:00', times='20:35,08:35'))
+        self.assertIsNone(plan('2026-01-05 07:00', times='08:35,08:35'))
+        prev='2026-01-04 20:35:37'
+        self.assertTrue(plan('2026-01-05 07:00')['overdue'])
+        self.assertFalse(plan('2026-01-05 08:49:59',prev)['overdue'])
+        self.assertTrue(plan('2026-01-05 08:50',prev)['overdue'])
+        self.assertEqual(plan('2026-01-05 08:35')['next_at'],'2026-01-05 14:35:00')
+        self.assertEqual(plan('2026-01-05 23:55')['next_at'],'2026-01-06 08:35:00')
+        self.assertIsNone(plan('2026-01-06 20:35')['next_at'])
+        self.assertTrue(plan('2026-01-07 00:01')['expired'])
+        self.assertFalse(plan('2026-01-07 00:01')['overdue'])
+
+    def test_failed_balance_query_does_not_imply_a_missed_run(self):
+        self.now.return_value=dt.datetime(2026,1,5,8,36)
+        self.monthly(dict(customer_balance=finance.UpstreamNullError(),supplier_balance=0,payable=0,sales=0))
+        with patch.dict(os.environ,ERP_JKY_FINANCE_TIMES="08:35,14:35,20:35",
+                        ERP_JKY_FINANCE_UNTIL="2026-01-06 23:59:59"):
+            data=self.read()
+            self.assertFalse(data['pull_plan']['overdue'])
+            self.assertEqual(data['sync_error'],'upstream_null')
+            self.assertIsNone(data['total'])
+            self.assertEqual(self.read('sales')['total'],0)
+            self.now.return_value=dt.datetime(2026,1,5,15)
+            self.assertTrue(self.read('sales')['pull_plan']['overdue'])
+            self.assertEqual(len(self.requests),4)
 
     def test_month_budget_preserves_complete_categories_and_retries_pending(self):
         counts=dict(customer_balance=100,supplier_balance=100,payable=600,sales=200)

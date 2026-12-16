@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react'
-import {Button, DayPick, Drawer, Tabs, Tag, money} from './ui.jsx'
+import {Button, DayPick, Drawer, Tabs, Tag, money, number} from './ui.jsx'
 import {api} from './liveApi.js'
-import {evidencePage, evidenceURL, ledgerRows, sumCents, selectFunds, validatedDetail} from './liveFinance.js'
+import {completedSales, evidencePage, evidenceStatus, evidenceURL, ledgerRows, pullPlanSummary, sumCents, selectFunds, validatedDetail} from './liveFinance.js'
 import {financeSyncNotice} from '../../static/finance-evidence.js'
 import './finance.css'
 import './liveFinance.css'
@@ -11,19 +11,19 @@ const evidenceLabels={sales:'销售财务单',payable:'供应商应付单',custo
 const cash=v=>Number.isSafeInteger(v)?money(v):'—'
 
 // Keep payload and request together. Never render a response under another party or date.
-function useRead(url, validate) {
+function useRead(url, validate, revision=0) {
   const [n, setN]=useState(0)
   const [result, setResult]=useState(null)
   useEffect(()=>{
     const request=new AbortController()
     api(url,{signal:request.signal}).then(data=>{
-      if(!request.signal.aborted)setResult({url,n,data:validate(data)})
+      if(!request.signal.aborted)setResult({url,n,revision,data:validate(data)})
     }).catch(error=>{
-      if(!request.signal.aborted)setResult({url,n,error:error?.status===403?'当前账号无权查看此项。':'未能读取有效记录，请重试。'})
+      if(!request.signal.aborted)setResult({url,n,revision,error:error?.status===403?'当前账号无权查看此项。':'未能读取有效记录，请重试。'})
     })
     return ()=>request.abort()
-  },[url,n])
-  const current=result?.url===url&&result.n===n?result:null
+  },[url,n,revision])
+  const current=result?.url===url&&result.n===n&&result.revision===revision?result:null
   return {...current,loading:!current,reload:()=>setN(v=>v+1)}
 }
 
@@ -54,12 +54,12 @@ function LedgerDetail({item, side, close}) {
   </Drawer>
 }
 
-function Ledger({pay,scope}) {
+function Ledger({pay,scope,revision}) {
   const [q,setQ]=useState('')
   const [status,setStatus]=useState('')
   const [item,show]=useState(null)
   const side=pay?'ap':'ar', verb=pay?'付':'收'
-  const request=useRead('/api/trade/settlements?side='+side, data=>ledgerRows(data.rows))
+  const request=useRead('/api/trade/settlements?side='+side, data=>ledgerRows(data.rows),revision)
   const rows=ledgerRows(request.data||[],scope,q,status)
   return <section className="panel">
     <div className="panel-head fx-filters">
@@ -69,11 +69,10 @@ function Ledger({pay,scope}) {
         <select aria-label="台账状态" value={status} onChange={e=>setStatus(e.target.value)}>
           <option value="">全部状态</option><option value="open">未结清</option><option value="closed">余额为零</option><option value="credit">负余额</option>
         </select>
-        <Button kind="link" onClick={request.reload}>刷新台账</Button>
       </div>
     </div>
     <ReadState request={request}/>
-    {request.data&&(!rows.length?<p className="fx-caption">{scope||q||status?'没有符合条件的往来单位。':'尚未登记往来台账。'}销售单不自动计作应{verb}款。</p>:<>
+    {request.data&&(!rows.length?<p className="fx-caption">{scope||q||status?'没有符合条件的往来单位。':'尚未登记往来台账。'}此处只汇总 ERP 已登记的订单及收付款。销售单不自动计作应{verb}款。</p>:<>
       <p className="fx-caption">{rows.length} 家 · 应{verb} {cash(sumCents(rows,'total'))} · 已{verb} {cash(sumCents(rows,'paid'))} · 未{verb}余额 {cash(sumCents(rows,'balance'))}</p>
       <div className="table-wrap"><table aria-label="ERP 往来台账">
         <thead><tr><th>{pay?'上游品牌':'下游客户'}</th><th className="num">团次</th><th className="num">应{verb}</th><th className="num">已{verb}</th><th className="num">余额</th><th>操作</th></tr></thead>
@@ -88,18 +87,14 @@ function EvidenceRows({data,scope,offset,jump,query,openSettings}) {
   const {kind,observed_at,start,end,state,bill_source,limit,total,next_offset,sync_error}=data
   const balance=kind.endsWith('_balance'), payable=kind==='payable'
   const name=evidenceLabels[kind]
-  const balanceKind=payable?'supplier_balance':'customer_balance'
-  const balanceFailed=!balance&&Array.isArray(data.failed_kinds)&&data.failed_kinds.includes(balanceKind)
-  const balancePending=balanceFailed&&data.pending_kinds?.includes(balanceKind)
   if(state==='unconfigured')return <p className="fx-caption">尚未接入{name}同步记录。<Button kind="link" onClick={openSettings}>查看连接状态</Button></p>
   if(state==='error')return <p role="alert" className="fx-caption lf-warn">{name}{sync_error==='pending'?'待续采':'同步异常'}。{financeSyncNotice(data)}<Button kind="link" onClick={openSettings}>查看连接状态</Button></p>
   // Server search covers company, unit and bill number. Keep only exact unit names in scoped mode.
   const rows=scope?data.rows.filter(r=>r.unit===scope):data.rows
   return <>
-    {balanceFailed&&<p className="fx-caption lf-warn" role="status">{evidenceLabels[balanceKind]}{balancePending?'待续采':'最近一次同步失败'}。请单独核对余额，原单数量无法证明欠款金额。</p>}
     {(sync_error||state==='stale')&&<p className="fx-caption lf-warn" role="alert">{sync_error?financeSyncNotice(data):'同步延迟，下列记录只供历史核对。'}</p>}
     <p className="fx-caption">{balance?'余额月份':payable?'单据日期':'创建时间'} {start}{end!==start?' 至 '+end:''}{bill_source?' · 来源代码 '+bill_source:''} · {sync_error?'上次成功同步于':'同步于'} {observed_at}（北京）</p>
-    {!rows.length?<p className="fx-caption">{scope&&total?'本页没有同名往来单位。':query||scope?'没有匹配记录。':'本期查询返回 0 条记录。'}不能据此认定欠款为零。</p>:<>
+    {!rows.length?<p className="fx-caption">{offset>=total&&offset>0?'数据已更新，请返回首页。':scope&&total?'本页没有同名往来单位。':query||scope?'没有匹配记录。':sync_error||state==='stale'?'上次成功同步的区间内没有记录。':'本期查询返回 0 条记录。'}不能据此认定欠款为零。</p>:<>
       <div className="table-wrap"><table aria-label={name}>
         <thead><tr><th>往来单位 / 公司</th><th>{balance?'月份':'单号 / 日期'}</th>
           {!balance&&<th>单据 / 核销</th>}
@@ -113,7 +108,7 @@ function EvidenceRows({data,scope,offset,jump,query,openSettings}) {
           {balance&&<td className="num">{cash(r.available_cents)}</td>}
         </tr>)}</tbody>
       </table></div>
-      <p className="fx-caption">{balance?'余额按月列示，不跨月相加。':'原单金额不能证明已收款或已付款。'}缺失金额标为「—」。</p>
+      <p className="fx-caption">{balance?'余额按月列示，不跨月相加。':'原单金额不能证明已收款或已付款。'}「—」表示金额缺失。</p>
     </>}
     {(total>0||offset>0)&&<div className="lf-page">
       <span>{scope?'本页同名单位 '+rows.length+' 条':'共 '+total+' 条'} · 第 {1+Math.floor(offset/limit)} 页</span>
@@ -123,23 +118,49 @@ function EvidenceRows({data,scope,offset,jump,query,openSettings}) {
   </>
 }
 
-function Evidence({pay,scope,openSettings}) {
+function SyncButton({kind,request,selected,choose,query,scope}){
+  const status=request.data ? evidenceStatus(request.data,!!query,!!scope)
+    : request.loading ? {label:'读取中…',tone:'gray'} : {label:'读取失败',tone:'amber'}
+  return <button type="button" className="lf-source" aria-pressed={selected} aria-label={evidenceLabels[kind]}
+    aria-describedby={'lf-status-'+kind} onClick={choose}>
+    <b>{evidenceLabels[kind]}</b>
+    <span id={'lf-status-'+kind}>
+      <Tag tone={status.tone}>{status.label}</Tag>
+      {status.stamp&&<small>{request.data.attempted_at?'最近尝试':'同步于'} {status.stamp}</small>}
+    </span>
+  </button>
+}
+
+function useEvidence(kind,q,offset,revision) {
+  return useRead(evidenceURL(kind,q,offset),data=>evidencePage(data,kind,offset),revision)
+}
+
+function Evidence({pay,scope,openSettings,revision}) {
   const options=pay?['payable','supplier_balance']:['sales','customer_balance']
   const [kind,choose]=useState(options[0])
   const [text,setText]=useState('')
   const [query,setQuery]=useState('')
   const [offset,jump]=useState(0)
-  const url=evidenceURL(kind,scope||query,offset)
-  const request=useRead(url,data=>evidencePage(data,kind,offset))
+  const bills=useEvidence(options[0],scope||query,kind===options[0]?offset:0,revision)
+  const balances=useEvidence(options[1],scope||query,kind===options[1]?offset:0,revision)
+  const request=kind===options[0]?bills:balances
+  const plan=pullPlanSummary(request.data?.pull_plan)
   function search(e){
     e.preventDefault()
-    if(query===text.trim()&&!offset)request.reload()
+    if(query===text.trim()&&!offset){bills.reload();balances.reload()}
     jump(0);setQuery(text.trim())
   }
   return <section className="panel">
     <div className="panel-head fx-filters">
-      <h2>吉客云财务 <Tag tone="green">只读</Tag></h2>
-      <div className="row">{options.map(k=><Button key={k} aria-pressed={k===kind} kind={k===kind?'soft':'plain'} onClick={()=>{choose(k);jump(0)}}>{evidenceLabels[k]}</Button>)}</div>
+      <h2>吉客云财务 <Tag>只读 · 北京时间</Tag></h2>
+      {plan&&<div className={'row sub'+(plan.warning?' lf-warn':'')} role={plan.warning?'alert':'status'}>
+        <span>{plan.label}</span>
+        {plan.hours&&<details><summary>采集时间</summary>{plan.hours}</details>}
+      </div>}
+    </div>
+    <div className="lf-sources" role="group" aria-label="吉客云同步结果">
+      {options.map((k,i)=><SyncButton key={k} kind={k} request={i===0?bills:balances} selected={k===kind}
+        choose={()=>{choose(k);jump(0)}} query={query} scope={scope}/>)}
     </div>
     <form className="lf-form" onSubmit={search}>
       {scope?<span>仅列出同名往来单位，客户归属需核实。</span>:<>
@@ -147,11 +168,38 @@ function Evidence({pay,scope,openSettings}) {
         <button className="btn btn-primary" type="submit">查询</button>
         {query&&<Button onClick={()=>{jump(0);setText('');setQuery('')}}>清空</Button>}
       </>}
-      <Button kind="link" onClick={request.reload}>重新读取</Button>
     </form>
     <ReadState request={request}/>
     {!scope&&query&&<p className="fx-caption">已查询「{query}」</p>}
     {request.data&&<EvidenceRows {...{scope,query,offset,jump,openSettings}} data={request.data}/>}
+  </section>
+}
+
+function SalesReference({day,go,revision}) {
+  const params=new URLSearchParams({source:'jackyun',view:'evidence',scope:'all',group:'status',until:day})
+  const request=useRead('/api/trade/orders?'+params,completedSales,revision)
+  const {data}=request
+  const done=data?.completed
+  return <section className="panel lf-reference" aria-label="分销销售参考">
+    <div className="panel-head">
+      <h2>分销销售参考 <Tag>不计入应收或实收</Tag></h2>
+      <Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>查看全部订单明细 →</Button>
+    </div>
+    <ReadState request={request}/>
+    {data?.state==='unavailable'&&<p className="fx-caption">吉客云销售单尚无可用快照。</p>}
+    {done&&<>
+      <div className="lf-stats">
+        <span>全部订单（含取消）<b>{number(data.summary.orders)} 单</b></span>
+        <span>已完成订单<b>{number(done.orders)} 单</b></span>
+        <span>已完成商品销售金额<b>{done.lines?cash(done.sale_cents):'—'}</b></span>
+      </div>
+      <p className="fx-caption">
+        {data.state==='stale'&&<Tag tone="amber">销售同步延迟</Tag>}
+        全账套下单截至 {day}，仅含 {data.start} 至 {data.end} 修改的订单（北京）。
+        {data.excluded_orders>0&&<>另有 {number(data.excluded_orders)} 单未列入快照。</>}
+        {!done.lines?'本范围内没有已完成订单。':done.unknown_sales>0&&<>有 {number(done.unknown_sales)} 行未提供商品销售金额，合计暂缺。</>}
+      </p>
+    </>}
   </section>
 }
 
@@ -178,7 +226,7 @@ function Funds({day,scope,credit}) {
       </div>
     </div>
     <ReadState request={request}/>
-    {request.data&&(!rows.length?<p className="fx-caption">{scope||query?'当前筛选下没有匹配记录。':'截至所选日期还没有登记'+label+'记录。'}{advances?'广告消耗不能证明已垫款。':''}</p>:<>
+    {request.data&&(!rows.length?<p className="fx-caption">{scope||query?'当前筛选下没有匹配记录。':'截至所选日期还没有登记'+label+'记录。'}{advances?'此处需要 ERP 已登记的垫款单及回款流水。广告消耗不能证明已垫款。':deposits?'此处只显示 ERP 已登记的到账流水。':'此处需要已生效的授信额度或已登记的垫款。'}</p>:<>
       <p className="fx-caption">{rows.length} 条 · 截至 {day}
         {advances&&<> · 累计垫款 {cash(sumCents(rows,'amount'))} · 待收本金 {cash(sumCents(rows,'remaining'))}</>}
         {deposits&&<> · 累计到账 {cash(sumCents(rows,'amount'))} · 未分配 {cash(sumCents(rows,'remaining'))}</>}
@@ -204,20 +252,26 @@ function Funds({day,scope,credit}) {
 }
 
 export function LiveFinance({route,go,day,setDay,scopeClient,clearClient,session,openSettings}) {
+  const [revision,refresh]=useState(0)
   const view=views.some(([k])=>route.view===k)?route.view:'receive'
   const pay=view==='pay',funds=view==='funds'
   const scope=pay?'':scopeClient||''
   const credit=['admin','finance'].includes(session.role)
   return <div className="stack fx-root lf-root">
     <div className="page-heading"><h1>财务</h1>
-      {funds?<DayPick label="财务截至日期" min="2000-01-01" day={day} setDay={setDay} max={session.today}/>:<span className="sub">ERP 当前台账 · 吉客云按同步期间列示</span>}
+      {funds?<DayPick label="财务截至日期" min="2000-01-01" day={day} setDay={setDay} max={session.today}/>:
+        <div className="row"><span className="sub">仅重读已同步记录，不触发平台采集</span>
+          <Button onClick={()=>refresh(n=>n+1)}>重新读取</Button>
+        </div>}
     </div>
     <Tabs label="财务视图" options={views} value={view} onChange={v=>go({page:'finance',view:v})}/>
     {scope&&<div className="row"><Button kind="soft" onClick={clearClient} aria-label="清除客户范围">{scope} ×</Button><span className="sub">按名称完全匹配</span></div>}
     {pay&&scopeClient&&<p className="sub">按品牌显示全部供应商，广告客户筛选不适用于此页。</p>}
     {funds?<Funds key={scope} {...{scope,day,credit}}/>:<React.Fragment key={view+'-'+scope}>
-      <Ledger pay={pay} scope={scope}/>
-      {(session.agent_feed||credit)&&(scope.length<=100?<Evidence pay={pay} scope={scope} openSettings={openSettings}/>:<p className="sub">客户名称超过吉客云检索长度。请清除客户范围后按单号查询。</p>)}
+      {!(session.agent_feed||credit)?<p className="sub">当前岗位可查 ERP 台账，未授权查看吉客云财务单和余额。</p>:
+        scope.length<=100?<Evidence {...{pay,scope,openSettings,revision}}/>:<p className="sub">客户名称超过吉客云检索长度。请清除客户范围后按单号查询。</p>}
+      <Ledger {...{pay,scope,revision}}/>
+      {!pay&&!scope&&(session.agent_feed||session.role==='admin')&&<SalesReference {...{day,go,revision}}/>}
     </React.Fragment>}
   </div>
 }

@@ -78,6 +78,29 @@ class PreviewSuite(unittest.TestCase):
             paths[path] = WEB / path[len(ENTRY):]
         return paths
 
+    def test_inventory_summary_compression_is_private_and_optional(self):
+        import jackyun_report
+        from test_inventory_catalog import seed
+        path='/api/trade/stock'
+        query='include_jackyun=1'
+        stock=self.feed.parent/'stock.json'
+        jackyun_report.publish(stock,seed(100))
+        with patch.dict(os.environ,ERP_JKY_INVENTORY_FILE=str(stock)):
+            viewer=self.login('reader')
+            def read(browser,accept):
+                return self.get(path,browser,QUERY_STRING=query,HTTP_ACCEPT_ENCODING=accept)
+            self.assertEqual(read(None,'gzip')[0],401)
+            status,headers,raw=read(viewer,'gzip;q=0')
+            self.assertEqual(status,200)
+            self.assertNotIn('Content-Encoding',headers)
+            self.assertEqual(len(json.loads(raw)['jackyun']['rows']),100)
+            status,headers,packed=read(viewer,'br, gzip')
+            self.assertEqual(headers['Content-Encoding'],'gzip')
+            self.assertIn('no-store',headers['Cache-Control'])
+            self.assertIn('Cookie',headers['Vary'])
+            self.assertLess(len(packed),len(raw))
+            self.assertEqual(gzip.decompress(packed),raw)
+
     def test_anonymous_login_hint_and_protected_assets(self):
         status, headers, body = self.get(ENTRY)
         self.assertEqual(status, 401)

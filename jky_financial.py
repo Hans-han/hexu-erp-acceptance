@@ -540,7 +540,41 @@ def _fold(s):
     return unicodedata.normalize('NFKC',s).strip().casefold()
 
 
-def read(path,query):
+def pull_plan(times, until, now, attempted_at):
+    """Beijing wall-clock plan. Only an actual new batch counts as a run."""
+    if not isinstance(times, str) or not times or not until:
+        return None
+    labels = times.split(',')
+    if len(labels) > 8 or labels != sorted(set(labels)) or not all(
+            re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', t) for t in labels):
+        return None
+    try:
+        expiry = _time(until)
+        attempted = _time(attempted_at) if attempted_at is not None else None
+    except ValueError:
+        return None
+    # Include yesterday's evening run before the morning one, and tomorrow
+    # after the final run. Allow the timer and a bounded sync 15 minutes.
+    slots = [dt.datetime.combine(now.date() + dt.timedelta(days=delta), dt.time.fromisoformat(t))
+             for delta in (-1, 0, 1) for t in labels]
+    upcoming = next((t for t in slots if now < t <= expiry), None)
+    due = next((t for t in reversed(slots) if t <= now - dt.timedelta(minutes=15)), None)
+    return dict(times=labels, until=until, next_at=upcoming.strftime(TIME) if upcoming else None,
+                expired=now > expiry,
+                overdue=now <= expiry and due is not None and (not attempted or attempted < due))
+
+
+def read(path, query):
+    page = _read_page(path, query)
+    if path:
+        plan = pull_plan(os.getenv('ERP_JKY_FINANCE_TIMES'), os.getenv('ERP_JKY_FINANCE_UNTIL'),
+                         _now(), page.get('batch_attempted_at'))
+        if plan:
+            page['pull_plan'] = plan
+    return page
+
+
+def _read_page(path,query):
     """Page through a previously normalized local file. The caller enforces identity and roles."""
     if (type(query) is not dict or set(query)-{'source','view','kind','q','offset'} or
         query.get('source','jackyun')!='jackyun' or query.get('view','finance')!='finance' or

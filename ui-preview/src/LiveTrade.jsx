@@ -1,6 +1,7 @@
 import React, {useEffect, useMemo, useState} from 'react'
 import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
-import {api} from './liveApi.js'
+import {api, useRead as useEndpoint} from './liveApi.js'
+import {StockOverview} from './StockOverview.jsx'
 import {GroupEditor, StockTrial} from './GroupEditor.jsx'
 import {confirmGroupChange, stageName} from './groupChange.js'
 import {statuses} from '../../static/order-reader.js'
@@ -190,10 +191,12 @@ function StockStatusFilter({ mode, onChange, stats }) {
 
 const rawQty = value => value == null || value === '' ? '未提供' : String(value);
 
-function StockTable({ data, initial, go, canReadOrders }) {
+function StockTable({ data, initial, go, canReadOrders, threshold, setThreshold }) {
   const [q, setQ] = useState(initial?.q || '');
   const [warehouseId, setWarehouseId] = useState(initial?.warehouseId || '');
   const [mode, setMode] = useState('all');
+  const [details, setDetails] = useState(false);
+  const [status, setStatus] = useState('total');
   const [excludeTest, setExcludeTest] = useState(false);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState(null);
@@ -205,8 +208,10 @@ function StockTable({ data, initial, go, canReadOrders }) {
     return stockView({jackyun:{kind:'inventory',rows:match.row ? [match.row] : []}});
   }, [match, data, q, warehouseId, mode, excludeTest]);
 
+  const canSummarize = !target && view.state === 'ready' && !view.partial;
+  const summary = canSummarize && !details;
   const sortedRows = useMemo(() => {
-    if (view.state !== 'ready') return [];
+    if (summary || view.state !== 'ready') return [];
     return [...view.rows].sort((a, b) => {
       const qa = parseUseQty(a.useQuantity);
       const qb = parseUseQty(b.useQuantity);
@@ -215,7 +220,7 @@ function StockTable({ data, initial, go, canReadOrders }) {
       if (qb === null) return -1;
       return qb - qa;
     });
-  }, [view.state, view.rows]);
+  }, [summary, view.state, view.rows]);
 
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -226,13 +231,14 @@ function StockTable({ data, initial, go, canReadOrders }) {
 
   const observedAt = data?.jackyun?.observed_at || '';
   const asOf = Date.parse((data?.jackyun?.end || '').replace(' ', 'T') + '+08:00');
-  const stale = !Number.isFinite(asOf) || Date.now()-asOf > 4*3600000;
-  const hasFilter = Boolean(q.trim() || warehouseId || excludeTest || mode !== 'all');
+  const stale = !Number.isFinite(asOf) || asOf>Date.now() || Date.now()-asOf > 4*3600000;
+  const hasFilter = Boolean(q.trim() || warehouseId || excludeTest || mode !== 'all' || status !== 'total');
 
   const clearFilters = () => {
     setQ('');
     setWarehouseId('');
     setMode('all');
+    setStatus('total');
     setExcludeTest(false);
     setPage(1);
   };
@@ -244,10 +250,14 @@ function StockTable({ data, initial, go, canReadOrders }) {
     <section className="panel lt-inventory">
       <div className="panel-head">
         <div>
-          <h2>吉客云库存明细</h2>
-          <div className="sub">{view.partial?'仅列出变动记录':'库存快照'} · {time(data?.jackyun?.end)}（北京） · 同步于 {time(observedAt)}</div>
+          <h2>{summary?'吉客云库存总表':'吉客云库存明细'}</h2>
+          <div className="sub">{view.partial?'仅列出变动记录':'库存快照'} · {time(data?.jackyun?.end)}（北京）<span className="lt-synced"> · 同步于 {time(observedAt)}</span></div>
         </div>
-        {!match && view.state === 'ready' && (
+        {canSummarize && <div className="seg" role="group" aria-label="库存视图">
+          <button type="button" aria-pressed={summary} onClick={()=>{setDetails(false);setMode('all');setPage(1)}}>按规格汇总</button>
+          <button type="button" aria-pressed={details} onClick={()=>{setDetails(true);setStatus('total');setPage(1)}}>分仓明细</button>
+        </div>}
+        {!summary && !match && view.state === 'ready' && (
           <div className="sub">
             共 {number(view.total)} 条 · 筛选 {number(view.rows.length)} 条
           </div>
@@ -265,7 +275,7 @@ function StockTable({ data, initial, go, canReadOrders }) {
       {view.state === 'ready' && data?.jackyun?.kind==='inventory' && <div
         className={'lt-window '+(data.jackyun.hot_check?.state==='complete'?'sub':'live-warn')}
         role="status">{hotCheckText(data.jackyun)}</div>}
-      {view.state === 'ready' && !target && <div className="sub lt-window">
+      {view.state === 'ready' && !target && !summary && <div className="sub lt-window">
         <span>{view.partial?'变动起点':'初始化'} {time(data.jackyun.start)}（北京）</span>
         <span>同一商品在不同仓库、不同规格分别计行。数量沿用吉客云原值，正品可用无需再减锁定。</span>
         {view.stats.currentMissing>0 && <span>当前库存未提供 {number(view.stats.currentMissing)} 条</span>}
@@ -310,10 +320,10 @@ function StockTable({ data, initial, go, canReadOrders }) {
 
       {view.testRows > 0 && <div className="sub lt-window">
         {excludeTest ? <>已按仓名排除 {number(view.testRows)} 条，其中可用大于 0 的有 {number(view.testPositive)} 条。</>
-          : <>可用大于 0 的记录中，{number(view.testPositive)} 条仓名含“测试”。</>}
-        只按名称筛选，仓库用途请另行核实。
+          : <>{number(view.stats.positive)} 条可用为正的明细中，有 {number(view.testPositive)} 条仓名含“测试”。</>}
+        仓库用途请另行核实。
       </div>}
-      {!target && view.state === 'ready' && <StockStatusFilter mode={mode} stats={view.stats}
+      {!target && !summary && view.state === 'ready' && <StockStatusFilter mode={mode} stats={view.stats}
         onChange={(value)=>{setMode(value);setPage(1)}}/>}
       {view.state === 'error' ? (
         <div className="empty">
@@ -321,6 +331,9 @@ function StockTable({ data, initial, go, canReadOrders }) {
         </div>
       ) : view.state === 'unavailable' ? (
         <div className="empty">暂无已同步的吉客云库存数据。</div>
+      ) : summary ? (
+        <StockOverview rows={view.rows} threshold={threshold} setThreshold={setThreshold}
+          select={setSelected} mode={status} setMode={setStatus} page={page} setPage={setPage}/>
       ) : match && !match.row ? null : pageRows.length === 0 ? (
         <div className="empty">{hasFilter ? '当前筛选条件下无匹配库存记录。' : '当前无库存记录。'}</div>
       ) : (
@@ -339,10 +352,10 @@ function StockTable({ data, initial, go, canReadOrders }) {
                 </tr>
               </thead>
               <tbody>
-                {pageRows.map((r) => {
+                {pageRows.map((r,i) => {
                   const uq = parseUseQty(r.useQuantity);
                   return (
-                    <tr key={stockRowKey(r)}>
+                    <tr key={stockRowKey(r)+':'+i}>
                       <td>
                         <div className="lt-item">{r.goodsName || '—'}</div>
                         <div className="sub lt-item">
@@ -467,10 +480,11 @@ function StockTable({ data, initial, go, canReadOrders }) {
   );
 }
 
-function Stock({route,go,refresh,retry,canReadOrders}){
-  const result=useRead(stockEndpoint,refresh)
-  if(!result?.data)return <section className="panel"><Loading result={result} retry={retry} name="库存"/></section>
-  return <StockTable key={route.groupItem?'bound:'+route.groupItem.sku:'search:'+(route.q||'')} data={result.data} go={go} initial={route} canReadOrders={canReadOrders}/>
+function Stock({route,go,inventory,canReadOrders}){
+  if(!inventory.data)return <section className="panel"><Loading result={inventory.loading?null:inventory} retry={inventory.retry} name="库存"/></section>
+  return <StockTable key={route.groupItem?'bound:'+route.groupItem.sku:'search:'+(route.q||'')}
+    data={inventory.data} go={go} initial={route} canReadOrders={canReadOrders}
+    threshold={inventory.threshold} setThreshold={inventory.setThreshold}/>
 }
 
 function Selection({day,refresh,retry,go}) {
@@ -629,12 +643,15 @@ function Groups(props) {
   </>
 }
 
-export function LiveTrade({route,go,day,setDay,scopeClient,session}) {
+export function LiveTrade({route,go,day,setDay,scopeClient,session,inventory:shared}) {
   const [refresh,setRefresh]=useState(0)
   const canReadOrders=session.agent_feed===true||session.role==='admin'
   const options=canReadOrders?views:views.filter(([key])=>key!=='orders')
   const view=options.some(([key])=>key===route.view)?route.view:'groups'
-  const props={route,go,day,setDay,session,canReadOrders,refresh,retry:()=>setRefresh(n=>n+1),initial:route.q||''}
+  const local=useEndpoint(!shared&&view==='stock'?stockEndpoint:'')
+  const [threshold,setThreshold]=useState(10)
+  const inventory=shared||{...local,threshold,setThreshold}
+  const props={route,go,day,setDay,session,canReadOrders,refresh,retry:view==='stock'?inventory.retry:()=>setRefresh(n=>n+1),initial:route.q||''}
   return <div className="stack hx-trade lt-trade">
     <div className="page-heading"><h1>分销</h1>
       <div className="row">
@@ -644,6 +661,6 @@ export function LiveTrade({route,go,day,setDay,scopeClient,session}) {
     </div>
     <Tabs label="分销视图" options={options} value={view} onChange={value=>go({page:'trade',view:value})}/>
     {scopeClient&&<p className="sub lt-scope">广告客户「{scopeClient}」未关联分销账套。分销数据单独查询，不按广告客户筛选。</p>}
-    {view==='orders'?<SaleLines key={props.initial} {...props}/>:view==='stock'?<Stock {...props}/>:<Groups key={JSON.stringify([props.initial,refresh])} {...props}/>}
+    {view==='orders'?<SaleLines key={props.initial} {...props}/>:view==='stock'?<Stock {...props} inventory={inventory}/>:<Groups key={JSON.stringify([props.initial,refresh])} {...props}/>}
   </div>
 }

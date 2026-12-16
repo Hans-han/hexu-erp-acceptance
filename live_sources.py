@@ -121,6 +121,8 @@ def status(who, demo, *, now=None):
             import jky_financial
             path=os.environ["ERP_JKY_FINANCE_FILE"]
             report=jky_financial.read(path,{"kind":"customer_balance"})
+            if report.get('pull_plan'):
+                details['pull_plan'] = report['pull_plan']
             available=report["available_kinds"]
             failed=set(report.get("failed_kinds",[]))
             pending=set(report.get("pending_kinds",[]))
@@ -172,6 +174,10 @@ def status(who, demo, *, now=None):
             return as_of,len(available),stale
         item=check("supplier","吉客云财务"," 类已同步资料",finance)
         item.update(details)
+        plan = details.get('pull_plan') or {}
+        if plan.get('expired') or plan.get('overdue'):
+            reason = '定时采集已到期' if plan.get('expired') else '未按计划更新'
+            item.update(ok=False, state=reason if item['state']=='已同步' else reason+' · '+item['state'])
     if agent_read.allowed(who, demo):
         check("qianchuan_spend","千川代理商日报","个账户",daily)
     return sources

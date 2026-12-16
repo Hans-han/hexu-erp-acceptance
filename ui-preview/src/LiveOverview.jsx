@@ -57,7 +57,7 @@ export function SummaryTable({day,go,list=clients,compact=false}){
 export function Metric({label,icon:Icon,tone,value,note,onClick}){
  return <button className="metric" onClick={onClick}><div><span className={'metric-icon '+tone}><Icon size={17}/></span>{label}<IconChevronRight className="mchev" size={15}/></div><strong>{value}</strong><span className="note">{note}</span></button>
 }
-export function Overview({day,setDay,tradeDay,go,last}){
+export function Overview({day,setDay,tradeDay,go,last,inventory}){
  const amount=cost(allIds,day),before=cost(allIds,shift(day,-1))
  const client=clients.find(c=>c.id===last?.client)
  const current=client&&(!last.account||client.accounts.some(a=>a.id===last.account))
@@ -81,7 +81,7 @@ export function Overview({day,setDay,tradeDay,go,last}){
   <div className="panel metrics" aria-label="全部客户汇总">
    <Metric icon={IconChartLine} tone="green" label="当日全域消耗" value={money(amount)} note={<>较前日 <Change value={growth(amount,before)}/></>} onClick={()=>go({page:'ads',view:'accounts'})}/>
    <Metric icon={IconUsers} tone="blue" label="投放客户" value={clients.length?<>{number(clients.length)}<small> 家</small></>:'—'} note={allIds.length?active+' / '+allIds.length+' 户有消耗':'当日暂无日报'} onClick={()=>go({page:'ads'})}/>
-   <LiveIndicators day={tradeDay} go={go}/>
+   <LiveIndicators day={tradeDay} go={go} inventory={inventory}/>
   </div>
   <div className="sub live-context">千川消耗按每日账户归属统计。销售单统计至 {tradeDay}，仅含吉客云最近同步的修改记录。库存取最新快照。{meta?.missing>0&&'有 '+meta.missing+' 户缺少金额，未按零计。'}{(meta.unmapped>0||meta.mismatches>0)&&'未明确归属或归属冲突的账户计入全域消耗，不用于返点试算。'}</div>
   <div className="dash-layout"><Trend day={day} ids={allIds} onDate={d=>go({page:'ads'},d)}/>

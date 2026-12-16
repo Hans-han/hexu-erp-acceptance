@@ -139,9 +139,15 @@ def _validate_hot_check(check, rows, observed):
             or any(history.get(i) != check['attempted_at'] for i in verified)
             or any(last is None or ts(stamp) > ts(last) for stamp in set(history.values()))):
         raise ValueError('库存复核历史无效')
-    return dict(state=check['state'], attempted_at=check['attempted_at'], total_barcodes=total,
-                checked_barcodes=checked, checked_rows=count, verified_ids=sorted(ids), cursor=cursor,
-                reason=check['reason'], last_success_at=last, last_verified_at=history.copy())
+    clean = dict(state=check['state'], attempted_at=check['attempted_at'], total_barcodes=total,
+                 checked_barcodes=checked, checked_rows=count, verified_ids=sorted(ids), cursor=cursor,
+                 reason=check['reason'], last_success_at=last, last_verified_at=history.copy())
+    if 'fill_cursor' in check:
+        offset = check['fill_cursor']
+        if type(offset) is not int or not 0 <= offset < len(rows):
+            raise ValueError('库存锁定量补查位置无效')
+        clean['fill_cursor'] = offset
+    return clean
 
 
 def validate_catalog(obj):
@@ -252,7 +258,38 @@ def apply_hot_rows(snapshot, rows, *, verified=None):
     return validate_catalog(copy)
 
 
-def hot_refresh(snapshot, fetch, *, previous=None, retain_on_error=False):
+def _fill_missing_locks(snapshot, fetch, active, batches):
+    """Use spare whole batches only. Enrichment confers no allocation rights."""
+    rows, check = snapshot['rows'], snapshot['hot_check']
+    missing = {r['quantityId'] for r in rows
+               if r['currentQuantity'] == r['useQuantity'] == 0 and r.get('lockedQuantity') is None}
+    # merge_snapshot preserves existing row order. Rotate through that stable list,
+    # not a shrinking list of missing rows. Advance even on empty or bad replies.
+    positions = {}
+    for step in range(len(rows)):
+        index = (check['fill_cursor'] + step) % len(rows)
+        row = rows[index]
+        code = row['skuBarcode']
+        if row['quantityId'] in missing and code and ',' not in code and code not in active:
+            positions.setdefault(code, index)
+            if len(positions) == batches * HOT_BATCH_SIZE:
+                break
+    codes = list(positions)
+    for offset in range(0, len(codes), HOT_BATCH_SIZE):
+        batch = codes[offset:offset + HOT_BATCH_SIZE]
+        snapshot['hot_check']['fill_cursor'] = (positions[batch[-1]] + 1) % len(rows)
+        try:
+            reply = fetch(dict(skuBarcode=','.join(batch), pageIndex=0, pageSize=PAGE_SIZE))
+            additions = [r for r in _hot_page(reply, batch) if str(r.get('quantityId')) in missing]
+            if additions:
+                snapshot = apply_hot_rows(snapshot, additions)
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, OverflowError, RecursionError):
+            print('零库存锁定量补查未完成，已保留增量和活跃条码复核结果', file=sys.stderr)
+            break
+    return snapshot
+
+
+def hot_refresh(snapshot, fetch, *, previous=None, retain_on_error=False, fill_missing=False):
     """Recheck at most 75 active barcodes. Only exact matches from this run can be allocated."""
     baseline = validate_catalog(snapshot)
     previous = previous or baseline
@@ -314,6 +351,11 @@ def hot_refresh(snapshot, fetch, *, previous=None, retain_on_error=False):
                                 verified_ids=sorted(verified), cursor=next_offset, reason=reason,
                                 last_success_at=attempted_at if verified else prev_check.get('last_success_at'),
                                 last_verified_at=history)
+    if fill_missing:
+        updated['hot_check']['fill_cursor'] = prev_check.get('fill_cursor', 0) % len(updated['rows'])
+        spare = HOT_BATCHES - (len(codes) + HOT_BATCH_SIZE - 1) // HOT_BATCH_SIZE
+        if spare > 0 and state != 'failed':
+            updated = _fill_missing_locks(updated, fetch, candidates, spare)
     return updated
 
 
@@ -541,7 +583,7 @@ def _sync(args, path, expiry, verify_active):
     if result['end'] != prev['end']:
         # Never expose a new watermark with old locks while the lookup is pending.
         if verify_active or 'hot_check' in prev:
-            verified = hot_refresh(result, fetch, previous=prev, retain_on_error=True)
+            verified = hot_refresh(result, fetch, previous=prev, retain_on_error=True, fill_missing=True)
             if verified['hot_check']['state'] == 'failed':
                 print('库存定向复核未完成，已保留本轮增量', file=sys.stderr)
             else:
@@ -553,7 +595,7 @@ def _sync(args, path, expiry, verify_active):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='按修改时间增量查询库存，随后定向复核非零条码。需已有完整初始快照。')
+    parser = argparse.ArgumentParser(description='按修改时间增量查询库存，优先复核活跃条码，剩余批次补查零库存锁定量。需已有完整初始快照。')
     parser.add_argument('--catalog', required=True)
     parser.add_argument('--cli', help='仅指定本地程序时使用 CLI，默认直接调用吉客云 HTTPS API')
     parser.add_argument('--until', required=True)

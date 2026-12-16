@@ -1,11 +1,49 @@
 import test from 'node:test'
 import {financeSyncNotice} from '../../static/finance-evidence.js'
 import assert from 'node:assert/strict'
-import {evidencePage,evidenceURL,ledgerRows,selectFunds,sumCents,validatedDetail} from '../src/liveFinance.js'
+import {completedSales,evidencePage,evidenceStatus,evidenceURL,ledgerRows,pullPlanSummary,selectFunds,sumCents,validatedDetail} from '../src/liveFinance.js'
 
 const row={company:'测试公司',unit:'甲',date:'2026-12-11 00:00:00',bill_no:'NO.1',amount_cents:null}
 const source={state:'ready',kind:'sales',start:'2026-12-01 00:00:00',end:'2026-12-15 11:12:13',
   observed_at:'2026-12-15 11:12:13',rows:[row],total:2,offset:0,limit:1,next_offset:1}
+
+test('财务状态按接口分开，保留异常码与最近尝试时间，关键词匹配数不作同名客户总数',()=>{
+  const failure={...source,sync_error:'upstream_null',attempted_at:'2026-12-16 08:35:00'}
+  const interrupted=evidenceStatus(failure)
+  assert.match(interrupted.label,/0030099009.*保留历史/)
+  assert.equal(interrupted.stamp,failure.attempted_at)
+  assert.equal(evidenceStatus({...failure,attempted_at:null}).stamp,'')
+  assert.doesNotMatch(evidenceStatus({state:'error',sync_error:'secret'}).label,/secret/)
+  assert.equal(evidenceStatus({state:'error',sync_error:'pending'}).label,'待续采')
+  assert.equal(evidenceStatus({state:'unconfigured'}).label,'尚未接入')
+  assert.equal(evidenceStatus({...source,state:'stale'}).label,'历史数据')
+  assert.equal(evidenceStatus({...source,total:0}).label,'本期无记录')
+  assert.equal(evidenceStatus({...source,total:0},true).label,'无匹配')
+  assert.equal(evidenceStatus(source,false,true).label,'已同步')
+  assert.equal(evidenceStatus(source).label,'2 条')
+})
+
+test('采集计划只使用受校验的后端时间，区分到期、延迟、没有剩余计划和未配置',()=>{
+  const plan={times:['08:35','14:35','20:35'],until:'2026-12-27 23:59:59',next_at:'2026-12-16 20:35:00',expired:false,overdue:false}
+  assert.equal(pullPlanSummary(plan).label,'下次计划 2026-12-16 20:35')
+  assert.match(pullPlanSummary({...plan,expired:true}).label,/采集已到期/)
+  assert.match(pullPlanSummary({...plan,overdue:true}).label,/采集延迟/)
+  assert.match(pullPlanSummary({...plan,next_at:null}).label,/无剩余计划/)
+  for (const value of [null,{...plan,times:['24:70']},{...plan,next_at:'invalid'},{...plan,next_at:'2027-01-01 08:35:00'}])
+    assert.equal(pullPlanSummary(value),null)
+})
+
+test('销售参考只用独立订单汇总，已完成销售额缺项不补零，拒绝错误总计',()=>{
+  const sales={...source,source:'jackyun',summary:{orders:4,lines:5},completed:{orders:2,lines:3,sale_cents:0,unknown_sales:0}}
+  assert.equal(completedSales(sales).completed.sale_cents,0)
+  const missing={...sales,completed:{...sales.completed,unknown_sales:1,sale_cents:null}}
+  assert.equal(completedSales(missing).completed.sale_cents,null)
+  for (const patch of [{sale_cents:null},{unknown_sales:1},{orders:6},{lines:6},{lines:0}]){
+    assert.throws(()=>completedSales({...sales,completed:{...sales.completed,...patch}}))
+  }
+  assert.throws(()=>completedSales({...sales,source:'other'}))
+  assert.throws(()=>completedSales({...sales,summary:null}))
+})
 
 test('财务四类记录固定同源查询并编码搜索值，拒绝未知类型、负分页和过长输入',()=>{
   for (const kind of ['sales','payable','customer_balance','supplier_balance']){

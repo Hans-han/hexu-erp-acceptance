@@ -1,3 +1,5 @@
+import {useMemo} from 'react'
+import {stockSummary} from './stockSummary.js'
 import { IconBox, IconShoppingBag } from '@tabler/icons-react';
 import { Metric } from './LiveOverview.jsx';
 import { useRead } from './liveApi.js';
@@ -46,58 +48,30 @@ function retryNote(errorText) {
   return `${clean}，点击重试`;
 }
 
-function shortStatus(state) {
-  if (typeof state !== 'string') return '';
-  const trimmed = state.trim();
-  if (!trimmed || trimmed.length > 8) return '';
-  return trimmed;
+function stockMetric(data, threshold) {
+  if (!data || data.report_error || data.jackyun?.kind !== 'inventory' || !Array.isArray(data.jackyun.rows)) return null
+  const {rows, end, hot_check} = data.jackyun
+  if (rows.some(row=>!row || typeof row !== 'object')) return null
+  const {stats} = stockSummary(rows, threshold)
+  const stamp = Date.parse(String(end || '').replace(' ', 'T') + '+08:00')
+  const age = Date.now() - stamp
+  const notes = [`预警 ${formatInt(stats.alerts)} 个`, stats.unknown && `待核 ${formatInt(stats.unknown)} 个`]
+  const test = rows.filter(r => String(r.warehouseName??'').includes('测试') && r?.useQuantity > 0).length
+  if (test) notes.push(`${formatInt(test)} 条可用记录仓名含测试`)
+  if (!Number.isFinite(age) || age < 0 || age > 4 * 3600000) notes.push('时间待核')
+  else if (hot_check?.state !== 'complete') notes.push('锁定量待核')
+  notes.push(shortDateTime(end))
+  return {value:formatInt(stats.total) + ' 个规格', note:notes.filter(Boolean).join(' · ')}
 }
 
-function stockBreakdown(source, fallback) {
-  if (!source || typeof source !== "object" || Array.isArray(source)) {
-    return fallback;
-  }
-
-  const {
-    positive_rows: pos,
-    negative_rows: neg,
-    zero_rows: zero,
-    test_positive_rows: testPos,
-    count,
-    state,
-  } = source;
-
-  const isNonNegSafeInt = (v) => Number.isSafeInteger(v) && v >= 0;
-  if (
-    !isNonNegSafeInt(pos) ||
-    !isNonNegSafeInt(neg) ||
-    !isNonNegSafeInt(zero) ||
-    !isNonNegSafeInt(testPos) ||
-    !isNonNegSafeInt(count)
-  ) {
-    return fallback;
-  }
-
-  if (testPos > pos || pos > count || neg > count - pos || zero !== count - pos - neg) {
-    return fallback;
-  }
-
-  const base =
-    testPos > 0
-      ? `可用为正 ${pos} 行 · 其中 ${testPos} 行仓名含测试`
-      : `可用为正 ${pos} 行`;
-
-  return state === "更新延迟" ? `更新延迟 · ${base}` : base;
-}
-
-export function LiveIndicators({ day, go }) {
+export function LiveIndicators({ day, go, inventory }) {
   const validDay = normalizeDay(day);
   const ordersPath = validDay
     ? `/api/trade/orders?source=jackyun&until=${validDay}`
     : '';
 
   const orders = useRead(ordersPath);
-  const integrations = useRead('/api/integrations');
+  const stock = useMemo(() => stockMetric(inventory.data, inventory.threshold), [inventory.data, inventory.threshold])
 
   const openOrders = () => {
     if (typeof go === 'function') {
@@ -150,43 +124,8 @@ export function LiveIndicators({ day, go }) {
     orderNote = '暂不可用 · 仅覆盖修改窗口订单';
   }
 
-  const liveSources = Array.isArray(integrations.data?.live_sources)
-    ? integrations.data.live_sources
-    : [];
-  const stockSource =
-    liveSources.find((item) => item && typeof item === 'object' && item.channel === 'stock') ||
-    null;
-
-  let stockValue = '—';
-  let stockNote = '按仓库和规格统计';
-  let stockClick = openStock;
-
-  if (integrations.loading) {
-    stockNote = '加载中 · 按仓库和规格统计';
-  } else if (integrations.error) {
-    stockNote = retryNote(integrations.error);
-    stockClick = integrations.retry;
-  } else if (stockSource && (stockSource.ok === true || typeof stockSource.state==='string' && stockSource.state.includes('锁定量')) && isNonNegativeInt(stockSource.count)) {
-    stockValue = `${formatInt(stockSource.count)} 行`;
-    const statusText = shortStatus(stockSource.state);
-    const asOfText = shortDateTime(stockSource.as_of);
-
-    if (statusText) {
-      stockNote = [statusText,asOfText].filter(Boolean).join(" · ");
-    } else if (asOfText) {
-      stockNote = `按仓库和规格统计(${asOfText})`;
-    } else {
-      stockNote = '按仓库和规格统计';
-    }
-    const split = stockBreakdown(stockSource, '');
-    if (split) stockNote = [split, asOfText].filter(Boolean).join(' · ');
-    if (!stockSource.ok) stockNote = [stockSource.state,asOfText].filter(Boolean).join(' · ');
-  } else {
-    const statusText = shortStatus(stockSource?.state);
-    stockNote = statusText
-      ? `${statusText} · 按仓库和规格统计`
-      : '暂不可用 · 按仓库和规格统计';
-  }
+  const stockNote = inventory.loading ? '正在读取库存' : inventory.error ? retryNote(inventory.error)
+    : stock?.note || '未取得完整库存，查看详情'
 
   return (
     <>
@@ -199,12 +138,12 @@ export function LiveIndicators({ day, go }) {
         onClick={orderClick}
       />
       <Metric
-        label="分仓库存"
+        label="库存总表"
         icon={IconBox}
         tone="purple"
-        value={stockValue}
+        value={stock?.value || '—'}
         note={stockNote}
-        onClick={stockClick}
+        onClick={inventory.error ? inventory.retry : openStock}
       />
     </>
   );

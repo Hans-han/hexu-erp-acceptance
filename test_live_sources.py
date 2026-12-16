@@ -79,6 +79,17 @@ class FeedTests(unittest.TestCase):
             self.assertFalse(source['ok'])
             self.assertEqual(source['as_of'],'2026-12-01 10:00:00')
 
+    def test_plan_delay_and_expiry_do_not_show_as_healthy(self):
+        env=dict(ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')
+        now=datetime(2026,12,3,13,tzinfo=timezone(timedelta(hours=8)))
+        with patch.dict(os.environ,env),patch('jky_financial.read') as read:
+            for field,label in [('overdue','未按计划更新'),('expired','定时采集已到期')]:
+                read.return_value=dict(state='ready',available_kinds=['customer_balance'],
+                    observed_by_kind={'customer_balance':'2026-12-03 10:00:00'},pull_plan={field:True})
+                item,=live_sources.status(dict(role='finance'),False,now=now)
+                self.assertFalse(item['ok'])
+                self.assertEqual(item['state'],label)
+
     def test_completed_resume_cannot_hide_an_older_finance_window(self):
         env=dict(ERP_JKY_INVENTORY_FILE='',ERP_JKY_ORDERS_FILE='',ERP_JKY_FINANCE_FILE='/unused')
         now=datetime(2026,12,3,13,tzinfo=timezone(timedelta(hours=8)))

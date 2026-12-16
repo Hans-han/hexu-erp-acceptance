@@ -100,6 +100,97 @@ class HotInventoryTests(unittest.TestCase):
         ids = set(first['hot_check']['verified_ids']) | set(second['hot_check']['verified_ids'])
         self.assertEqual(len(ids), 76)
 
+    def test_spare_batch_walks_past_unreturned_codes_across_refresh_and_reload(self):
+        before = catalog(*(item(i, 3, currentQuantity=3) if i < 51 else item(i) for i in range(82)))
+        codes = [r['skuBarcode'] for r in before['rows']]
+        source = {r['skuBarcode']: dict(r, lockedQuantity=0) for r in before['rows']}
+        calls = []
+        def fetch(params):
+            batch = params['skuBarcode'].split(',')
+            calls.append(batch)
+            return response([source[b] for b in batch if b not in codes[51:66]])
+        first = inv.hot_refresh(before, fetch, fill_missing=True)
+        self.assertEqual([len(b) for b in calls], [15, 15, 15, 6, 15])
+        self.assertEqual(calls[-1], codes[51:66])
+        self.assertEqual({code for batch in calls[:4] for code in batch}, set(codes[:51]))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'report.json'
+            inv.publish(path, first)
+            prev = inv.load_report(path)
+        end = (inv.ts(START) + timedelta(seconds=1)).strftime(inv.TIME_FORMAT)
+        fresh = inv.merge_snapshot(prev, dict(start=START, end=end, observed_at=end, rows=[]))
+        second = inv.hot_refresh(fresh, fetch, previous=prev, fill_missing=True)
+        self.assertEqual(len(calls), 10)
+        self.assertEqual(calls[-1], codes[66:81])
+        self.assertEqual(second['hot_check']['checked_rows'], 51)
+        self.assertEqual(second['hot_check']['state'], 'complete')
+        self.assertEqual(second['rows'][66]['lockedQuantity'], 0)
+        self.assertNotIn('lockedQuantity', second['rows'][51])
+        for offset in (-1, len(codes), True, '7'):
+            with self.assertRaises(ValueError):
+                inv.validate_catalog(dict(second, hot_check=dict(second['hot_check'], fill_cursor=offset)))
+
+    def test_no_backfill_when_all_batches_needed_for_active_barcodes(self):
+        before = catalog(*(item(i, 1 if i < 61 else 0) for i in range(80)))
+        calls = []
+        def fetch(params):
+            calls.extend(params['skuBarcode'].split(','))
+            return response([])
+        inv.hot_refresh(before, fetch, fill_missing=True)
+        self.assertEqual(calls, [r['skuBarcode'] for r in before['rows'][:61]])
+
+    def test_scheduled_https_increment_enriches_zero_rows_once_without_granting_reservations(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(inv.os.environ, CREDENTIALS_DIRECTORY=root):
+            path = Path(root) / 'report.json'
+            inv.publish(path, catalog(item(0)))
+            (Path(root) / 'app.json').write_text(json.dumps(dict(app_key='test', app_secret='synthetic')))
+            options = Namespace(catalog=path, cli=None, until=(inv.now()+timedelta(days=1)).strftime(inv.TIME_FORMAT))
+            with patch.object(inv.jackyun_api, 'call', side_effect=[
+                response([]), response([item(0, lockedQuantity=0)]), response([])
+            ]) as api, contextlib.redirect_stdout(io.StringIO()):
+                inv.run(options, verify_active=True)
+                out = inv.load_report(path)
+                self.assertEqual(out['rows'][0]['lockedQuantity'], 0)
+                self.assertEqual(out['hot_check']['verified_ids'], [])
+                inv.run(options, verify_active=True)
+            self.assertEqual(api.call_count, 3)
+            self.assertEqual(api.call_args_list[1].args[1]['skuBarcode'], item(0)['skuBarcode'])
+
+    def test_backfill_only_enriches_missing_exact_matches_and_never_authorizes_stock(self):
+        code = item(0)['skuBarcode']
+        before = catalog(item(0), item(1, skuBarcode=code), item(2, skuBarcode=code, lockedQuantity=0),
+                         item(3, skuBarcode=code), item(4, skuBarcode=''), item(5, skuBarcode='a,b'),
+                         item(6, currentQuantity=None), item(7, lockedQuantity=0))
+        def fetch(params):
+            self.assertEqual(params['skuBarcode'], code)
+            return response([item(0, -3, lockedQuantity=3), item(1, skuBarcode=code, lockedQuantity=0),
+                             item(2, -2, skuBarcode=code, lockedQuantity=2),
+                             item(3, skuBarcode=code, ownerId='7', lockedQuantity=0)])
+        out = inv.hot_refresh(before, fetch, fill_missing=True)
+        self.assertEqual(out['rows'][0]['useQuantity'], -3)
+        self.assertEqual(out['rows'][0]['lockedQuantity'], 3)
+        self.assertEqual(out['rows'][1]['lockedQuantity'], 0)
+        self.assertEqual(out['rows'][2:], before['rows'][2:])
+        self.assertEqual(out['hot_check']['verified_ids'], [])
+        self.assertEqual(out['hot_check']['last_verified_at'], {})
+        self.assertEqual(out['end'], before['end'])
+
+    def test_bad_backfill_preserves_active_results_and_completed_batches(self):
+        before = catalog(item(0, 2, currentQuantity=3), *(item(i) for i in range(1, 33)))
+        live = item(0, 1, currentQuantity=3, lockedQuantity=2)
+        for bad in [response([item(16, lockedQuantity=0)] * 2), response([item(16)] * 100),
+                    response([item(31)]), dict(code=400, msg='untrusted')]:
+            replies = iter([response([live]), response([item(1, lockedQuantity=0)]), bad])
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                out = inv.hot_refresh(before, lambda _: next(replies), fill_missing=True)
+            self.assertNotIn('untrusted', log.getvalue())
+            self.assertEqual(out['hot_check']['verified_ids'], ['1'])
+            self.assertEqual(out['hot_check']['fill_cursor'], 31)
+            self.assertEqual(out['rows'][0]['useQuantity'], 1)
+            self.assertEqual(out['rows'][1]['lockedQuantity'], 0)
+            self.assertEqual(out['rows'][2:], before['rows'][2:])
+
     def test_partial_same_code_does_not_validate_unmatched_warehouse_or_previous_round(self):
         before = catalog(item(0, 7), item(1, 5, skuBarcode='00000000'))
         matches = [dict(row, lockedQuantity=1) for row in before['rows']]

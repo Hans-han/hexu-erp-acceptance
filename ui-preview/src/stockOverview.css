@@ -1,0 +1,59 @@
+.so-scope,.so-modes,.so-rules{margin:0 21px 14px}
+.so-scope .between{font-size:13px;margin-bottom:7px;gap:3px 8px}
+.so-modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+.so-modes button{display:flex;align-items:center;justify-content:space-between;gap:3px;flex-wrap:wrap;font-size:13px;padding:9px 12px;color:#466059;background:#f7f9f8;border:1px solid var(--line);border-radius:8px;text-align:left}
+.so-modes button strong{font-size:19px;line-height:1.3}
+.so-modes .so-alerts{color:#a14720;background:#fff8ee;border-color:#f0ddbd}
+.so-modes button:hover,.so-modes button[aria-pressed=true]{color:var(--pine);border-color:var(--pine);background:var(--soft)}
+.so-modes .so-alerts[aria-pressed=true]{color:#923519;border-color:#b64e22;background:#fff1d8}
+.so-rules{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;font-size:13px}
+.so-rules .row{gap:6px}
+.so-rules button{font-size:12px;min-height:32px;padding:5px 10px;border-radius:6px;color:#834311;background:#fff7eb;border:1px solid transparent}
+.so-rules button:hover,.so-rules button[aria-pressed=true]{background:#fceaca;border-color:#c27322}
+.so-rules input{width:96px}
+.so-rules [aria-invalid=true],.so-rules [role=alert],.so-neg{color:#a73622}
+.so-rules details{font-size:12px;color:var(--pine)}
+.so-rules details p{margin-top:4px;color:var(--muted)}
+.so-available{font-weight:650;color:var(--pine)}
+.so-expanded td{background:#f6faf8}
+.so-expanded .sub{margin:0 0 5px}
+.so-warehouse{display:grid;gap:8px;grid-template-columns:2fr repeat(3,1fr) auto;align-items:center;padding-block:6px;white-space:normal;overflow-wrap:anywhere}
+.so-warehouse+.so-warehouse{border-top:1px solid var(--line)}
+@media(max-width:1060px){
+ .so-modes button{flex-direction:column;align-items:flex-start;justify-content:flex-start;font-size:12px}
+ .so-modes strong{margin-top:auto}
+ .lt-trade .lt-inventory .so-table{display:block}
+ .so-table thead{position:absolute;overflow:hidden;width:1px;height:1px;clip-path:inset(50%)}
+ .so-table tbody{display:block}
+ .so-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr);align-items:center;gap:4px 8px;padding:12px 21px;border-top:1px solid var(--line)}
+ .lt-trade .lt-inventory .so-table td{padding:0;min-width:0;max-width:none;border-bottom:0;font-size:12px;overflow-wrap:anywhere;white-space:normal}
+ .lt-trade .lt-inventory .so-table .lt-item{min-width:0;max-width:none}
+ .so-table .so-product{grid-column:1/3;font-size:13px}
+ .so-table .so-owner{grid-column:1/3;grid-row:2;color:var(--muted)}
+ .so-owner .sub{display:inline;margin-left:5px}
+ .so-status{grid-column:3;grid-row:2;text-align:right}
+ .lt-trade .lt-inventory .so-table .so-available{grid-column:3;grid-row:1;font-size:15px}
+ .so-available:before{content:"正品可用";display:block;font-size:11px;font-weight:400;color:var(--muted)}
+ .so-table .so-current,.so-table .so-locked{text-align:left}
+ .so-table [data-label]:before{content:attr(data-label) " ";color:var(--muted)}
+ .so-action{text-align:right}
+ .so-table .so-expanded{background:#f6faf8}
+ .so-table .so-expanded td{grid-column:1/-1}
+ .so-warehouse{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .so-warehouse strong{grid-column:1/3}
+ .so-warehouse button{grid-column:3;grid-row:1;justify-self:end}
+}
+@media(max-width:700px){
+ .so-scope,.so-modes,.so-rules{margin-inline:14px}
+ .so-table tr{padding-inline:14px}
+ .so-modes{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .so-modes button{padding:7px 6px;grid-column:span 2}
+ .lt-synced{display:inline-block}
+ .lt-trade .lt-inventory .lt-window,.lt-trade .lt-inventory .lt-tools{font-size:12px;padding-bottom:9px}
+ .lt-trade .lt-inventory .lt-window.live-warn{padding-block:8px;margin-bottom:10px}
+ .lt-trade .lt-inventory .panel-head{padding-block:12px}
+ .so-scope,.so-modes,.so-rules{margin-bottom:10px}
+ .so-modes button:nth-child(n+4){grid-column:span 3;flex-direction:row;justify-content:space-between;align-items:center}
+ .so-modes button:nth-child(n+4) strong{font-size:15px}
+ .so-rules button{padding-inline:6px}
+}
