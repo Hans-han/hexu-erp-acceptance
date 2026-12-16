@@ -4,6 +4,7 @@ import re
 
 import agent_feed
 import agent_read
+import source_access
 
 _ID_RE = re.compile(r"[1-9][0-9]*")
 
@@ -60,7 +61,7 @@ def project(feed):
 
 
 def read(who, demo):
-    if not agent_read.allowed(who, demo):
+    if not (agent_read.allowed(who, demo) or (not demo and source_access.designated(who))):
         raise PermissionError("仅限获授权的内部账号")
     feed = agent_read.load()
     if os.environ.get('ERP_REBATE_AGENT_ID', '').strip() and feed.get('agent_id') is None and feed.get('agent') is None:

@@ -64,7 +64,25 @@ function notifyExpired() {
   }
 }
 
+// Bind writes to the session which opened this tab. Never refresh the CSRF token
+// silently on a write, as another tab may have switched accounts.
+let sessionToken = '';
+export function bindSession(token) {
+  sessionToken = typeof token === 'string' ? token : '';
+}
+
+const writes = new Set(['/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
+export async function post(path, body) {
+  if (!writes.has(path) || !sessionToken) throw new Error('请刷新页面，重新确认账号和权限');
+  return request(path, { body });
+}
+
 export async function api(path, { signal } = {}) {
+  return request(path, { signal });
+}
+
+async function request(path, { signal, body }) {
+  const write = body !== undefined;
   const safePath = normalizeApiPath(path);
   if (!safePath) {
     throw new Error(ERR_UNAVAILABLE);
@@ -94,17 +112,20 @@ export async function api(path, { signal } = {}) {
     let response;
     try {
       response = await fetch(safePath, {
-        method: 'GET',
+        method: write ? 'POST' : 'GET',
+        body: write ? JSON.stringify(body) : undefined,
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
         headers: {
           Accept: 'application/json',
+          ...(write ? {'Content-Type':'application/json', 'X-CSRF-Token':sessionToken} : {}),
         },
         signal: controller.signal,
       });
     } catch {
       if (signal?.aborted) throw createAbortError();
+      if (write) throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
       if (timedOut) throw new Error(ERR_TIMEOUT);
       throw new Error(ERR_UNAVAILABLE);
     }
@@ -118,6 +139,12 @@ export async function api(path, { signal } = {}) {
       throw Object.assign(new Error(ERR_UNAUTHORIZED), {status:401});
     }
 
+    if (write && [400, 403, 404, 409, 422].includes(response.status)) {
+      const failure = await response.json().catch(() => null);
+      const detail = typeof failure?.error === 'string' ? failure.error.slice(0,240) : ERR_FORBIDDEN;
+      throw Object.assign(new Error(detail), {status:response.status});
+    }
+    if (write && !response.ok) throw new Error('未能确认提交结果，请刷新后核对记录');
     if (response.status === 403) {
       throw Object.assign(new Error(ERR_FORBIDDEN), {status:403});
     }
@@ -135,6 +162,7 @@ export async function api(path, { signal } = {}) {
       json = await response.json();
     } catch {
       if (signal?.aborted) throw createAbortError();
+      if (write) throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
       if (timedOut) throw new Error(ERR_TIMEOUT);
       throw new Error(ERR_UNAVAILABLE);
     }

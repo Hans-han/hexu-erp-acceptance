@@ -1,5 +1,6 @@
 """Bounded, read-only Jackyun sales feed. No raw responses, credential files or ledger imports."""
 import argparse
+import jackyun_api
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
@@ -42,6 +43,8 @@ def run(args):
         if snap._now()>expiry or calls>=20:
             raise ValueError("达到本轮查询上限，保留上次完整销售单快照")
         calls+=1
+        if not args.cli:
+            return jackyun_api.call(snap.METHOD, params, app, timeout=45)
         p=subprocess.run([args.cli,"api","call","--method",snap.METHOD,"--json",json.dumps(params)],
                          env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
         if p.returncode or len(p.stdout)>24000000:
@@ -55,7 +58,7 @@ def run(args):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--cli",required=True)
+    parser.add_argument("--cli", help="显式选择 CLI，默认通过 HTTPS API 读取")
     parser.add_argument("--output",required=True)
     parser.add_argument("--until",required=True)
     parser.add_argument("--hours",type=int,choices=range(1,169),default=24)

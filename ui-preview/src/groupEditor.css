@@ -1,0 +1,17 @@
+dialog.drawer.ge{width:min(596px,100vw);overflow-wrap:anywhere}
+.ge .drawer-footer{flex-wrap:wrap}
+.ge .drawer-footer small{margin-right:auto}
+.ge .drawer-footer .ge-warn{flex-basis:100%}
+.ge fieldset{margin:0;border:0;padding:0;min-width:0}
+.ge-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.ge label:not(.row){display:grid;gap:6px;font-size:13px;font-weight:530;min-width:0}
+.ge input:not([type=checkbox]),.ge select,.ge textarea{width:100%}
+.ge textarea{min-height:72px;resize:vertical}
+.ge .ge-stock{background:var(--paper);padding:14px;border-radius:9px;gap:12px;font-size:13px}
+.ge .ge-option{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:9px}
+.ge output{font-weight:600;color:var(--pine)}
+.ge-warn{font-size:13px;color:var(--amber)}
+@media(max-width:540px){
+  .ge-grid{grid-template-columns:minmax(0,1fr);gap:10px}
+  .ge .drawer-footer{padding-block:12px max(12px,env(safe-area-inset-bottom))}
+}

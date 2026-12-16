@@ -8,6 +8,7 @@ Subscription, source codes and real tenant response shape must be confirmed
 before scheduling. Never log CLI responses or pass request fields from HTTP.
 """
 import argparse
+import jackyun_api
 import datetime as dt
 from decimal import Decimal
 import hashlib
@@ -591,8 +592,7 @@ def read(path,query):
     return out
 
 
-class UpstreamNullError(OSError):
-    pass
+UpstreamNullError = jackyun_api.UpstreamNullError
 
 
 def _cli_payload(result):
@@ -650,10 +650,12 @@ def run(args):
     app=json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'app.json').read_text(encoding='utf-8'))
     env=dict(HOME='/nonexistent',LANG='C.UTF-8',PATH='/usr/bin:/bin',
              JKY_APP_KEY=app['app_key'],JKY_APP_SECRET=app['app_secret'])
-    _require(env['JKY_APP_KEY'] and env['JKY_APP_SECRET'] and os.path.isabs(args.cli))
+    _require(env['JKY_APP_KEY'] and env['JKY_APP_SECRET'] and (not args.cli or os.path.isabs(args.cli)))
 
     def fetch(method,params):
         _require(method in METHODS.values() and _now()<=expiry)
+        if not args.cli:
+            return jackyun_api.call(method, params, app, timeout=45)
         result=subprocess.run([args.cli,'api','call','--method',method,'--json',json.dumps(params)],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=45)
         return _cli_payload(result)
@@ -664,7 +666,8 @@ def run(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--current-month',action='store_true')
-    for option in ('cli','config','output','until'):
+    parser.add_argument('--cli',help='显式选择 CLI，默认通过 HTTPS API 读取')
+    for option in ('config','output','until'):
         parser.add_argument('--'+option,required=True)
     try:
         run(parser.parse_args())

@@ -88,12 +88,12 @@ class PreviewSuite(unittest.TestCase):
             if path != ENTRY:
                 self.assertEqual(self.get(path)[0], 401, path)
 
-    def test_ordinary_viewer_portal_and_restricted_staff_denied(self):
-        for name in ("other", "client", "limited"):
+    def test_portal_and_restricted_staff_denied(self):
+        for name in ("client", "limited"):
             with self.subTest(name=name):
                 browser = self.login(name)
                 # A configured reader must still pass the portal and account-scope checks.
-                reader = "reader" if name == "other" else name
+                reader = name
                 with patch.dict(os.environ, ERP_AGENT_READER=reader):
                     for path in self.resources():
                         self.assertEqual(self.get(path, browser)[0], 403, path)
@@ -113,7 +113,7 @@ class PreviewSuite(unittest.TestCase):
                                    ".css": ("text/css",), ".html": ("text/html",)}[filename.suffix])
             if name == "reader":
                 with patch.dict(os.environ, ERP_AGENT_READER="other"):
-                    self.assertEqual(self.get(ENTRY, browser)[0], 403)
+                    self.assertEqual(self.get(ADS, browser)[0], 403)
 
     def test_daily_data_denied_before_file_access(self):
         with patch("agent_read.load") as load:
@@ -220,6 +220,31 @@ class PreviewSuite(unittest.TestCase):
                     self.assertIsInstance(data["rows"], list)
                     if path.startswith(("/api/credit", "/api/ads/advances")):
                         self.assertEqual(data["date"], day)
+
+    def test_root_bookmarks_and_role_separation(self):
+        for url in ("/", "/static/index.html", "/index.html"):
+            status, headers, html = self.get(url)
+            self.assertEqual(status, 200)
+            self.assertIn("no-store", headers["Cache-Control"])
+            self.assertIn(b'/static/compact-login.js', html)
+            self.assertNotIn(b'/static/app.js', html)
+        for name in ("compact-login.js", "compact-login.css"):
+            self.assertEqual(self.get("/static/"+name)[0], 200)
+        for name in ("app.js", "trade.js", "style.css"):
+            self.assertEqual(self.get("/static/"+name)[0], 404)
+        for name in ("reader", "owner", "other"):
+            browser = self.login(name)
+            status, headers, html = self.get("/", browser)
+            self.assertEqual(status, 200)
+            self.assertEqual(html, (WEB/"index.html").read_bytes())
+            self.assertIn("no-store", headers["Cache-Control"])
+            self.assertEqual(self.get("/static/index.html", browser)[2], html)
+            if name == "other":
+                self.assertEqual(self.get(ADS, browser)[0], 403)
+                self.assertEqual(browser.call("/api/trade/orders?source=jackyun")[0], 403)
+                self.assertEqual(browser.call("/api/trade/groups", {})[0], 403)
+            self.assertEqual(browser.call("/api/logout", {})[0], 200)
+            self.assertIn(b'/static/compact-login.js', self.get("/", browser)[2])
 
     def test_only_allowed_paths_resolve(self):
         browser = self.login("reader")

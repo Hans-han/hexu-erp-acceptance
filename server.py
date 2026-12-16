@@ -45,6 +45,7 @@ import jobs
 import agent_read
 import rebate_contracts
 import agent_feed
+import source_access
 import live_sources
 import products
 import supplier
@@ -235,8 +236,24 @@ def manages_contracts(row):
                 and not demo_mode() and os.environ.get("ERP_AGENT_FILE", "").strip())
 
 
+def ai_reader(row):
+    return not demo_mode() and source_access.designated(row)
+
+
+def compact_site():
+    # Dedicated agency installation. Standalone demos and other tenant deployments
+    # have separate provisioning and do not share the agency's snapshots.
+    return not demo_mode() and (os.getenv("ERP_COMPACT_ONLY") == "1" or
+                                bool(os.environ.get("ERP_AGENT_FILE", "").strip()))
+
+
+def internal_workspace(row):
+    return (bool(row) and compact_site() and not row["ad_scoped"] and not source_access.reserved(row)
+            and row["role"] in ("viewer","admin","operations","editor","finance"))
+
+
 def session_info(row):
-    return {"can_edit_groups": group_editor(row), "can_manage_contracts": manages_contracts(row),
+    return {"ai_reader": ai_reader(row), "can_edit_groups": group_editor(row), "can_manage_contracts": manages_contracts(row),
             "agent_feed": agent_read.allowed(row, demo_mode()), "ad_scoped": bool(row and row["ad_scoped"]), "authenticated": bool(row), "demo": demo_mode(),
             "username": row["name"] if row else None, "role": row["role"] if row else None,
             "csrf": row["csrf"] if row else None, "today": dt.datetime.now(CN).date().isoformat()}
@@ -315,21 +332,15 @@ UI_PREVIEW = "/api/ui-preview/"
 
 
 def ui_preview(environ, who, path):
-    """Only the existing internal readers can access the compact site and its daily feed."""
+    """Staff workspace and data have independent permissions."""
     if not who:
         if path == UI_PREVIEW:
-            notice = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-                      '<meta name="viewport" content="width=device-width,initial-scale=1">'
-                      '<title>禾序 ERP · 需要登录</title>'
-                      '<main style="font:16px/1.8 system-ui;max-width:32em;margin:10vh auto;padding:24px;color:#103e36">'
-                      '<h2>禾序 ERP · 精简版</h2><p>请先登录正式站，再回到此页刷新。</p>'
-                      '<a href="/" target="_blank" rel="noopener noreferrer">登录禾序 ERP</a></main></html>')
-            return 401, notice.encode(), "text/html", []
+            return 401, (STATIC / "compact-login.html").read_bytes(), "text/html", []
         raise ResponseError(401, "请先登录")
-    if not agent_read.allowed(who, demo_mode()):
-        raise ResponseError(403, "精简版仅供指定内部账号使用")
     key = path[len(UI_PREVIEW):]
     if key == 'data/ads':
+        if not (agent_read.allowed(who, demo_mode()) or ai_reader(who)):
+            raise ResponseError(403, "无权读取千川日报")
         import live_compact_ads
         if environ.get('QUERY_STRING'):
             raise ResponseError(400, '日报接口不接受额外参数')
@@ -345,6 +356,8 @@ def ui_preview(environ, who, path):
             body = gzip.compress(body, compresslevel=4, mtime=0)
             headers.append(('Content-Encoding','gzip'))
         return 200, body, 'application/json', headers
+    if not internal_workspace(who):
+        raise ResponseError(403, "当前账号无权使用内部工作台")
     if key and not re.fullmatch(r"assets/index-[A-Za-z0-9_-]+\.(?:js|css)", key):
         raise ResponseError(404, "精简版文件不存在")
     root = (BASE / "ui-preview" / "web").resolve()
@@ -468,6 +481,15 @@ def route(environ):
     if not path.startswith("/api/"):
         if method == "POST":
             raise ResponseError(405, "请求方法不支持")
+        if compact_site() and path in ("/", "/static/index.html", "/index.html"):
+            with contextlib.closing(connect()) as db:
+                who = session(db, environ)
+            if who and internal_workspace(who):
+                return ui_preview(environ, who, UI_PREVIEW)
+            # Always return a usable same-tab login on the public home page.
+            return 200, (STATIC / "compact-login.html").read_bytes(), "text/html", []
+        if compact_site() and path not in ("/static/compact-login.css", "/static/compact-login.js"):
+            raise ResponseError(404, "页面不存在")
         if path == "/":
             filename = STATIC / "index.html"
         elif path.startswith("/static/"):
@@ -540,6 +562,14 @@ def route(environ):
         else:
             db.execute("BEGIN")
         who = None if path == "/api/login" else session(db, environ)
+        machine = ai_reader(who)
+        if source_access.reserved(who):
+            if not machine and path not in ("/api/session", "/api/logout"):
+                raise ResponseError(403, "只读通道未启用")
+            raw = parse_qs(environ.get("QUERY_STRING",""), keep_blank_values=True, max_num_fields=80)
+            if (any(len(v)!=1 for v in raw.values()) or raw.keys()!=query.keys()
+                    or not source_access.permits(method, path, query)):
+                raise ResponseError(403, "此账号仅允许指定的数据查询")
         if path.startswith(UI_PREVIEW):
             return ui_preview(environ, who, path)
         headers = []
@@ -872,7 +902,7 @@ def route(environ):
             elif method=="GET" and path=="/api/trade/orders" and "source" in query:
                 environ["erp.info"] = {"source":"jackyun"}
                 finance_view = query.get("view") == "finance"
-                permitted = who["role"] == "admin" or agent or (finance_view and who["role"] == "finance")
+                permitted = machine or who["role"] == "admin" or agent or (finance_view and who["role"] == "finance")
                 if demo_mode() or not permitted:
                     raise ResponseError(403, "当前账号不可读取此吉客云数据")
                 if query["source"] != "jackyun":
@@ -889,8 +919,11 @@ def route(environ):
                     import order_snapshot
                     value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""), offset=query.get("offset",0), until=query.get("until"))
             elif method=="GET" and path=="/api/trade/stock" and query.get("include_jackyun")=="1" and not query.get("sku"):
-                value = trade.api(db, method, "/stock", {}, query)
-                value["stock_source"] = center.stock_status(db)
+                if machine:
+                    value = {}
+                else:
+                    value = trade.api(db, method, "/stock", {}, query)
+                    value["stock_source"] = center.stock_status(db)
                 report = os.environ.get("ERP_JKY_INVENTORY_FILE")
                 if report and not demo_mode():
                     from jackyun_report import load_report

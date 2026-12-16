@@ -1,0 +1,6 @@
+.contract-panel .stack{overflow-wrap:anywhere}
+.contract-panel label{display:grid;gap:6px;font-size:13px}
+.contract-panel .cp-record{border-top:1px solid var(--line);padding-top:12px;display:grid;gap:6px}
+.contract-panel .cp-dates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.contract-panel input,.contract-panel select{width:100%}
+@media(max-width:385px){.contract-panel .cp-dates{grid-template-columns:1fr}}

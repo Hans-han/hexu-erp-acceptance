@@ -1,5 +1,14 @@
 # 吉客云销售单只读同步
 
+## 正式站的数据来源
+
+精简版只读 ERP API。独立定时任务 inventory_catalog、sales_reader、jky_financial 通过[吉客云官方网关](https://open.jackyun.com/developer/refactored/document.html?alias=outsystem_openplat)和[签名规则](https://open.jackyun.com/developer/refactored/document.html?alias=create_testtool)取得库存、销售和财务数据。任务不传 `--cli` 时直接使用 HTTPS。只有手动明确选用 `--cli` 才会切换兼容模式。失败不自动改走 CLI 或 MCP。各任务保留截止时间和字段、账套、分页限制，不写回业务平台。
+
+AI 的本地 CLI、MCP 均复用 ERP 只读查询，配置见[数据入口](docs/ai-sources.md)。历史导入工具与正式站采集分开运行。
+
+## 独立导入工具
+
+
 同步器按北京时间的修改时间窗口，使用官方 `jky-cli api call` 调用固定的 `oms.trade.fullinfoget` 销售单查询方法。入账发生在本地 ERP。程序只保留所需的订单行字段，不在日志中打印官方响应、客户资料或凭证。
 
 销售单每个窗口最长 7 天，每页最多 200 条。示例按官方 CLI 定义使用业务成功码 200、列表 `result.data.trades` 和总数 `result.data.totalResults`。首次传空 `scrollId`，后续传上页返回的游标。还有记录但游标缺失时中止。保留未配置 `response.cursor` 的旧租户页码模式。可用 `jky-cli docs get --method oms.trade.fullinfoget` 复核接口定义。
@@ -18,10 +27,10 @@
 
 初始化限一次。保留首次请求开始的北京时间及完整分页，用 inventory_catalog.merge_snapshot(None, batch) 建立初始快照。batch 包含相同的 start 和 end、采集完成的 observed_at 以及全部 rows，时间格式为 YYYY-MM-DD HH:MM:SS。核实货主、主键、仓库和末页后，用 jackyun_report.publish 发布至专用目录。首次增量从初始化开始时间衔接，禁止周期性全量请求。
 
-定时任务以独立低权限身份运行，凭据由系统服务的 LoadCredential 提供为 app.json，字段为 app_key 和 app_secret。只在启动吉客云官方 CLI 子进程时注入 JKY_APP_KEY 和 JKY_APP_SECRET。目录属组为只读 Web 服务组，权限 2750，快照为 0640。使用绝对路径及明确的试用截止时间。
+定时任务以独立低权限身份运行，凭据由系统服务的 LoadCredential 提供为 app.json，字段为 app_key 和 app_secret。凭证仅在受限采集任务内使用。目录属组为只读 Web 服务组，权限 2750，快照为 0640。使用绝对路径及明确的试用截止时间。
 
 ```sh
-python3 -B inventory_catalog.py --catalog "$CATALOG" --cli "$CLI" --until "$UNTIL_BJ"
+python3 -B inventory_catalog.py --catalog "$CATALOG" --until "$UNTIL_BJ"
 ```
 
 每次按修改时间查询，重叠两分钟，终点预留一分钟。每轮最多请求 20 页，每页 100 行。满页尚未确认结束时，保留上次完整快照，将本次进度保存到同目录的 .<快照文件名>.pending 私有文件（0600）。下轮复核原快照与首末页后续查，网页不读取临时文件。读到完整短页并校验通过后才发布和推进时间。空窗口保留原有货品。分页漂移、主键重复、归属冲突或接口失败时保留上次快照，请检查服务日志和额度。建议两小时一次，超四小时页面提示过期。不要用下列单窗口报告覆盖该文件。
@@ -78,7 +87,7 @@ python jackyun_sync.py --mapping /etc/erp/jackyun-map.json --db /data/erp.sqlite
 
 1. 在本账套核对 fin-fbs.unitbalance.get、fin-fbs.billinfo.allpayablelist 和 fin-fbs.billtranssale.listreceivablespay 的实际订阅。只启用确实可用的来源，财务单还要核对本公司的单据来源编号。未取得的字段保留为空。
 2. 为独立只读任务提供受限配置，顶层包含 companyId 和 sources。sources 以需要同步的 kind 为键。客户与供应商余额用 start、end 指定起止月 YYYY-MM，按公司与往来单位统计。两种财务单据还要指定 billSource，以北京时间 YYYY-MM-DD HH:MM:SS 传入起止时间。应付按单据日期，销售财务单按创建时间。仅保留人民币核账字段。
-3. 任务以系统凭据 app.json 运行 jky_financial.py，指定 --cli、--config、--output、--until。输出使用独立文件，ERP_JKY_FINANCE_FILE 指向此文件。每轮最多二十页，每页五十行。核对上游分页、汇率口径、公司归属、单号和金额后再启用定时采集。单对象没有完整页数证明会被拒绝。异常不得覆盖先前的有效快照。
+3. 任务以系统凭据 app.json 运行 jky_financial.py，指定 --config、--output、--until。输出使用独立文件，ERP_JKY_FINANCE_FILE 指向此文件。每轮最多二十页，每页五十行。核对上游分页、汇率口径、公司归属、单号和金额后再启用定时采集。单对象没有完整页数证明会被拒绝。异常不得覆盖先前的有效快照。
 4. ERP 台账、财务快照和销售核对三个视图相互独立。财务采集不会向吉客云或 ERP 账本写单，不改变已登记的合同、结算或排期。
 
 ### 当月自动核对

@@ -231,7 +231,7 @@ class QueryCards(unittest.TestCase):
         from wsgiref.util import setup_testing_defaults
         import gzip
         def fetch(encoding, tag=''):
-            env = dict(PATH_INFO='/static/query-card.js', HTTP_ACCEPT_ENCODING=encoding, HTTP_IF_NONE_MATCH=tag)
+            env = dict(PATH_INFO='/static/compact-login.js', HTTP_ACCEPT_ENCODING=encoding, HTTP_IF_NONE_MATCH=tag)
             setup_testing_defaults(env)
             result = {}
             def capture(line, headers):

@@ -5,6 +5,7 @@ the verified initialization once. Incremental scans never replace the catalog
 with a single page or interpret a missing row as a deletion.
 """
 import argparse
+import jackyun_api
 from contextlib import contextmanager
 import datetime as dt
 import fcntl
@@ -518,6 +519,8 @@ def _sync(args, path, expiry, verify_active):
     def fetch(params):
         if now() > expiry:
             raise ValueError('已到截止时间')
+        if not args.cli:
+            return jackyun_api.call(METHOD, params, credentials)
         p = subprocess.run([args.cli, 'api', 'call', '--method', METHOD, '--json', json.dumps(params)],
                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=35, check=True)
         if len(p.stdout) > 24000000:
@@ -552,7 +555,7 @@ def _sync(args, path, expiry, verify_active):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='按修改时间增量查询库存，随后定向复核非零条码。需已有完整初始快照。')
     parser.add_argument('--catalog', required=True)
-    parser.add_argument('--cli', required=True)
+    parser.add_argument('--cli', help='仅指定本地程序时使用 CLI，默认直接调用吉客云 HTTPS API')
     parser.add_argument('--until', required=True)
     try:
         run(parser.parse_args(), verify_active=True)

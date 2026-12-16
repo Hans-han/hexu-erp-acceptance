@@ -84,15 +84,15 @@ function Ledger({pay,scope}) {
   </section>
 }
 
-function EvidenceRows({data,scope,offset,jump,query}) {
+function EvidenceRows({data,scope,offset,jump,query,openSettings}) {
   const {kind,observed_at,start,end,state,bill_source,limit,total,next_offset,sync_error}=data
   const balance=kind.endsWith('_balance'), payable=kind==='payable'
   const name=evidenceLabels[kind]
   const balanceKind=payable?'supplier_balance':'customer_balance'
   const balanceFailed=!balance&&Array.isArray(data.failed_kinds)&&data.failed_kinds.includes(balanceKind)
   const balancePending=balanceFailed&&data.pending_kinds?.includes(balanceKind)
-  if(state==='unconfigured')return <p className="fx-caption">尚未接入{name}同步记录。<a href="/#center">查看连接状态</a></p>
-  if(state==='error')return <p role="alert" className="fx-caption lf-warn">{name}{sync_error==='pending'?'待续采':'同步异常'}。{financeSyncNotice(data)}<a href="/#center">查看连接状态</a></p>
+  if(state==='unconfigured')return <p className="fx-caption">尚未接入{name}同步记录。<Button kind="link" onClick={openSettings}>查看连接状态</Button></p>
+  if(state==='error')return <p role="alert" className="fx-caption lf-warn">{name}{sync_error==='pending'?'待续采':'同步异常'}。{financeSyncNotice(data)}<Button kind="link" onClick={openSettings}>查看连接状态</Button></p>
   // Server search covers company, unit and bill number. Keep only exact unit names in scoped mode.
   const rows=scope?data.rows.filter(r=>r.unit===scope):data.rows
   return <>
@@ -123,7 +123,7 @@ function EvidenceRows({data,scope,offset,jump,query}) {
   </>
 }
 
-function Evidence({pay,scope}) {
+function Evidence({pay,scope,openSettings}) {
   const options=pay?['payable','supplier_balance']:['sales','customer_balance']
   const [kind,choose]=useState(options[0])
   const [text,setText]=useState('')
@@ -151,7 +151,7 @@ function Evidence({pay,scope}) {
     </form>
     <ReadState request={request}/>
     {!scope&&query&&<p className="fx-caption">已查询「{query}」</p>}
-    {request.data&&<EvidenceRows {...{scope,query,offset,jump}} data={request.data}/>}
+    {request.data&&<EvidenceRows {...{scope,query,offset,jump,openSettings}} data={request.data}/>}
   </section>
 }
 
@@ -203,7 +203,7 @@ function Funds({day,scope,credit}) {
   </section>
 }
 
-export function LiveFinance({route,go,day,setDay,scopeClient,clearClient,session}) {
+export function LiveFinance({route,go,day,setDay,scopeClient,clearClient,session,openSettings}) {
   const view=views.some(([k])=>route.view===k)?route.view:'receive'
   const pay=view==='pay',funds=view==='funds'
   const scope=pay?'':scopeClient||''
@@ -217,7 +217,7 @@ export function LiveFinance({route,go,day,setDay,scopeClient,clearClient,session
     {pay&&scopeClient&&<p className="sub">按品牌显示全部供应商，广告客户筛选不适用于此页。</p>}
     {funds?<Funds key={scope} {...{scope,day,credit}}/>:<React.Fragment key={view+'-'+scope}>
       <Ledger pay={pay} scope={scope}/>
-      {scope.length<=100?<Evidence pay={pay} scope={scope}/>:<p className="sub">客户名称超过吉客云检索长度。请清除客户范围后按单号查询。</p>}
+      {(session.agent_feed||credit)&&(scope.length<=100?<Evidence pay={pay} scope={scope} openSettings={openSettings}/>:<p className="sub">客户名称超过吉客云检索长度。请清除客户范围后按单号查询。</p>)}
     </React.Fragment>}
   </div>
 }

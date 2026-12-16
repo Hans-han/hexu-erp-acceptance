@@ -1,6 +1,8 @@
 import React, {useEffect, useMemo, useState} from 'react'
 import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
 import {api} from './liveApi.js'
+import {GroupEditor, StockTrial} from './GroupEditor.jsx'
+import {confirmGroupChange, stageName} from './groupChange.js'
 import {statuses} from '../../static/order-reader.js'
 import {parseUseQty, stockView, resolveGroupStock, hotCheckText, stockRowCheck, orderRow, amountExplanation, orderUrl} from './liveTrade.js'
 import './trade.css'
@@ -188,7 +190,7 @@ function StockStatusFilter({ mode, onChange, stats }) {
 
 const rawQty = value => value == null || value === '' ? '未提供' : String(value);
 
-function StockTable({ data, initial, go }) {
+function StockTable({ data, initial, go, canReadOrders }) {
   const [q, setQ] = useState(initial?.q || '');
   const [warehouseId, setWarehouseId] = useState(initial?.warehouseId || '');
   const [mode, setMode] = useState('all');
@@ -412,7 +414,7 @@ function StockTable({ data, initial, go }) {
               <Button kind="plain" onClick={() => setSelected(null)}>
                 返回列表
               </Button>
-              <Button
+              {canReadOrders&&<Button
                 kind="primary"
                 disabled={!orderQuery || orderQuery.length>100}
                 onClick={() => {
@@ -421,7 +423,7 @@ function StockTable({ data, initial, go }) {
                 }}
               >
                 按货号查销售明细
-              </Button>
+              </Button>}
             </div>
           }
         >
@@ -465,10 +467,10 @@ function StockTable({ data, initial, go }) {
   );
 }
 
-function Stock({route,go,refresh,retry}){
+function Stock({route,go,refresh,retry,canReadOrders}){
   const result=useRead(stockEndpoint,refresh)
   if(!result?.data)return <section className="panel"><Loading result={result} retry={retry} name="库存"/></section>
-  return <StockTable key={route.groupItem?'bound:'+route.groupItem.sku:'search:'+(route.q||'')} data={result.data} go={go} initial={route}/>
+  return <StockTable key={route.groupItem?'bound:'+route.groupItem.sku:'search:'+(route.q||'')} data={result.data} go={go} initial={route} canReadOrders={canReadOrders}/>
 }
 
 function Selection({day,refresh,retry,go}) {
@@ -505,13 +507,15 @@ function shiftDay(day,n) {
   return new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10)
 }
 
-function GroupPlan({rows,session,go,initial}){
-  const [q,setQ]=useState(initial)
+function GroupPlan({rows,session,go,initial,saved,onSaved}){
+  const [updated]=useState(()=>saved ? rows.find(g=>g.code===saved.code) : null)
+  const [editor,setEditor]=useState('')
+  const [q,setQ]=useState(updated ? updated.code : initial)
   const [company,setCompany]=useState('')
   const [date,setDate]=useState('')
-  const [anchor,setAnchor]=useState(session.today)
+  const [anchor,setAnchor]=useState(updated?.starts_at?.slice(0,10)||session.today)
   const [page,setPage]=useState(0)
-  const [group,setGroup]=useState(null)
+  const [group,setGroup]=useState(updated)
   const monday=shiftDay(anchor,-((new Date(anchor+'T00:00:00Z').getUTCDay()+6)%7))
   const clients=[...new Set(rows.map(g=>g.client).filter(Boolean))].sort()
   const selected=rows.filter(g=>(!company||g.client===company)&&matches(q,g.code,g.name,g.client,g.brand))
@@ -556,8 +560,12 @@ function GroupPlan({rows,session,go,initial}){
         </select>
         {(q||date||company)&&<Button kind="link" onClick={()=>{select('');setQ('');setCompany('')}}>清空筛选</Button>}
       </div>
-      <a href="/#groups" className="btn btn-primary">{canEdit?'管理团次与档期':'查看完整排期'}</a>
+      <div className="row">
+        <Button onClick={()=>setEditor('trial')}>开团前查库存</Button>
+        {canEdit&&<Button kind="primary" onClick={()=>setEditor('groups')}>新建团次</Button>}
+      </div>
     </div>
+    {saved&&!updated&&<p className="live-warn" role="alert">已提交，但当前列表未找到团号 {saved.code}。请重新读取核对，勿重复提交。</p>}
     {visible.length===0?<div className="empty">{rows.length?'当前筛选范围内暂无团次。':'尚未登记 ERP 团次，吉客云销售单未自动归团。'}</div>:<>
       <p className="sub">{date||'全部日期'} · {number(visible.length)} 个团次 · 北京时间</p>
       <div className="table-wrap"><table aria-label="团次列表">
@@ -576,16 +584,32 @@ function GroupPlan({rows,session,go,initial}){
         <Button disabled={(page+1)*PAGE_SIZE>=visible.length} onClick={()=>setPage(page+1)}>下一页</Button>
       </div>}
     </>}
-    {group&&<Drawer title={group.name} subtitle={group.code} onClose={()=>setGroup(null)}
-      footer={<a className="btn btn-primary" href={'/#groups?group='+encodeURIComponent(group.code)}>{canEdit?'调整档期或添加商品':'查看团次详情'}</a>}>
+    {editor==='trial'&&<StockTrial day={date||session.today} groups={rows} onClose={()=>setEditor('')}/>}
+    {canEdit&&editor&&editor!=='trial'&&<GroupEditor mode={editor} day={date||session.today} group={group}
+      groups={rows} onClose={()=>setEditor('')} onSaved={onSaved}/>}
+    {group&&!editor&&<Drawer title={group.name} subtitle={group.code} onClose={()=>setGroup(null)}
+      footer={<>
+        <Button onClick={()=>setGroup(null)}>返回列表</Button>
+        {canEdit&&<>
+          <Button onClick={()=>setEditor('window')}>调整团期</Button>
+          <Button kind="primary" onClick={()=>setEditor('items')}>添加商品</Button>
+        </>}
+      </>}>
       <div className="stack lt-details">
+        {group===updated&&<p role="status">{confirmGroupChange(group,saved)
+          ?'保存成功，已重新核对团次。':'已提交，但回读信息有差异，请核对当前团次，勿重复提交。'}</p>}
         <strong>{group.client} · {group.brand}</strong>
         <p>{time(group.starts_at)} 至 {time(group.ends_at)}（北京）</p>
+        {group.mechanism&&<p>{group.mechanism}</p>}
+        <p>下游应收按{stageName(group.ar_node)}确认 · 上游应付按{stageName(group.ap_node)}确认</p>
         <p>ERP 已关联订单 {number(group.orders)} 单 · 已知净销售额 {price(group.sales)}{group.missing_retail>0?' · 部分实付金额未提供':''}</p>
         <h3>团商品</h3>
         {!group.items?.length&&<p className="sub">还没有登记商品。</p>}
         {group.items?.map(item=><div key={item.sku} className="between">
-          <div>{item.name}<div className="sub">{item.sku} · {item.warehouse}</div></div>
+          <div>{item.name}<div className="sub">{item.sku} · {item.warehouse} · {item.owner}</div>
+            <div className="sub">标价 {price(item.retail_cents)} · 供货 {price(item.supply_cents)} · 品牌结算 {price(item.cost_cents)}</div>
+            {item.jackyun_binding&&<div className="sub">库存 ID {item.jackyun_binding.quantityId} · {item.jackyun_binding.unitName}</div>}
+          </div>
           <Button kind="link" onClick={()=>go({page:'trade',view:'stock',groupItem:{sku:item.sku,name:item.name,warehouse:item.warehouse,jackyun_binding:item.jackyun_binding}})}>{item.jackyun_binding?'核对绑定库存':'按 SKU 查库存'}</Button>
         </div>)}
       </div>
@@ -594,19 +618,23 @@ function GroupPlan({rows,session,go,initial}){
 }
 
 function Groups(props) {
-  const result=useRead('/api/trade/groups',props.refresh)
+  const [saved,setSaved]=useState(null)
+  const result=useRead('/api/trade/groups',saved||props.refresh)
   return <>
+    {saved&&result?.error&&<p role="alert" className="live-warn">团号 {saved.code} 已提交，请重新读取核对，勿重复提交。</p>}
     {Array.isArray(result?.data?.rows)
-      ? <GroupPlan {...props} rows={result.data.rows}/>
+      ? <GroupPlan {...props} rows={result.data.rows} saved={saved} onSaved={setSaved}/>
       : <section className="panel"><Loading result={result} name="团次" retry={props.retry}/></section>}
-    <Selection {...props}/>
+    {props.canReadOrders&&<Selection {...props}/>}
   </>
 }
 
 export function LiveTrade({route,go,day,setDay,scopeClient,session}) {
   const [refresh,setRefresh]=useState(0)
-  const view=route.view||'groups'
-  const props={route,go,day,setDay,session,refresh,retry:()=>setRefresh(n=>n+1),initial:route.q||''}
+  const canReadOrders=session.agent_feed===true||session.role==='admin'
+  const options=canReadOrders?views:views.filter(([key])=>key!=='orders')
+  const view=options.some(([key])=>key===route.view)?route.view:'groups'
+  const props={route,go,day,setDay,session,canReadOrders,refresh,retry:()=>setRefresh(n=>n+1),initial:route.q||''}
   return <div className="stack hx-trade lt-trade">
     <div className="page-heading"><h1>分销</h1>
       <div className="row">
@@ -614,8 +642,8 @@ export function LiveTrade({route,go,day,setDay,scopeClient,session}) {
         {view==='groups'&&<Button kind="soft" onClick={()=>go({page:'trade',view:'stock'})}>查库存</Button>}
       </div>
     </div>
-    <Tabs label="分销视图" options={views} value={view} onChange={value=>go({page:'trade',view:value})}/>
+    <Tabs label="分销视图" options={options} value={view} onChange={value=>go({page:'trade',view:value})}/>
     {scopeClient&&<p className="sub lt-scope">广告客户「{scopeClient}」未关联分销账套。分销数据单独查询，不按广告客户筛选。</p>}
-    {view==='orders'?<SaleLines key={props.initial} {...props}/>:view==='stock'?<Stock {...props}/>:<Groups key={props.initial} {...props}/>}
+    {view==='orders'?<SaleLines key={props.initial} {...props}/>:view==='stock'?<Stock {...props}/>:<Groups key={JSON.stringify([props.initial,refresh])} {...props}/>}
   </div>
 }
