@@ -67,24 +67,35 @@ after(async()=>{await browser?.close()})
 
 const click=(page,name)=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
 const visible=(page,text)=>page.getByText(text,{exact:true}).waitFor()
-async function open(t,{mobile=false,expire=false,read=fixture,onRefresh}={}){
+async function open(t,{mobile=false,expire=false,read=fixture,onRefresh,fragment='',login=false}={}){
   const context=await browser.newContext({
     viewport:mobile?{width:390,height:844}:{width:1440,height:900},
     locale:'zh-CN',timezoneId:'Asia/Shanghai',serviceWorkers:'block',isMobile:mobile,hasTouch:mobile
   })
   const errors=[]
   let stockReads=0
+  let authenticated=!login
   t.after(async()=>{await context.close();assert.deepEqual(errors,[])})
   await context.route('**/*',route=>{
     const req=route.request()
     const {origin,pathname,searchParams}=new URL(req.url())
+    if(origin===root && login){
+      if(req.method()==='POST' && pathname==='/api/login'){
+        authenticated=true
+        return route.fulfill({json:{authenticated}})
+      }
+      if(req.method()==='GET' && (!authenticated && pathname==='/' || /^\/static\/compact-login\.(js|css)$/.test(pathname))){
+        const asset=pathname==='/'?'compact-login.html':pathname.slice('/static/'.length)
+        return route.fulfill({path:fileURLToPath(new URL('../../static/'+asset,import.meta.url)),headers:{'Content-Security-Policy':policy}})
+      }
+    }
     if(origin===root && onRefresh && req.method()==='POST' && pathname==='/api/stock-refresh'
         && req.headers()['x-csrf-token']==='isolated-test' && req.postData()==='{}'){
       return route.fulfill({json:onRefresh()})
     }
     if(origin===root && req.method()==='GET'){
-      const asset=pathname===entry?'index.html':pathname.slice(entry.length)
-      if(pathname.startsWith(entry)&&/^(index\.html|assets\/[\w-]+\.(css|js))$/.test(asset)){
+      const asset=pathname===entry||pathname==='/'?'index.html':pathname.slice(entry.length)
+      if((pathname.startsWith(entry)||pathname==='/')&&/^(index\.html|assets\/[\w-]+\.(css|js))$/.test(asset)){
         return route.fulfill({path:fileURLToPath(new URL('../web/'+asset,import.meta.url)),headers:{'Content-Security-Policy':policy}})
       }
       if(expire&&pathname==='/api/trade/stock'&&++stockReads>1)return route.fulfill({status:401,json:{}})
@@ -100,10 +111,48 @@ async function open(t,{mobile=false,expire=false,read=fixture,onRefresh}={}){
   page.on('console',msg=>{
     if(msg.type()==='error'&&!(expire&&msg.text().includes('401')))errors.push(msg.text())
   })
-  await page.goto(root+entry)
-  await page.getByRole('heading',{name:'经营工作台'}).waitFor()
+  await page.goto(root+(fragment?'/':entry)+fragment)
+  if(login){
+    await page.getByLabel('账号').fill('isolated')
+    await page.getByLabel('密码').fill('isolated')
+    await click(page,'登录禾序 ERP')
+  }
+  await page.getByRole('heading',{name:fragment==='#stock-alerts'?'吉客云库存总表':'经营工作台'}).waitFor()
   return page
 }
+
+for(const mobile of [false,true])test('正式包 · 飞书库存卡片'+(mobile?'手机登录':'已登录')+'直达预警，同页再次打开清除旧筛选',async t=>{
+  let reads=0
+  const page=await open(t,{mobile,login:mobile,fragment:'#stock-alerts',read:(path,params)=>{
+    if(path==='/api/session')return {...fixture(path,params),agent_feed:false}
+    if(path==='/api/trade/stock')reads++
+    return fixture(path,params)
+  }})
+  const verify=async()=>{
+    await page.locator('.so-alerts[aria-pressed=true]').waitFor()
+    assert.equal(await page.getByLabel('搜索库存').inputValue(),'')
+    assert.equal(await page.getByLabel('选择仓库').inputValue(),'')
+    assert.equal(await page.getByLabel('低可用阈值').inputValue(),'10')
+    assert.equal(await page.locator('.so-table tbody tr').count(),10)
+    assert.equal(page.url(),root+'/')
+  }
+  await verify()
+  await page.getByLabel('低可用阈值').fill('2')
+  await page.getByLabel('搜索库存').fill('TEST-1')
+  await page.getByLabel('选择仓库').selectOption({index:1})
+  await click(page,'分仓明细')
+  await page.evaluate(()=>{location.hash='stock-alerts'})
+  await verify()
+  assert.equal(reads,2)
+  await page.goBack()
+  await page.getByRole('heading',{name:'吉客云库存明细'}).waitFor()
+  assert.equal(await page.getByLabel('搜索库存').inputValue(),'TEST-1')
+})
+
+test('正式包 · 飞书登录跳转不接受带参数的片段',async t=>{
+  const page=await open(t,{login:true,fragment:'#stock-alerts?next=//invalid.example'})
+  assert.equal(page.url(),root+'/')
+})
 
 test('正式包 · 工作台去重单数与明细一致，修改截止日后重新统计',async t=>{
   const page=await open(t)

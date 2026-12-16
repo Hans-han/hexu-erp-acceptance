@@ -1,5 +1,5 @@
 import {onWorkspaceHistory} from './workspaceHistory.js'
-import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
+import React,{useEffect,useEffectEvent,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {IconLayoutDashboard,IconUsers,IconPackages,IconReceipt,IconSearch,IconSettings,IconChevronDown,IconCalendarPlus,IconCalculator,IconBuildingWarehouse,IconDeviceDesktop,IconArrowRight,IconSpeakerphone,IconFileInvoice,IconArrowUpRight,IconSparkles,IconCalendarMonth,IconChartBar} from '@tabler/icons-react'
 import {clients,LAST_DAY,spend,selectAdsDay,accountList,accountsOn,nearestAssignment} from './liveModel.js'
 import {Overview,clientRoute} from './LiveOverview.jsx'
@@ -19,6 +19,8 @@ import {Button,Modal,Drawer,Close,DayPick,money} from './ui.jsx'
 import './shell.css'
 const nav=[['home','工作台',IconLayoutDashboard],['ads','客户与广告',IconUsers],['trade','分销',IconPackages],['finance','财务',IconReceipt]]
 const initial={page:'home'}
+const stockAlerts={page:'trade',view:'stock',status:'alerts'}
+const defaultThreshold=10
 const directoryDefault={q:'',activeOnly:false,open:[]}
 const pages=[
  ['工作台','经营概览 待办 作业看板',initial],
@@ -27,7 +29,7 @@ const pages=[
  ['开团管理','排期 认领 日历',{page:'trade',view:'groups'}],
  ['订单明细','销售 销售单',{page:'trade',view:'orders'}],
  ['商品与库存','商品资料 仓库 货号 分仓 库存管理 库存总表',{page:'trade',view:'stock'}],
- ['库存预警','库存告警',{page:'trade',view:'stock',status:'alerts'}],
+ ['库存预警','库存告警',stockAlerts],
  ['合计为负','负库存',{page:'trade',view:'stock',status:'deficit'}],
  ['分仓为负','分仓异常',{page:'trade',view:'stock',status:'negative'}],
  ['客户应收','应收应付 台账 财务 逾期',{page:'finance',view:'receive'}],
@@ -187,7 +189,7 @@ const shortcuts={
 export function App({session,adsError}){
  const adAccess=!!session.agent_feed
  const key=location.hash.slice(1).split('?')[0]
- const shortcut=Object.hasOwn(shortcuts,key)?shortcuts[key]:initial
+ const shortcut=location.hash==='#stock-alerts'?stockAlerts:Object.hasOwn(shortcuts,key)?shortcuts[key]:initial
  const start=adAccess||shortcut.page!=='ads'&&shortcut.view!=='orders'?shortcut:initial
  const [scope,setScope]=useState({route:start,day:LAST_DAY,range:null,last:null})
  const [tradeDay,setTradeDay]=useState(session.today)
@@ -216,10 +218,18 @@ export function App({session,adsError}){
  const memory=useRef({})
  function save(){entries.current.set(index.current,{scope,tradeDay,y:scrollY,memory:memory.current})}
  useLayoutEffect(()=>{save();history.replaceState({compact:index.current},'', '/')},[scope,tradeDay])
+ // An in-app browser may reuse this tab. The fragment already created a
+ // history entry, so consume it without adding a second Back step.
+ const openAlertLink=useEffectEvent(()=>{
+  setThreshold(defaultThreshold)
+  stock.retry()
+  go(stockAlerts,undefined,true)
+ })
  useEffect(()=>{
   history.scrollRestoration='manual'
   function keys(e){if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){e.preventDefault();open('find')}}
   function pop(e){
+   if(location.hash==='#stock-alerts'){openAlertLink();return}
    const prev=entries.current.get(e.state?.compact)
    if(!prev)return
    index.current=e.state.compact
@@ -231,7 +241,7 @@ export function App({session,adsError}){
   const unsubscribe=onWorkspaceHistory(pop)
   return ()=>{window.removeEventListener('keydown',keys);unsubscribe();clearTimeout(timer.current)}
  },[])
- function go(r,d){
+ function go(r,d,replace=false){
   if(r.pick){open('pick-'+r.pick);return}
   if(r.page==='ads'&&!r.client && page!=='ads')setDirectory(directoryDefault)
   const next=nextScope(scope,r,d)
@@ -240,7 +250,7 @@ export function App({session,adsError}){
   for(const id of entries.current.keys())if(id>index.current)entries.current.delete(id)
   index.current=++counter.current
   memory.current={}
-  history.pushState({compact:index.current},'')
+  if(!replace)history.pushState({compact:index.current},'')
   setScope(next);window.scrollTo(0,0)
  }
  useLayoutEffect(()=>{if(route.restore)window.scrollTo(0,route.restore)},[route])
@@ -249,7 +259,7 @@ export function App({session,adsError}){
  // Leaving both screens releases the snapshot. No business data is persisted.
  const needsStock=(page==='home'&&adAccess)||(page==='trade'&&route.view==='stock')||overlay==='find'
  const stock=useRead(needsStock?'/api/trade/stock?include_jackyun=1':'')
- const [threshold,setThreshold]=useState(10)
+ const [threshold,setThreshold]=useState(defaultThreshold)
  const received=useRef(0)
  useEffect(()=>{if(stock.data)received.current=Date.now()},[stock.data])
  useEffect(()=>{

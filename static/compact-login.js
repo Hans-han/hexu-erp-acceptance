@@ -2,7 +2,6 @@
   "use strict";
 
   const LOGIN_URL = "/api/login";
-  const REDIRECT_URL = "/";
   const REQUEST_TIMEOUT_MS = 15000;
 
   const MSG = Object.freeze({
@@ -138,7 +137,11 @@
           payload.authenticated === true
         ) {
           clearPassword();
-          window.location.replace(REDIRECT_URL);
+          // A fragment-only redirect can leave the login document mounted.
+          // Reload the authenticated root, carrying only the stock card route.
+          const target = window.location.hash === "#stock-alerts" ? "/#stock-alerts" : "/";
+          window.history.replaceState(null, "", target);
+          window.location.reload();
           return;
         }
 
