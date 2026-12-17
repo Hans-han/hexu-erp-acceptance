@@ -40,6 +40,8 @@ import center
 import reconciliation
 import ad_check
 import feishu_sso
+import employee_feishu
+import employee_delivery
 import ads
 import jobs
 import agent_read
@@ -198,6 +200,9 @@ def initialize():
         center.init(db)
         reconciliation.init(db)
         feishu_sso.init(db)
+        employee_feishu.init(db)
+        with db:
+            employee_delivery.init(db)
         audit_log.init(db)
         path.chmod(0o600)
 
@@ -442,12 +447,20 @@ def json_bytes(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
+def assert_same_staff(db, environ, who):
+    current = session(db, environ)
+    if not current or current['ad_scoped'] or any(current[k] != who[k] for k in ('id','name','role','csrf')):
+        raise ResponseError(403, '会话或权限已变化，请重新登录')
+
+
 def route(environ):
     path, method = environ.get("PATH_INFO", "/"), environ.get("REQUEST_METHOD", "GET").upper()
     if method not in ("GET", "HEAD", "POST"):
         raise ResponseError(405, "请求方法不支持")
     if path in ("/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-protected-resource"):
         return workbench_mcp.metadata(environ)
+    if path in employee_feishu.PATHS:
+        return employee_feishu.endpoint(environ)
     if path in feishu_sso.PATHS:
         return feishu_sso.endpoint(environ)
     if path == "/mcp":
@@ -544,7 +557,7 @@ def route(environ):
                 audit_log.identify(environ,requester["name"])
             elif path=="/api/login":
                 audit_log.identify(environ,"未验证登录")
-            environ['erp.info']={} if path=="/api/assistant" else audit_log.safe(data)
+            environ['erp.info']={} if path in ("/api/assistant",employee_feishu.API,employee_delivery.SEND) else audit_log.safe(data)
             if path=="/api/jobs/import":
                 data["_guard"]=True
                 if isinstance(data.get("text"),str):
@@ -596,7 +609,11 @@ def route(environ):
                     ("GET","/api/my-ads"),("GET","/api/reconcile"),("POST","/api/reconcile"))):
                 raise ResponseError(403,"当前账号仅可访问获授权的广告账户")
             if method=="GET":
-                environ["erp.info"]={} if path=="/api/assistant" else audit_log.safe(query)
+                environ["erp.info"]={} if path in ("/api/assistant",employee_feishu.API,employee_delivery.SEND) else audit_log.safe(query)
+            if (method == 'GET' and path in ('/api/assistant',employee_feishu.API,employee_delivery.SEND)
+                    and 'HTTP_X_CSRF_TOKEN' in environ
+                    and not hmac.compare_digest(environ['HTTP_X_CSRF_TOKEN'].encode(), who['csrf'].encode())):
+                raise ResponseError(403, '当前账号已切换，请刷新页面后重试')
             if method == "POST":
                 supplied = environ.get("HTTP_X_CSRF_TOKEN", "")
                 if not hmac.compare_digest(supplied.encode(), who["csrf"].encode()):
@@ -608,7 +625,7 @@ def route(environ):
                     raise ValueError("库存刷新不接受参数")
                 if path != "/api/ad-check":
                     data["_actor"]=who["name"]
-                if not prepare_first and not preview:
+                if not prepare_first and not preview and path != employee_delivery.SEND:
                     audit_log.begin(db,environ)
                 if path in ("/api/ads/spend","/api/ads/wallets"):
                     data.setdefault("expected_version",0)
@@ -640,14 +657,33 @@ def route(environ):
                 if not scoped:
                     raise ResponseError(403,"请使用已限定客户范围的账号")
                 value=staff_scope.mine(db,who["id"],query.get("day"))
+            elif path in (employee_feishu.API,employee_delivery.SEND):
+                if environ.get('QUERY_STRING') and (path == employee_feishu.API or method != 'GET'):
+                    raise ValueError('该操作不接受网址参数')
+                if path == employee_feishu.API:
+                    value = employee_feishu.manage(db,who,method,data if method=='POST' else {},environ)
+                    value['can_send'] = bool(value['enabled'] and value['bound'] and employee_delivery.enabled())
+                else:
+                    value = employee_delivery.web(db,who,method,data if method=='POST' else query,environ)
             elif path=="/api/assistant":
                 import assistant
                 if method=="GET":
                     value=assistant.options(who,demo_mode(),environ)
+                    if compact_site() and not agent:
+                        value['agents'] = [key for key in value['agents'] if key != 'ads']
+                        value['queries'].pop('ads', None)
                     environ["erp.info"]=dict(outcome="ok")
                 else:
                     import business_query
-                    if "query" in data:
+                    if compact_site() and data.get('agent') == 'ads' and not agent:
+                        raise ResponseError(403, '当前账号无权查询广告日报')
+                    analyzing = 'confirm_analysis' in data
+                    if analyzing:
+                        token = data.pop('receipt', None)
+                        assistant.validate_analysis(data, who, demo_mode(), environ)
+                        query, agent_name, model = data['query'], data['agent'], data['model']
+                        tool = query['tool']
+                    elif "query" in data:
                         if data.keys() - {"agent","query","_actor"}:
                             raise ValueError("直接查询不接受模型、密钥或额外字段")
                         query = data["query"]
@@ -670,11 +706,21 @@ def route(environ):
                         answer,detail=business_query.run(db,who,demo_mode(),agent_name,query)
                     else:
                         answer,detail=args,{}
+                    value=dict(answer=answer,detail=detail,model=model,tools=[tool] if tool else [])
+                    if analyzing:
+                        employee_delivery.verify(db,who,agent_name,detail['card'],token)
                     db.commit()
+                    if analyzing:
+                        # No SQLite transaction across external I/O. Check the live session
+                        # before releasing the projection and again before returning it.
+                        assert_same_staff(db, environ, who)
+                        value['analysis'] = assistant.analyze(data,who,demo_mode(),environ,detail)
                     db.execute("BEGIN IMMEDIATE")
+                    assert_same_staff(db, environ, who)
+                    if tool:
+                        value['receipt'] = employee_delivery.receipt(db,who,agent_name,detail['card'])
                     audit_log.begin(db,environ)
                     environ["erp.info"]["outcome"]="ok"
-                    value=dict(answer=answer,detail=detail,model=model,tools=[tool] if tool else [])
             elif path=="/api/agency-overview" and method=="GET":
                 if who["role"] not in ("admin","finance") and not demo_mode():
                     raise ResponseError(403,"仅管理员和财务可查经营数据")
@@ -1000,10 +1046,10 @@ def route(environ):
             db.commit()
             audit_log.event(db,environ,"preview",value)
         elif method=="POST":
-            audit_log.finish(db,environ,value)
+            audit_log.finish(db,environ,{} if path == employee_feishu.API else value)
         elif path!="/api/session" and (path!="/api/trace" or query.get("export")=="csv"):
             db.commit()
-            audit_log.event(db,environ,"ok",value)
+            audit_log.event(db,environ,"ok",{} if path == employee_feishu.API else value)
         result = json_bytes(value)
     if method == 'GET' and path == '/api/trade/stock' and 'jackyun' in value:
         headers.extend([('Cache-Control', 'private, no-store'), ('Vary', 'Cookie, Accept-Encoding')])
@@ -1056,7 +1102,7 @@ def application(environ, start_response):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                "img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
     headers = [("Content-Type", media + ("; charset=utf-8" if media.startswith("text/") or media=="application/json" else "")),
-               ("Referrer-Policy","no-referrer" if environ.get("PATH_INFO") in feishu_sso.PATHS else "same-origin"), ("X-Content-Type-Options","nosniff"),
+               ("Referrer-Policy","no-referrer" if environ.get("PATH_INFO") in (*feishu_sso.PATHS,*employee_feishu.PATHS) else "same-origin"), ("X-Content-Type-Options","nosniff"),
                ("Content-Security-Policy",csp), ("X-Frame-Options","DENY")] + extras
     if status != 304:
         headers.append(("Content-Length",str(len(body))))

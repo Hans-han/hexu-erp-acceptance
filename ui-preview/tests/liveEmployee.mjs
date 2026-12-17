@@ -67,7 +67,7 @@ after(async()=>{await browser?.close()})
 
 const click=(page,name)=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
 const visible=(page,text)=>page.getByText(text,{exact:true}).waitFor()
-async function open(t,{mobile=false,expire=false,read=fixture,onRefresh,fragment='',login=false}={}){
+async function open(t,{mobile=false,expire=false,read=fixture,onRefresh,employee,fragment='',login=false}={}){
   const context=await browser.newContext({
     viewport:mobile?{width:390,height:844}:{width:1440,height:900},
     locale:'zh-CN',timezoneId:'Asia/Shanghai',serviceWorkers:'block',isMobile:mobile,hasTouch:mobile
@@ -88,6 +88,10 @@ async function open(t,{mobile=false,expire=false,read=fixture,onRefresh,fragment
         const asset=pathname==='/'?'compact-login.html':pathname.slice('/static/'.length)
         return route.fulfill({path:fileURLToPath(new URL('../../static/'+asset,import.meta.url)),headers:{'Content-Security-Policy':policy}})
       }
+    }
+    if(origin===root && employee && req.headers()['x-csrf-token']==='isolated-test' &&
+       ['/api/assistant','/api/employee/feishu','/api/employee/feishu/send'].includes(pathname)){
+      return route.fulfill({json:employee(pathname,req.postDataJSON(),searchParams)})
     }
     if(origin===root && onRefresh && req.method()==='POST' && pathname==='/api/stock-refresh'
         && req.headers()['x-csrf-token']==='isolated-test' && req.postData()==='{}'){
@@ -757,4 +761,158 @@ test('库存刷新只由授权员工点击触发，跨页后使用最新库存�
   await page.locator('td.so-available').filter({hasText:'56 件'}).waitFor()
   assert.equal(await page.getByLabel('搜索库存').inputValue(),'TEST-1')
   assert.equal(posts,1)
+})
+
+// No QR authorization, cloud call or Feishu send leaves the browser fixture.
+const assistantOptions={agents:['ads','distribution'],analysis:true,byok:true,models:[
+  {id:'builtin',configured:true},{id:'deepseek',label:'DeepSeek',configured:true,default_model:'test-cloud'},
+  {id:'openai',label:'OpenAI',configured:true,default_model:'test-two'}
+]}
+const employeeRead=(path,params)=>path==='/api/session'?{...fixture(path,params),csrf:'isolated-test'}:fixture(path,params)
+function tableReply(body){
+  const query=body.query||{tool:'get_ad_report',args:{date:today,start:today},offset:0}
+  return {answer:'已查到记录',tools:['get_ad_report'],model:body.model||'builtin',
+    receipt:'ticket-'+query.args.date+'-'+query.offset,
+    analysis:body.confirm_analysis?'云端分析 <script>danger</script>':undefined,
+    detail:{card:{version:1,title:'千川消耗',query,source:'千川代理日报',latest:today,limit:1,total:2,
+      filters:[{key:'start',type:'date',label:'开始日期'},{key:'date',type:'date',label:'截止日期',required:true}],
+      columns:[{key:'name',label:'客户名称',type:'text'},{key:'value',type:'cents',label:'金额'}],
+      metrics:[['已报',query.args.date]],rows:[{name:'客户 '+(query.offset+1),value:query.offset===0?12100:null}],
+      chart:{label:'全域消耗',unit:'元',points:[['2026-12-14',321],['2026-12-15',null]]}
+    }}}
+}
+
+for(const mobile of [false,true])test('正式包 · 个人助手'+(mobile?'手机':'桌面')+'表格改期翻页、明确自费分析和本人飞书回执',async t=>{
+  const calls=[]
+  const key='synthetic-personal-key'
+  const page=await open(t,{mobile,read:employeeRead,employee(path,body,params){
+    calls.push({path,body,params})
+    if(path==='/api/employee/feishu')return {bound:true,enabled:true,eligible:true,name:'林＊',can_send:true}
+    if(path==='/api/employee/feishu/send')return body?{status:'sending'}:{status:'accepted'}
+    return body?tableReply(body):assistantOptions
+  }})
+  await click(page,'业务助手')
+  const dialog=page.getByRole('dialog',{name:'业务助手'})
+  await click(dialog,'查 2026-12-14 消耗')
+  await visible(dialog,'客户 1')
+  assert.equal(await dialog.locator('svg.hx-qc-svg').count(),1)
+  await dialog.getByLabel('开始日期').fill('2026-12-12')
+  assert.equal(await dialog.getByRole('button',{name:'发到我的飞书'}).count(),0)
+  await click(dialog,'查询')
+  await dialog.getByRole('button',{name:'发到我的飞书'}).waitFor()
+  assert.equal(calls.at(-1).body.query.args.start,'2026-12-12')
+  await click(dialog,'下一页')
+  await visible(dialog,'客户 2')
+  await visible(dialog,'—')
+  await click(dialog,'分析本页')
+  await dialog.getByLabel('API Key',{exact:true}).fill(key)
+  await click(dialog,'本次使用并返回查数')
+  await click(dialog,'分析本页')
+  assert.ok(!JSON.stringify(calls).includes(key))
+  await click(dialog,'确认自费分析')
+  await visible(dialog,'云端分析 <script>danger</script>')
+  assert.equal(await dialog.locator('script').count(),0)
+  const ai=calls.at(-1).body
+  assert.equal(ai.model,'deepseek')
+  assert.equal(ai.api_key,key)
+  assert.equal(ai.receipt,'ticket-'+today+'-1')
+  assert.ok(ai.confirm_self_pay&&ai.confirm_analysis)
+  assert.ok(!JSON.stringify(ai).includes('客户 2'))
+  assert.equal(ai.messages.length,1)
+  await click(dialog,'发到我的飞书')
+  assert.equal(calls.filter(c=>c.path.endsWith('/send')).length,0)
+  await click(dialog,'确认发送')
+  await dialog.getByText(/等待飞书回执/).waitFor()
+  assert.equal(await dialog.getByText(/飞书已受理/).count(),0)
+  await dialog.getByText(/飞书已受理/).waitFor()
+  const [queued,accepted]=calls.filter(c=>c.path.endsWith('/send'))
+  assert.deepEqual(Object.keys(queued.body).sort(),['agent','confirm','query','receipt','request_id'])
+  assert.equal(queued.body.confirm,true)
+  assert.equal(queued.body.receipt,ai.receipt)
+  assert.equal(accepted.params.get('request_id'),queued.body.request_id)
+  assert.equal(JSON.stringify(calls).split(key).length,2)
+  assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage,history.state,document.body.innerText]).includes('synthetic-personal-key')),false)
+  assert.ok(await dialog.locator('.drawer-body').evaluate(el=>el.scrollWidth<=el.clientWidth))
+  await click(dialog,'关闭')
+  await click(page,'业务助手')
+  await click(dialog,'AI 设置')
+  await visible(dialog,'未填写')
+  assert.equal(await dialog.getByLabel('API Key',{exact:true}).inputValue(),'')
+})
+
+test('正式包 · 飞书二维码在本机生成，核对码仅用于当前确认，解绑需要二次确认',async t=>{
+  const actions=[]
+  let started=false
+  const page=await open(t,{read:employeeRead,employee(path,body){
+    if(path==='/api/assistant')return assistantOptions
+    const info={enabled:true,eligible:true,bound:false,stage:'idle'}
+    if(!body)return started?{...info,stage:'confirm',name:'王＊',confirmation:'nonce',expires_in:270}:info
+    actions.push(body)
+    if(body.action==='start'){
+      started=true
+      return {...info,stage:'waiting',expires_in:300,url:root+'/auth/employee/feishu/start?ticket='+'B'.repeat(43)}
+    }
+    if(body.action==='confirm')return {...info,bound:true,can_send:true,name:'王＊',stage:'bound'}
+    return info
+  }})
+  await click(page,'设置')
+  await click(page.getByRole('dialog'),'我的飞书')
+  const dialog=page.getByRole('dialog',{name:'业务助手'})
+  await click(dialog,'扫码绑定飞书')
+  await dialog.getByRole('img',{name:'飞书个人绑定二维码'}).waitFor()
+  assert.ok(!await dialog.innerHTML().then(s=>s.includes('ticket=')))
+  const code=dialog.getByLabel(/6 位核对码/)
+  await code.fill('00123')
+  assert.ok(await dialog.getByRole('button',{name:'确认绑定'}).isDisabled())
+  await code.fill('001234')
+  await click(dialog,'确认绑定')
+  await visible(dialog,'已绑定')
+  assert.deepEqual(actions[1],{action:'confirm',confirmation:'nonce',match_code:'001234'})
+  await click(dialog,'解除绑定')
+  await click(dialog,'取消')
+  assert.equal(actions.length,2)
+  await click(dialog,'解除绑定')
+  await click(dialog,'确认解除')
+  await visible(dialog,'未绑定')
+  assert.deepEqual(actions[2],{action:'unbind'})
+})
+
+test('正式包 · 共享账号阻止个人绑定，未启用云端时可在本地查表',async t=>{
+  const calls=[]
+  const page=await open(t,{read:employeeRead,employee(path,body){
+    calls.push({path,body})
+    if(path==='/api/employee/feishu')return {enabled:false,eligible:false}
+    return body?tableReply(body):{...assistantOptions,analysis:false}
+  }})
+  await click(page,'业务助手')
+  const dialog=page.getByRole('dialog')
+  await click(dialog,'查 2026-12-14 消耗')
+  await click(dialog,'分析本页')
+  await visible(dialog,'当前账号或服务未启用云端分析')
+  assert.equal(await dialog.getByLabel('API Key',{exact:true}).count(),0)
+  await click(dialog,'对话查数')
+  await click(dialog,'发到我的飞书')
+  await dialog.getByText(/共享账号不能绑定/).waitFor()
+  assert.equal(await dialog.getByRole('button',{name:'扫码绑定飞书'}).count(),0)
+  assert.equal(calls.filter(c=>c.body).length,1)
+})
+
+test('正式包 · 无广告权限时不诱导查询消耗，企业未接入时不给失效二维码',async t=>{
+  const calls=[]
+  const page=await open(t,{read:employeeRead,employee(path,body){
+    calls.push({path,body})
+    if(path==='/api/employee/feishu')return {enabled:false,eligible:true}
+    return {...assistantOptions,ad_range:false}
+  }})
+  await click(page,'业务助手')
+  const dialog=page.getByRole('dialog')
+  await visible(dialog,'直接查询 ERP 数据')
+  assert.equal(await dialog.getByRole('button',{name:/查 .* 消耗/}).count(),0)
+  await dialog.getByLabel('业务问题').fill('昨天的消耗')
+  await click(dialog,'查数')
+  await visible(dialog,'当前岗位未开通此项查询。')
+  await click(dialog,'我的飞书')
+  await visible(dialog,'需管理员完成企业接入')
+  assert.equal(await dialog.getByRole('button',{name:'扫码绑定飞书'}).count(),0)
+  assert.equal(calls.filter(c=>c.body).length,0)
 })

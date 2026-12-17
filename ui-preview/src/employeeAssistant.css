@@ -1,0 +1,40 @@
+.drawer.employee-assistant{width:min(665px,100vw);overflow-wrap:anywhere}
+.employee-assistant [hidden]{display:none!important}
+.employee-assistant .drawer-body{padding-top:0}
+.employee-assistant .tabs{position:sticky;top:0;z-index:2;margin-bottom:18px;padding-top:10px;background:white}
+.employee-assistant .stack{gap:13px}
+.ea-settings p,.ea-block p,.ea-answer{font-size:13px;line-height:1.7;color:#405e54}
+.ea-block{padding:15px;border:1px solid var(--line);border-radius:12px;background:#f6faf8}
+.ea-block p{margin-top:7px}
+.ea-block ol{padding-left:21px;line-height:1.9}
+.ea-block strong{color:var(--pine)}
+.ea-settings label,.ea-block label{display:grid;gap:6px;font-size:13px;font-weight:550}
+.ea-settings input,.ea-settings select,.ea-block textarea{width:100%}
+.ea-block textarea{height:auto;resize:vertical}
+.ea-qr{width:min(100%,245px);align-self:center;background:white;fill:#112c25}
+.ea-entry{display:flex;align-items:center;gap:8px}
+.ea-entry input{flex:1}
+.ea-conversation .ea-examples{gap:7px}
+.ea-examples .btn{min-height:31px;padding:5px 10px}
+.employee-assistant p.ea-alert,.employee-assistant .ea-alert,.ea-status{padding:10px 13px;margin:8px 0;font-size:13px;line-height:1.65;color:#804a0e;background:#fff4e5;border-radius:8px}
+.employee-assistant .ea-status{background:var(--soft);color:var(--pine)}
+.ea-tools{margin:6px 0 10px}
+.ea-turn+.ea-turn{padding-top:14px;border-top:1px solid var(--line)}
+.ea-question{margin:0 0 10px auto;padding:9px 13px;background:var(--pine);color:white;width:fit-content;max-width:94%;border-radius:13px 13px 3px 13px}
+.ea-answer{white-space:pre-wrap}
+.ea-report .hx-qc-chip,.ea-report .hx-qc-btn,.ea-report .hx-qc-expand,.ea-report .hx-qc-pgbtn{min-height:32px;font-size:12px}
+.ea-report .hx-qc-tbl{font-size:13px}
+.ea-report .hx-qc-tbl td,.ea-report .hx-qc-tbl th{padding-block:8px}
+.ea-report .hx-qc-note,.ea-report .hx-qc-lbl,.ea-report .hx-qc-kpi span,.ea-report .hx-qc-readout,.ea-report .hx-qc-clbl{font-size:12px}
+.ea-report .hx-qc-kpi strong{font-size:14px}
+@media(max-width:480px){
+  .employee-assistant .tabs{gap:0;justify-content:space-between}
+  .employee-assistant .tabs button{font-size:13px}
+  .ea-report .hx-qc-fields,.ea-report .hx-qc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ea-report input[type=date]{min-width:0;appearance:none}
+  .ea-report .hx-qc{padding:9px}
+  .ea-report .ea-tools{gap:7px}
+  .employee-assistant .drawer-body{padding-inline:13px}
+  .employee-assistant .ea-settings input,.employee-assistant .ea-entry input{font-size:15px}
+  .frame .bar-tools .mode-info{display:none}
+}

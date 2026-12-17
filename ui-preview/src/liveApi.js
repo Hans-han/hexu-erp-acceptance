@@ -71,10 +71,11 @@ export function bindSession(token) {
   sessionToken = typeof token === 'string' ? token : '';
 }
 
-const writes = new Set(['/api/stock-refresh', '/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
-export async function post(path, body) {
+const personal = new Set(['/api/assistant', '/api/employee/feishu', '/api/employee/feishu/send']);
+const writes = new Set([...personal, '/api/stock-refresh', '/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
+export async function post(path, body, {signal} = {}) {
   if (!writes.has(path) || !sessionToken) throw new Error('请刷新页面，重新确认账号和权限');
-  return request(path, { body });
+  return request(path, { body, signal });
 }
 
 export async function api(path, { signal } = {}) {
@@ -88,6 +89,8 @@ async function request(path, { signal, body }) {
     throw new Error(ERR_UNAVAILABLE);
   }
 
+  const employee = personal.has(safePath.split('?')[0]);
+  if (employee && !sessionToken) throw new Error(ERR_UNAUTHORIZED);
   if (signal?.aborted) {
     throw createAbortError();
   }
@@ -106,7 +109,7 @@ async function request(path, { signal, body }) {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, TIMEOUT_MS);
+  }, body?.confirm_analysis ? 45000 : TIMEOUT_MS);
 
   try {
     let response;
@@ -119,13 +122,15 @@ async function request(path, { signal, body }) {
         redirect: 'error',
         headers: {
           Accept: 'application/json',
-          ...(write ? {'Content-Type':'application/json', 'X-CSRF-Token':sessionToken} : {}),
+          ...(write ? {'Content-Type':'application/json'} : {}),
+          ...(write || employee ? {'X-CSRF-Token':sessionToken} : {}),
         },
         signal: controller.signal,
       });
     } catch {
       if (signal?.aborted) throw createAbortError();
-      if (write) throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
+      if (body?.confirm_analysis) throw new Error('未能确认模型响应，请先核对服务商用量，避免重复计费。');
+      if (write && safePath !== '/api/assistant') throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
       if (timedOut) throw new Error(ERR_TIMEOUT);
       throw new Error(ERR_UNAVAILABLE);
     }
@@ -139,9 +144,11 @@ async function request(path, { signal, body }) {
       throw Object.assign(new Error(ERR_UNAUTHORIZED), {status:401});
     }
 
-    if (write && [400, 403, 404, 409, 422].includes(response.status)) {
+    if (write && !response.ok && ([400, 403, 404, 409, 422].includes(response.status) || employee)) {
       const failure = await response.json().catch(() => null);
-      const detail = typeof failure?.error === 'string' ? failure.error.slice(0,240) : ERR_FORBIDDEN;
+      const error = typeof failure?.error === 'string' ? failure.error : '';
+      const detail = error && !(body?.api_key && error.includes(body.api_key))
+        ? error.slice(0,240) : response.status===403 ? ERR_FORBIDDEN : ERR_UNAVAILABLE;
       throw Object.assign(new Error(detail), {status:response.status});
     }
     if (write && !response.ok) throw new Error('未能确认提交结果，请刷新后核对记录');
@@ -162,7 +169,8 @@ async function request(path, { signal, body }) {
       json = await response.json();
     } catch {
       if (signal?.aborted) throw createAbortError();
-      if (write) throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
+      if (body?.confirm_analysis) throw new Error('未能确认模型响应，请先核对服务商用量，避免重复计费。');
+      if (write && safePath !== '/api/assistant') throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
       if (timedOut) throw new Error(ERR_TIMEOUT);
       throw new Error(ERR_UNAVAILABLE);
     }

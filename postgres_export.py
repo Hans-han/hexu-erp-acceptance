@@ -104,11 +104,12 @@ def table_ddl(db, table, sql):
     for rows in refs.values():
         rows.sort(key=lambda x: x['seq'])
         fk = rows[0]
-        if (fk['on_update'], fk['on_delete']) != ('NO ACTION', 'NO ACTION'):
+        if fk['on_update'] != 'NO ACTION' or fk['on_delete'] not in ('NO ACTION', 'CASCADE'):
             raise ValueError(f'Unsupported FK action in {table}')
+        on_delete = ' ON DELETE CASCADE' if fk['on_delete'] == 'CASCADE' else ''
         source, target = (names(row[k] for row in rows) for k in ('from', 'to'))
         later.append(f'ALTER TABLE {SCHEMA}.{q} ADD FOREIGN KEY ({source}) REFERENCES '
-                     f'{SCHEMA}.{ident(fk["table"])} ({target});')
+                     f'{SCHEMA}.{ident(fk["table"])} ({target}){on_delete};')
     ddl = f'CREATE TABLE {SCHEMA}.{q} (\n  ' + ',\n  '.join(fields) + '\n);'
     return ddl, columns, identity, later
 

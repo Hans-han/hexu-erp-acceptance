@@ -16,6 +16,7 @@ import {stockName,stockSpec,stockUnit} from './stockDisplay.js'
 import {ContractPanel} from './ContractPanel.jsx'
 import {useRead,post,bindSession} from './liveApi.js'
 import {Button,Modal,Drawer,Close,DayPick,money} from './ui.jsx'
+import {EmployeeAssistant} from './EmployeeAssistant.jsx'
 import './shell.css'
 const nav=[['home','工作台',IconLayoutDashboard],['ads','客户与广告',IconUsers],['trade','分销',IconPackages],['finance','财务',IconReceipt]]
 const initial={page:'home'}
@@ -142,17 +143,18 @@ function Preferences({session,close,open}){
    footer={<>{failure&&<span role="alert">{failure}</span>}<Button disabled={busy} onClick={logout}>{busy?'正在退出…':'退出登录'}</Button><Button onClick={()=>location.reload()}>重新载入数据</Button></>}>
   <div className="stack extras">
    <div><h3>正式账套</h3><p>业务页面通过 ERP API 查询已同步的数据。{session.agent_feed&&'返点试算仅在本页保留，不入账。'}</p></div>
+   <div className="row"><Button kind="primary" onClick={()=>open('helper')}>业务助手</Button>
+    <Button onClick={()=>open('feishu')}>我的飞书</Button><Button onClick={()=>open('model')}>AI 设置</Button></div>
    <div><h3>同步记录</h3>{loading?'正在读取…':error?<Button onClick={retry}>重新读取</Button>:data?.live_sources?.map((s,i)=><p className="feed-row" key={i}><b>{s.name||s.channel}</b><span>{s.state||(s.ok===false?'同步异常':'未报告')} · {s.as_of||s.attempted_at||'无同步时间'}
     {s.hot_check&&<small> · 锁定量复核 {s.hot_check.attempted_at} · {s.hot_check.checked_barcodes}/{s.hot_check.total_barcodes} 个活跃条码 {s.hot_check.reason}</small>}
     {s.channel==='supplier'&&s.as_of&&s.attempted_at&&<small> · 本轮尝试 {s.attempted_at}</small>}
     {s.channel==='supplier'&&pullPlanSummary(s.pull_plan)&&<small> · {pullPlanSummary(s.pull_plan).label}</small>}</span></p>)}</div>
    {session.can_manage_contracts&&<Button onClick={()=>open('contracts')}>返点合同</Button>}
-   <Button onClick={()=>open('helper')}>业务助手</Button>
   </div>
  </Drawer>
 }
 
-function Helper({day,go,close,last,adAccess}){
+function QuickLookup({day,go,last,adAccess}){
  const [query,type]=useState(''),[date,change]=useState(day),[stock,toggle]=useState(!adAccess)
  const req=useRead(stock?'/api/trade/stock?include_jackyun=1':'')
  const result=useMemo(()=>stockView(req.data,query),[req.data,query])
@@ -160,8 +162,7 @@ function Helper({day,go,close,last,adAccess}){
  const accounts=useMemo(()=>accountsOn(date),[date])
  const matches=accounts.filter(a=>query.trim()?[a.name,a.client.name,a.id].some(x=>x.toLowerCase().includes(query.toLowerCase().trim())):
      !last||a.client.id===last.client&&(!last.account||a.id===last.account))
- return <Drawer title="业务助手" subtitle="直接查询本账套，不发送给外部模型" onClose={close}>
-  <div className="stack live-helper">
+ return <div className="stack live-helper">
    <div className="row">{adAccess&&<Button kind={stock?'plain':'primary'} onClick={()=>{type('');toggle(false)}}>账户消耗</Button>}
     <Button kind={stock?'primary':'plain'} onClick={()=>{type('');toggle(true)}}>吉客云库存</Button></div>
    <input type="search" value={query} placeholder={stock?'条码、货号或商品名':'客户、账户或尾号'} onChange={e=>type(e.target.value)}/>
@@ -177,7 +178,6 @@ function Helper({day,go,close,last,adAccess}){
     <tbody>{matches.map(a=><tr key={a.id}><td><Button kind="link" onClick={()=>go(clientRoute(a.client,'daily',a.id),date)}>{a.name}</Button> · {a.client.name}</td><td>{a.id.slice(-4)}</td><td className="num">{money(a.cost)}</td></tr>)}</tbody></table>
    </>}
   </div>
- </Drawer>
 }
 
 const shortcuts={
@@ -308,6 +308,7 @@ export function App({session,adsError}){
      <button aria-label="清除当前客户" onClick={clearClient}>×</button>
     </div>}
     <div className="bar-tools"><button className="mode-info" onClick={()=>open('settings')}><IconDeviceDesktop size={15}/>正式账套<span className="wide"> · 同步记录</span></button>
+    <button className="only-mobile icon-btn" aria-label="业务助手" onClick={()=>open('helper')}><IconSparkles size={19}/></button>
     <button className="only-mobile icon-btn" aria-label="设置" onClick={()=>open('settings')}><IconSettings size={19}/></button></div>
    </header>
    <main>{missing&&page!=='ads'&&page!=='finance'&&<aside className="live-warn" role="status">
@@ -324,7 +325,10 @@ export function App({session,adsError}){
   {(overlay==='find'||overlay.startsWith('pick-'))&&<Finder key={overlay} pick={overlay.startsWith('pick-')?overlay.slice(5):''} {...{go,close,last,day,adAccess,stock}}/>}
   {overlay==='contracts'&&session.can_manage_contracts&&<ContractPanel close={()=>open('settings')}/>}
   {overlay==='settings'&&<Preferences {...{close,session,open}}/>}
-  {overlay==='helper'&&<Helper {...{day,go,close,last,adAccess}}/>}
+  {['helper','feishu','model'].includes(overlay)&&
+    <EmployeeAssistant initial={overlay} {...{day,session,close,last}}>
+      <QuickLookup {...{day,go,last,adAccess}}/>
+    </EmployeeAssistant>}
   {message&&<div className="toast" role="status">{message}</div>}
  </>
 }

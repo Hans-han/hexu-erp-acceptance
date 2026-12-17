@@ -8,12 +8,13 @@
     "test": "node --test tests/*.test.mjs",
     "dev": "vite",
     "preview": "vite preview",
-    "verify:release": "npm test && node scripts/verify-assets.mjs && node --test tests/employee.mjs tests/liveEmployee.mjs tests/groupEditor.mjs tests/workspace.mjs && cd .. && python3 -B -m unittest test_ui_preview test_erp_sources test_jackyun_api test_direct_collection test_live_compact_ads test_order_reader test_order_snapshot test_sales_evidence test_sales_cards test_jky_financial test_live_sources test_jackyun_report test_inventory_plan test_schedule_lock test_group_editor test_inventory_catalog test_inventory_hot test_stock_refresh test_stock_alert_rules test_stock_alerts test_stock_alert_lark test_inventory_display test_query_cards test_pilot_workflows"
+    "verify:release": "npm test && node scripts/verify-assets.mjs && node --test tests/employee.mjs tests/liveEmployee.mjs tests/groupEditor.mjs tests/workspace.mjs && cd .. && python3 -B -m unittest test_ui_preview test_erp_sources test_jackyun_api test_direct_collection test_live_compact_ads test_order_reader test_order_snapshot test_sales_evidence test_sales_cards test_jky_financial test_live_sources test_jackyun_report test_inventory_plan test_schedule_lock test_group_editor test_inventory_catalog test_inventory_hot test_stock_refresh test_stock_alert_rules test_stock_alerts test_stock_alert_lark test_inventory_display test_postgres_export test_employee_feishu test_employee_delivery test_assistant_analysis test_assistant_view test_llm_provider test_llm_relay test_query_cards test_pilot_workflows"
   },
   "dependencies": {
     "@tabler/icons-react": "^3.35.0",
     "@vitejs/plugin-react": "5.0.4",
     "chart.js": "^4.4.9",
+    "qrcode-generator": "2.0.4",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "vite": "6.4.6"

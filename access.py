@@ -12,7 +12,7 @@ FINANCE = {
 
 
 def permits(role, path, data):
-    if path in ("/api/assistant","/api/ads/profit-preview"):
+    if path in ("/api/assistant","/api/ads/profit-preview","/api/employee/feishu","/api/employee/feishu/send"):
         return role in ("admin","editor","viewer","operations","finance")
     if path=="/api/reconcile":
         return role in ("admin","finance","operations","editor")

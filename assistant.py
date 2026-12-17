@@ -1,4 +1,4 @@
-"""A model may select one read operation. The ERP alone renders business figures."""
+"""ERP-owned query results with optional, explicitly requested model commentary."""
 import datetime as dt
 import ipaddress
 import json
@@ -10,6 +10,7 @@ import feishu_bot as bot
 import llm_provider
 import trade
 import workbench_mcp as wb
+from assistant_analysis import summarize
 
 HELP = {
     'ads': '可以查询广告消耗、余额、返点或垫款。例如“昨天的广告消耗是多少？”或“查询 2026-11-30 的返点”。',
@@ -68,17 +69,30 @@ def secure_transport(environ):
 def byok_allowed(who, demo, environ=None):
     if demo or os.getenv('ERP_ASSISTANT_BYOK', '0') != '1':
         return False
-    if not who:
+    if (not who or 'name' not in who.keys() or not who['name']
+            or who['role'] not in ('admin', 'viewer', 'operations', 'editor', 'finance')
+            or ('ad_scoped' in who.keys() and who['ad_scoped'])):
+        return False
+    name = who['name']
+    if name in wb.AGENTS or any(name == os.getenv(k, '').strip() for k in
+                                ('ERP_AI_READER', 'ERP_FEISHU_ERP_USER', 'ERP_MCP_USER')):
+        return False
+    try:
+        machines = json.loads(os.getenv('ERP_MCP_USERS') or '{}')
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(machines, dict) or name in machines:
         return False
     reader = os.getenv('ERP_ASSISTANT_READER','').strip()
-    if who['role'] != 'admin' and not (
-        reader and who['role'] == 'viewer' and 'name' in who.keys() and
-        who['name'] == reader == os.getenv('ERP_AGENT_READER') and reader not in wb.AGENTS
-    ):
-        return False
-    if 'ad_scoped' in who.keys() and who['ad_scoped']:
+    if (who['role'] != 'admin' and os.getenv('ERP_EMPLOYEE_BYOK') != '1'
+            and not (who['role'] == 'viewer' and name == reader == os.getenv('ERP_AGENT_READER'))):
         return False
     return secure_transport(environ)
+
+
+def _enabled_provider(provider):
+    setting = os.getenv('ERP_EMPLOYEE_PROVIDERS')
+    return setting is None or provider in {p.strip() for p in setting.split(',')}
 
 
 def options(who, demo, environ=None):
@@ -88,14 +102,54 @@ def options(who, demo, environ=None):
     if demo:
         models.append(dict(id='mock', label='模拟模型（离线）', configured=True))
     for entry in llm_provider.models():
-        if os.getenv('ERP_LLM_SOCKET') and entry['id'] not in ('deepseek','openai'):
+        if not _enabled_provider(entry['id']):
+            continue
+        if ((os.getenv('ERP_LLM_SOCKET') or os.getenv('ERP_EMPLOYEE_BYOK') == '1')
+                and entry['id'] not in ('deepseek','openai')):
             continue
         entry['configured'] = allowed
         models.append(entry)
     import agent_read
     tools = {a: sorted(wb.AGENTS['agent-' + a][1]) for a in agents}
     return dict(agents=agents, models=models, demo=demo, byok=allowed, queries=tools, card_version=1,
+                analysis=allowed and os.getenv('ERP_EMPLOYEE_BYOK') == '1',
                 ad_range='ads' in agents and agent_read.allowed(who, demo))
+
+
+def validate_analysis(data, who, demo, env):
+    """Validate the paid analysis request before reading a card or logging any input."""
+    import business_query
+    if os.getenv('ERP_EMPLOYEE_BYOK') != '1' or not byok_allowed(who, demo, env):
+        raise ValueError('当前环境或账号未开通云端表格分析')
+    fields = {'agent', 'model', 'model_id', 'api_key', 'query', 'messages',
+              'confirm_self_pay', 'confirm_analysis'}
+    if not isinstance(data, dict) or data.keys() - {'_actor'} != fields:
+        raise ValueError('请从当前查询结果发起分析，不能上传表格或附加字段')
+    if data['confirm_self_pay'] is not True or data['confirm_analysis'] is not True:
+        raise ValueError('请确认自付模型费用，并允许发送本次问题与本页脱敏数据')
+    if data['model'] not in ('deepseek', 'openai') or not _enabled_provider(data['model']):
+        raise ValueError('请选择已支持的表格分析服务商')
+    key, messages = data['api_key'], data['messages']
+    llm_provider.validate_credentials(data['model'], data['model_id'], key)
+    if (not isinstance(messages, list) or len(messages) != 1 or not isinstance(messages[0], dict)
+            or messages[0].keys() != {'role', 'content'} or messages[0]['role'] != 'user'
+            or not isinstance(messages[0]['content'], str)
+            or not messages[0]['content'].strip() or len(messages[0]['content']) > 4000
+            or llm_provider._CTRL_RE.search(messages[0]['content'])):
+        raise ValueError('仅接受一条不超过 4000 字的分析问题')
+    try:
+        if _contains_secret([messages, data['query']], key):
+            raise ValueError('提问和查询条件不能包含 API Key')
+    except UnicodeEncodeError:
+        raise ValueError('输入文本包含无效字符') from None
+    tool, _, _ = business_query.validate(who, data['agent'], data['query'])
+    env['erp.info'] = dict(agent=data['agent'], provider=data['model'], tool=tool, analysis=True)
+
+
+def analyze(data, who, demo, env, detail):
+    """Caller supplies a fresh business_query result after validating its receipt."""
+    validate_analysis(data, who, demo, env)
+    return summarize(data, detail['card'])
 
 
 def local(agent, text, today, *, feed=False):

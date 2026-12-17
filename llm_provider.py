@@ -50,7 +50,7 @@ def validate_credentials(provider, model_id, api_key):
         raise ProviderError('请输入有效的 API Key（不含空白或控制字符）')
     if (not isinstance(model_id, str)
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}', model_id)
-            or ('ERP_LLM_SOCKET' in os.environ and '://' in model_id)
+            or '://' in model_id
             or api_key in model_id or model_id == api_key
             or model_id.startswith(('sk-', 'AIza'))):
         raise ProviderError('请输入有效的模型 ID')
@@ -108,6 +108,13 @@ def complete(provider, model_id, api_key, messages):
     _, host, path, _ = _PROVIDERS[provider]
     payload = dict(model=model_id, messages=messages, stream=False)
     payload['max_completion_tokens' if provider == 'openai' else 'max_tokens'] = 2048
+    # Keep room for visible output within the relay's existing request budget.
+    if provider == 'deepseek' and model_id == 'deepseek-flash':
+        payload['thinking'] = {'type': 'disabled'}
+    if provider == 'openai':
+        payload['store'] = False
+        if model_id == 'gpt-5-mini':
+            payload['reasoning_effort'] = 'low'
     headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + api_key}
     try:
         body = json.dumps(payload, ensure_ascii=False).encode()
